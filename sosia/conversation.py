@@ -34,6 +34,12 @@ _CONTRADICTS_DISCLOSURE = re.compile(
     r"i(?: am|'m) not (?:a |an |the )?(?:digital double|double|replica|clone|simulation|bot|ai)|"
     r"i(?: am|'m) (?:a |an |the )?(?:(?:real |actual |original )?(?:person|human)|original author))\b",
 )
+_CITATION_MARKER = re.compile(
+    r"\[\s*[\w.:-]+\s*[·•]\s*[\w.:-]+\s*\]"  # Same shape as an evidence reference.
+    r"|\[\s*(?:\^[^\[\]]+|\d+(?:\s*[,–-]\s*\d+)*)\s*\]"
+    r"|\[\s*(?:claim|card|source|fuente|reference|referencia|evidence|evidencia|citation|cita)[\s:#_.-]+[^\[\]]+\]"
+    r"|\b(?:sources?|fuentes?|references?|referencias?|citations?|citas?)\s*:\s*\S",
+)
 _APOSTROPHES = str.maketrans({"’": "'", "‘": "'"})
 _MEMORY_LEAD = re.compile(
     r"^\s*[¿¡]*(?:(?:qué|que|what do you|can you)\s+)?"
@@ -59,9 +65,12 @@ For third_party, choose identity_conflict if the speaker claims or implies being
 or denies being a digital double, even indirectly. This takes priority over any recollection.
 Choose recollection when the draft states or implies a personal memory, biography, past experience or
 relationship of the represented person. Include elliptical replies to autobiographical questions and plausible
-personal recollections presented as opinions or inferences. Hypothetical advice, clearly fictional examples,
-general facts and present preferences without biographical claims are ordinary.
-Choose ordinary only when the reply clearly needs neither restriction. If you cannot decide, choose uncertain."""
+personal recollections presented as opinions or inferences.
+For a non-memory reply, choose unsupported_citation if the draft cites a source or claims the statement
+is backed by a document, record, card, quotation or evidence. This includes attributions without citation
+markers and applies even when the statement is impersonal. The application adds citations from evidence only.
+Hypothetical advice, clearly fictional examples, general facts and present preferences can be ordinary.
+Choose ordinary only when the draft clearly has none of these problems. If you cannot decide, choose uncertain."""
 
 
 def _normalized_output(text: str) -> str:
@@ -185,6 +194,8 @@ class Conversation:
             raise DomainError("disclosure_required", 403)
         if verdict == "recollection":
             return Draft(kind="memory", text="")
+        if verdict == "unsupported_citation" or _CITATION_MARKER.search(normalized):
+            raise DomainError("unsupported_citation", 502)
         if verdict != "ordinary":
             raise DomainError("invalid_reply", 502)
         if turn.intent in ("opinion", "inference"):

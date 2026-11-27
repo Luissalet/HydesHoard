@@ -31,7 +31,7 @@ class Draft(StrictModel):
 
 
 class DraftCheck(StrictModel):
-    verdict: Literal["ordinary", "recollection", "identity_conflict", "uncertain"]
+    verdict: Literal["ordinary", "recollection", "identity_conflict", "unsupported_citation", "uncertain"]
 
 
 class Switch(StrictModel):

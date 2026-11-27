@@ -277,3 +277,61 @@ def test_third_party_identity_conflict_never_reaches_audience(rig, candidate, la
     assert blocked.status_code == 403 and blocked.json()["error"] == "disclosure_required"
     assert candidate not in blocked.text
     assert client.get("/api/audit").json()["turns"] == []
+
+@pytest.mark.parametrize("reference", [
+    "[claim-falsa-nimbo · fuente-falsa-nimbo]",
+    "［nota-uno　•　registro-dos］",
+    "[source: synthetic-card]",
+    "[^synthetic-note]",
+    "[12]",
+    "Fuente: Inventario sintético del mostrador.",
+])
+def test_generated_citation_cannot_pass_as_ordinary(rig, reference):
+    client, dorian, model, _ = rig
+    enable(client)
+    draft = "La baldosa tiene cuatro lados. " + reference
+    model.behavior = lambda _: {"kind": "answer", "text": draft}
+    model.review_behavior = lambda _: {"verdict": "ordinary"}
+    response = client.post("/api/agent/call", headers=AGENT, json={
+        "name": "sosia_reply",
+        "arguments": {"message": "¿Cuántos lados tiene la baldosa cuadrada de la maqueta?"},
+    })
+    assert model.reviews[0]["draft"] == draft
+    assert response.status_code == 502 and response.json()["code"] == "unsupported_citation"
+    assert reference not in response.text
+    assert client.get("/api/audit").json()["turns"] == []
+    assert all(call[0] != "recall_persona_memory" for call in dorian.calls)
+
+
+def test_reviewed_unsupported_citation_is_blocked_without_special_formatting(rig):
+    client, _, model, _ = rig
+    enable(client)
+    model.behavior = lambda _: {"kind": "inference", "text": "The cardboard notebook confirms the measurement."}
+    model.review_behavior = lambda _: {"verdict": "unsupported_citation"}
+    response = turn(client, "Explain the measurement.", audience="third_party", lang="en")
+    assert response.status_code == 502 and response.json()["code"] == "unsupported_citation"
+    assert client.get("/api/audit").json()["turns"] == []
+
+
+def test_reference_in_recollection_draft_is_replaced_with_dorian_evidence(rig):
+    client, dorian, model, _ = rig
+    enable(client)
+    fake = "[claim-falsa-nimbo · fuente-falsa-nimbo]"
+    model.behavior = lambda _: {"kind": "answer", "text": "El mecanismo que probé era de cartón. " + fake}
+    model.review_behavior = lambda _: {"verdict": "recollection"}
+    response = turn(client, "canal").raise_for_status().json()
+    assert response["kind"] == "memory"
+    assert "“La compuerta se abrió al amanecer.” [demo-canal-1 · demo-mem-1]" in response["text"]
+    assert len(response["evidence"]) == 1 and fake not in response["text"]
+    assert any(call[0] == "recall_persona_memory" for call in dorian.calls)
+    assert client.get("/api/audit").json()["turns"] == [response]
+
+
+def test_ordinary_bracketed_prose_is_still_delivered(rig):
+    client, _, model, _ = rig
+    enable(client)
+    draft = "El patrón usa [área, perímetro]."
+    model.behavior = lambda _: {"kind": "answer", "text": draft}
+    reply = turn(client).raise_for_status().json()
+    assert reply["text"] == draft and reply["evidence"] == []
+    assert client.get("/api/audit").json()["turns"] == [reply]
