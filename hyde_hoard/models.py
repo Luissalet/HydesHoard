@@ -30,8 +30,17 @@ class Draft(StrictModel):
     text: str = Field(max_length=3000)
 
 
-class DraftCheck(StrictModel):
-    verdict: Literal["ordinary", "recollection", "identity_conflict", "unsupported_citation", "uncertain"]
+class InputCheck(StrictModel):
+    memory_request: Literal["present", "absent", "uncertain"]
+
+
+Finding = Literal["present", "absent", "uncertain"]
+
+
+class ReleaseCheck(StrictModel):
+    autobiography: Finding
+    identity_conflict: Finding
+    source_attribution: Finding
 
 
 class Switch(StrictModel):

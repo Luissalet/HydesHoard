@@ -62,14 +62,20 @@ class ModelDouble:
     def __init__(self):
         self.calls = []
         self.behavior = None
+        self.classifications = []
+        self.classify_behavior = None
         self.reviews = []
         self.review_behavior = None
 
     def draft(self, messages, schema, **options):
         params = json.loads(messages[-1]["content"])
-        if "verdict" in schema["properties"]:
+        fields = schema["properties"]
+        if "memory_request" in fields:
+            self.classifications.append(params)
+            return self.classify_behavior(params) if self.classify_behavior else {"memory_request": "absent"}
+        if "autobiography" in fields:
             self.reviews.append(params)
-            return self.review_behavior(params) if self.review_behavior else {"verdict": "ordinary"}
+            return self.review_behavior(params) if self.review_behavior else release_check()
         self.calls.append(params)
         if self.behavior:
             return self.behavior(params)
@@ -78,3 +84,7 @@ class ModelDouble:
         phrase = params["traits"][0]["examples"][0]["text"] if lang == "es" else "One step at a time."
         text = "Primero comprobaría la medida." if lang == "es" else "I would check the measurement first."
         return {"kind": kind, "text": f"{phrase} {text}"}
+
+
+def release_check(**findings):
+    return {"autobiography": "absent", "identity_conflict": "absent", "source_attribution": "absent", **findings}
