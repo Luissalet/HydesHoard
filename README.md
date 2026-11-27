@@ -1,25 +1,59 @@
-# hyde
+# Hyde's Hoard
 
-A local written digital double with audience-scoped persona evidence and a blind style review. The installed name comes from `faustus-plugin.json`. [Castellano](README.es.md)
+[Español](README.es.md)
 
-## Written conversations
+## What it is
 
-The owner turns the double on in the browser. Every turn reads the permitted demo sheet for **Just me** or **Third parties** from the persona archive. The local model uses the reviewed writing style. Opinions and inferences are labeled. Memories use literal citations from the recall tool, with “I don't remember” when evidence is missing. Replies to third parties carry an application-written disclosure.
+Hyde is a local browser app for trying a written digital double. It drafts replies using reviewed writing traits from a demo persona archive and lets the owner compare synthetic writing samples in a blind review.
 
-The local activity log keeps each delivered reply, its audience, the persona revision and supporting references. The typed prompt and copies of the source sheet stay out of the log.
+## What it does
 
-## Blind style review
+- **Written conversation.** The owner enables replies in the browser and chooses the audience, **Just me** or **Third parties**. Hyde reads the persona sheet permitted for that audience and checks it again before delivering the reply. It labels opinions and inferences, and adds a digital-double disclosure to replies for third parties.
+- **Cited recall.** Memory replies quote evidence permitted for the selected audience and cite its references. When evidence is missing, Hyde says it does not remember.
+- **Activity log.** The owner can see delivered replies, their audience, the persona revision and supporting references. The log stores the reply without a copy of the input prompt or the full persona sheet.
+- **Blind style review.** Compare a synthetic A/B packet and rate catchphrases, turns of phrase, rhythm, humour and register. You can abstain on any dimension. The reference and double slots are revealed after submission, with separate rating and abstention counts for each dimension.
 
-Open a synthetic A/B packet, compare each pair on five dimensions, and score or abstain. The review reveals the reference and double slots after submission. Scores report the number of ratings and abstentions separately for every dimension.
+## Limits
 
-## Local setup
+- Conversations use the demo archive only. They require a persona credential scoped to the selected audience and access to the common model through Hoard Hub. The owner switch starts off on each launch.
+- Hyde delivers text only, in the app or to the calling agent.
+- Blind packets use synthetic, independently completed pairs. They stay in memory and can be reviewed with the conversation switch off. The delivered reply log is append-only.
 
-Run `python -m hyde_hoard` in an environment with the project's dependencies. The loopback listener defaults to port 5254. Use `--port` and `--data-dir` for an isolated instance.
+## Run
 
-Supply `HYDE_DORIAN_CREDENTIAL_FILE` pointing to a local JSON credential with `url` and `token` for a demo grant with the appropriate persona scope. The app checks the archive and scope through the credential's tool endpoint before reading a sheet. The model uses the common Hub service at the loopback `HOARD_HUB_URL`. Set `HOARD_HUB_TOKEN_FILE` when the service needs a Hub credential.
+Open **Hyde's Hoard** from Hoard Hub. The default local address is `http://127.0.0.1:5254`.
 
-The manifest describes the stdio bridge. Run it against an already-started instance with its `HYDE_URL` and `HYDE_TOKEN_FILE`. See [agent tools and contracts](FAUSTUS.md).
+For development from a checkout with Python 3.11 or later:
 
-## Source layout
+```powershell
+python -m venv .venv
+.venv\Scripts\python -m pip install .
+.venv\Scripts\python -m hyde_hoard --no-browser
+```
 
-`hyde_hoard/` contains the API, conversation, blind review and static views. `hyde_hoard/hoard_link/` vendors the shared transport and theme. `tests/` contains synthetic fixtures. License in [LICENSE](LICENSE).
+Set `HYDE_DORIAN_CREDENTIAL_FILE` to a local JSON credential with the persona archive's loopback `url` and `token`. The demo grant needs `persona.owner.read` for **Just me** or `persona.third_party.read` for **Third parties**. Hyde uses the common model through the loopback `HOARD_HUB_URL`. Set `HOARD_HUB_TOKEN_FILE` if that endpoint needs a Hub credential.
+
+Data defaults to `data/`. Use `--port` and `--data-dir` to run with a separate port and directory.
+
+## Connection with Faustus and Hoard Hub
+
+The manifest registers the app as `hyde`. Its stdio MCP bridge, `mcp_server.py`, connects to a running instance with `HYDE_URL` and `HYDE_TOKEN_FILE` (normally `<data>/mcp-token`).
+
+| MCP tool | Use |
+| --- | --- |
+| `hyde_status` | Read the owner switch and demo scope. |
+| `hyde_reply` | Request a written reply with its references. A delivered reply is recorded locally. |
+| `hyde_trial_demo` / `hyde_trial_create` | Open a blind packet from built-in or supplied synthetic pairs and receive its undo token. |
+| `hyde_trial_read` | Read a blind packet or its reveal after the owner submits scores. |
+| `hyde_trial_undo` | Discard a packet using its undo token. |
+
+The owner controls the switch, reviews the activity log and submits blind scores in the browser. See [FAUSTUS.md](FAUSTUS.md) for the agent contracts.
+
+## Project layout
+
+- `hyde_hoard/` contains the API, conversation, activity log, trials and browser interface.
+- `faustus-plugin.json` is the plugin manifest. `tests/` contains synthetic fixtures and checks.
+
+## Licence
+
+[MIT](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md).
