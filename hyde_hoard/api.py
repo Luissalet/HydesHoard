@@ -142,7 +142,8 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
 
     tools = {
         "hyde_status": (NoArguments, lambda _: status(), True, "Read the written double's local switch and demo scope."),
-        "hyde_reply": (Turn, conversation.reply, False, "Answer in the chosen audience. Records the delivered text locally."),
+        "hyde_reply": (Turn, conversation.reply, False,
+                       "Return a written reply, its evidence and synthetic audio policy. Records the delivered text locally."),
         "hyde_trial_demo": (DemoTrial, trial_demo, False, "Open a blind style comparison with synthetic pairs."),
         "hyde_trial_create": (TrialInput, trials.create, False, "Open a blind comparison using synthetic pairs. Returns an undo token."),
         "hyde_trial_read": (TrialRef, lambda value: trials.read(value.id), True, "Read a blind comparison or its owner-approved reveal."),

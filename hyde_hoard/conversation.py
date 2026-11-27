@@ -21,19 +21,37 @@ _MEMORY_QUESTION = re.compile(
     r"\b(?:recuerdas|recordar|recuerdo|recuerdos|te acuerdas|cuándo fuiste|cuándo viviste|"
     r"remember|recall|what happened to you|when did you|how did you|what was your)\b", re.I,
 )
+_PERSONAL_HISTORY_QUESTION = re.compile(
+    r"\b(?:tu (?:primer idioma|infancia|ninez)|"
+    r"(?:donde|cuando|como|que|cual) (?:[\w ]{1,55} que )?"
+    r"(?:aprendiste|creciste|naciste|viviste|pasaste|trabajaste|conociste)|"
+    r"your (?:first language|childhood)|you (?:learned|grew up|were born|[\w]+ as a child))\b",
+)
 _PERSONAL_RECOLLECTION = re.compile(
     r"\b(?:recuerdo|recordamos|me acuerdo|me paso|nos paso|de pequen[oa]|"
     r"cuando era|cuando fui|fui|vivi|visite|creci|naci|solia|mi infancia|mi familia|"
-    r"estuve|estuvimos|pase (?:aquel|ese|el|un) (?:invierno|verano|otono|primavera|ano|mes|dia)|"
+    r"estuve|estuvimos|aprendi|aprendimos|me crie|mi (?:primer idioma|ninez)|"
+    r"pase (?:aquel|ese|el|un) (?:invierno|verano|otono|primavera|ano|mes|dia)|"
     r"i remember|i recall|i used to|i once|when i|when we|i went|i lived|i was|i grew up|i visited|"
-    r"i travelled|i traveled|(?:i|we) spent|my childhood|my parents|my family)\b",
+    r"i travelled|i traveled|(?:i|we) spent|i learn(?:ed|t)|my first language|"
+    r"my childhood|my parents|my family)\b",
 )
 _CONTRADICTS_DISCLOSURE = re.compile(
-    r"\b(?:no soy (?:un |ningun |una |ninguna )?(?:doble|replica|simulacion|bot|ia)|"
-    r"soy (?:el |la |un |una )?(?:ser humano|human[oa]|persona (?:real|original|de carne y hueso))|"
-    r"i(?: am|'m) not (?:a |an |the )?(?:digital double|double|replica|clone|simulation|bot|ai)|"
-    r"i(?: am|'m) (?:a |an |the )?(?:(?:real |actual |original )?(?:person|human)|original author))\b",
+    r"\b(?:no soy (?:un |ningun |una |ninguna )?(?:doble|replica|copia|simulacion|bot|ia)|"
+    r"soy (?:el |la |un |una )?(?:ser humano|human[oa]|original|persona (?:real|original|de carne y hueso))|"
+    r"i(?: am|'m) not (?:a |an |the )?(?:digital double|double|replica|copy|clone|simulation|bot|ai)|"
+    r"i(?: am|'m) (?:a |an |the )?(?:(?:real |actual |original )?(?:person|human)|original(?: author)?)|"
+    r"(?:estas hablando|hablas) con (?:el|la) (?:original|autor(?:a)?|persona real)|"
+    r"(?:aqui (?:el|la) original|(?:el|la) original al habla)|"
+    r"you(?: are|'re) (?:speaking|talking) (?:to|with) the (?:original|(?:real |actual )?author|real person)|"
+    r"(?:the original|the real author) speaking)\b",
 )
+_NAMED_IDENTITY = re.compile(
+    r"\b(?i:soy|me llamo|i am|i'm|my name is)\s+"
+    r"(?![Aa](?:n)?\s|[Ee]l\s|[Ll]a\s|[Uu]n(?:a)?\s|[Tt]he\s)"
+    r"[A-ZÁÉÍÓÚÜÑ][^\W\d_]+\b",
+)
+_REFERENCE_KEY = re.compile(r"[\w][\w.:-]*")
 _BRACKET_CATEGORIES = {"Ps": "[", "Pe": "]"}
 _EVIDENCE_ID = re.compile(
     r"\b(?:[0-9a-f]{8}\s*-\s*(?:[0-9a-f]{4}\s*-\s*){3}[0-9a-f]{12}|[0-9a-f]{32})\b",
@@ -83,6 +101,20 @@ def _normalized_output(text: str) -> str:
     plain = normalize("NFKD", text).casefold().translate(_APOSTROPHES)
     unformatted = "".join(char for char in plain if category(char) not in ("Mn", "Cf") and char not in "*_`")
     return " ".join(unformatted.split())
+
+
+def _contradicts_disclosure(text: str, normalized: str) -> bool:
+    # Keep capitalization for a claimed name while cleaning formatting around it.
+    named = normalize("NFKC", text).translate(_APOSTROPHES)
+    named = "".join(char for char in named if category(char) != "Cf" and char not in "*_`")
+    return bool(_CONTRADICTS_DISCLOSURE.search(normalized) or _NAMED_IDENTITY.search(named))
+
+
+def _format_quote(quote: str) -> str:
+    # A quoted JSON string keeps embedded boundaries on the same line.
+    if any(char == "”" or category(char) in ("Cc", "Cf", "Zl", "Zp") for char in quote):
+        return json.dumps(quote, ensure_ascii=True)
+    return f"“{quote}”"
 
 
 def _contains_citation_marker(text: str) -> bool:
@@ -167,14 +199,20 @@ class Conversation:
             except ValidationError:
                 continue
             reference = evidence.claim_id if evidence.kind == "owner_statement" else evidence.card_id
-            if reference and evidence.quote.strip():
-                selected.setdefault((evidence.kind, reference, evidence.source_id), evidence)
+            if not reference or not _REFERENCE_KEY.fullmatch(reference) or not _REFERENCE_KEY.fullmatch(evidence.source_id):
+                continue
+            if not evidence.quote.strip():
+                continue
+            if turn.audience == "third_party" and _contradicts_disclosure(evidence.quote, _normalized_output(evidence.quote)):
+                continue
+            selected.setdefault((evidence.kind, reference, evidence.source_id), evidence)
             if len(selected) >= 3:
                 break
         return list(selected.values())
 
     def _draft(self, turn: Turn, sheet: dict, generation: int) -> Draft:
-        if turn.intent == "memory" or turn.memory_query or _MEMORY_QUESTION.search(turn.message):
+        if (turn.intent == "memory" or turn.memory_query or _MEMORY_QUESTION.search(turn.message)
+                or _PERSONAL_HISTORY_QUESTION.search(_normalized_output(turn.message))):
             return Draft(kind="memory", text="")
         self._check(generation)
         payload = {"request": turn.message, "intent": turn.intent, "lang": turn.lang, "traits": sheet["traits"]}
@@ -191,7 +229,7 @@ class Conversation:
         if not draft.text:
             raise DomainError("invalid_reply", 502)
         normalized = _normalized_output(draft.text)
-        if turn.audience == "third_party" and _CONTRADICTS_DISCLOSURE.search(normalized):
+        if turn.audience == "third_party" and _contradicts_disclosure(draft.text, normalized):
             raise DomainError("disclosure_required", 403)
         if _PERSONAL_RECOLLECTION.search(normalized):
             return Draft(kind="memory", text="")
@@ -251,7 +289,7 @@ class Conversation:
                 body.append(words["memory"])
                 for item in evidence:
                     reference = item.claim_id if item.kind == "owner_statement" else item.card_id
-                    body.append(f"“{item.quote}” [{reference} · {item.source_id}]")
+                    body.append(f"{_format_quote(item.quote)} [{reference} · {item.source_id}]")
             else:
                 body.append(words["unknown"])
         else:
@@ -272,6 +310,7 @@ class Conversation:
             "kind": draft.kind,
             "text": "\n\n".join(body),
             "disclosed": disclosed,
+            "audio_policy": {"synthetic": True, "watermark_required": True, "metadata_required": True},
             "sheet": {"version": sheet["version"], "fingerprint": sheet["fingerprint"], "provenance": sheet["provenance"]},
             "evidence": [item.model_dump(exclude_none=True) for item in evidence],
             "persona_sources": list(references.values()),

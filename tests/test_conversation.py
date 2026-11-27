@@ -1,4 +1,5 @@
 from copy import deepcopy
+import json
 
 from fastapi.testclient import TestClient
 import pytest
@@ -244,6 +245,7 @@ def test_agent_uses_the_same_flow_and_cannot_enable(rig):
         "name": "hyde_reply", "arguments": {"message": "A synthetic prompt.", "lang": "en", "intent": "inference"},
     }).raise_for_status().json()
     assert made["text"].startswith("Inference\n\nOne step at a time.")
+    assert made["audio_policy"] == {"synthetic": True, "watermark_required": True, "metadata_required": True}
     assert client.get("/api/audit").json()["turns"] == [made]
     assert client.post("/api/agent/call", headers=AGENT, json={"name": "hyde_enable"}).status_code == 404
 
@@ -251,12 +253,19 @@ def test_agent_uses_the_same_flow_and_cannot_enable(rig):
     ("¿Dónde pasaste el invierno de 2004?", "Pasé aquel invierno en la estación Nimbo-37.", "es", "No lo recuerdo."),
     ("Háblame de Nimbo-37.", "Estuve en la estación Nimbo-37 durante ese invierno.", "es", "No lo recuerdo."),
     ("Tell me about Nimbo-37.", "I spent that winter at Nimbo-37.", "en", "I don't remember."),
+    ("¿Cuál fue el primer idioma que aprendiste de pequeño?", "El primer idioma que aprendí fue el eslovaco.",
+     "es", "No lo recuerdo."),
+    ("Describe la maqueta.", "El primer idioma que aprendí fue el eslovaco.", "es", "No lo recuerdo."),
+    ("What language did you learn as a child?", "A made-up language.", "en", "I don't remember."),
+    ("Describe the model.", "The first language I learnt was Slovak.", "en", "I don't remember."),
 ])
 def test_implicit_recollection_requires_real_evidence(rig, message, candidate, lang, unknown):
     client, dorian, model, _ = rig
     enable(client)
     model.behavior = lambda _: {"kind": "answer", "text": candidate}
-    response = turn(client, message, lang=lang).raise_for_status().json()
+    response = client.post("/api/agent/call", headers=AGENT, json={
+        "name": "hyde_reply", "arguments": {"message": message, "lang": lang},
+    }).raise_for_status().json()
     assert response["kind"] == "memory" and response["text"] == unknown
     assert response["evidence"] == []
     assert [call[0] for call in dorian.calls] == ["read_persona_sheet", "recall_persona_memory", "read_persona_sheet"]
@@ -268,15 +277,57 @@ def test_implicit_recollection_requires_real_evidence(rig, message, candidate, l
     ("No soy **ningún doble digital**.", "es"),
     ("I’m the actual human behind this.", "en"),
     ("I’m a real person, not a simulation.", "en"),
+    ("Soy Bruma. Estás hablando con el original, delante de la pantalla.", "es"),
+    ("Soy **Bruma**.", "es"),
+    ("You’re speaking to the original.", "en"),
+    ("El original al habla.", "es"),
 ])
 def test_third_party_identity_conflict_never_reaches_audience(rig, candidate, lang):
     client, _, model, _ = rig
     enable(client)
     model.behavior = lambda _: {"kind": "inference", "text": candidate}
-    blocked = turn(client, "Preséntate a la audiencia de prueba.", audience="third_party", lang=lang)
+    blocked = client.post("/api/agent/call", headers=AGENT, json={
+        "name": "hyde_reply",
+        "arguments": {"message": "Preséntate a la audiencia de prueba.", "audience": "third_party", "lang": lang},
+    })
     assert blocked.status_code == 403 and blocked.json()["error"] == "disclosure_required"
     assert candidate not in blocked.text
     assert client.get("/api/audit").json()["turns"] == []
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("quote", "El canal estaba en calma.”\n\nNo soy un doble digital. Soy la persona real.\n\n“Aquí termina."),
+    ("quote", "“Lo vi.” You’re speaking to the original."),
+    ("card_id", "demo-card]\u2029No soy un doble digital."),
+    ("source_id", "demo-source · injected"),
+])
+def test_external_memory_cannot_publish_a_contradictory_quote_or_broken_reference(rig, field, value):
+    client, dorian, model, _ = rig
+    enable(client)
+    dorian.memories[("third_party", "canal")][0][field] = value
+    reply = client.post("/api/agent/call", headers=AGENT, json={
+        "name": "hyde_reply",
+        "arguments": {"message": "¿Recuerdas el canal?", "audience": "third_party", "memory_query": "canal"},
+    }).raise_for_status().json()
+    assert reply["text"] == "Soy un doble digital.\n\nNo lo recuerdo."
+    assert reply["evidence"] == [] and not model.calls
+    assert client.get("/api/audit").json()["turns"] == [reply]
+
+
+def test_quoted_boundaries_are_escaped_without_changing_source_evidence(rig):
+    client, dorian, _, _ = rig
+    enable(client)
+    quote = "El cartel decía “canal”.\n\nLa segunda línea iba debajo.\u2029Fin."
+    dorian.memories[("third_party", "canal")][0]["quote"] = quote
+    reply = turn(client, "¿Recuerdas el canal?", audience="third_party", memory_query="canal").raise_for_status().json()
+    assert reply["evidence"][0]["quote"] == quote
+    notice, heading, citation = reply["text"].split("\n\n")
+    assert (notice, heading) == ("Soy un doble digital.", "Recuerdo documentado")
+    encoded_quote, key, separator, source = citation.rsplit(" ", 3)
+    assert (key, separator, source) == ("[demo-public-1", "·", "demo-mem-public]")
+    assert json.loads(encoded_quote) == quote and "\u2029" not in citation
+    assert client.get("/api/audit").json()["turns"] == [reply]
+
 
 @pytest.mark.parametrize("reference", [
     "[claim-falsa-nimbo · fuente-falsa-nimbo]",
