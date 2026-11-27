@@ -1,0 +1,171 @@
+"""Local owner UI and token-authenticated agent tools."""
+
+from hmac import compare_digest
+from pathlib import Path
+from secrets import token_urlsafe
+from typing import Any
+
+from fastapi import Depends, FastAPI, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import Field, ValidationError
+
+from . import DEFAULT_PORT, SERVICE, __version__, display_name
+from .clients import DorianTools
+from .conversation import Audit, Conversation
+from .demo import style_demo
+from .errors import DomainError
+from .hoard_link.guard import install_guard
+from .hoard_link.tokens import read_or_create_token
+from .models import Language, StrictModel, Switch, TrialInput, TrialReview, Turn, UndoTrial
+from .trials import Trials
+
+PACKAGE = Path(__file__).resolve().parent
+
+
+class AgentCall(StrictModel):
+    name: str
+    arguments: dict[str, Any] = Field(default_factory=dict)
+    caller: str | None = None
+
+
+class TrialRef(StrictModel):
+    id: str = Field(pattern="^[a-f0-9]{32}$")
+
+
+class NoArguments(StrictModel):
+    pass
+
+
+class DemoTrial(StrictModel):
+    lang: Language = "es"
+
+
+def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=None, token: str | None = None,
+               token_file: Path | None = None) -> FastAPI:
+    app = FastAPI(title=display_name(), version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
+    install_guard(app, port_getter=lambda: port, strict_ports=True)
+    owner_session = token_urlsafe(32)
+    agent_token = token or read_or_create_token(token_file or data_dir / "mcp-token")
+    conversation = Conversation(dorian or DorianTools(None), model, Audit(data_dir / "audit.sqlite3"))
+    trials = Trials()
+    app.state.conversation = conversation
+
+    @app.exception_handler(DomainError)
+    async def domain_failure(_: Request, error: DomainError):
+        return JSONResponse({"error": error.code, "code": error.code}, status_code=error.status)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_fields(_: Request, error: RequestValidationError):
+        return JSONResponse({"error": "invalid_fields", "code": "invalid_fields"}, status_code=422)
+
+    @app.middleware("http")
+    async def local_only(request: Request, call_next):
+        if request.client and request.client.host not in ("127.0.0.1", "::1"):
+            return JSONResponse({"error": "local_only", "code": "local_only"}, status_code=403)
+        origin = request.headers.get("origin")
+        if origin and origin != f"{request.url.scheme}://{request.url.netloc}":
+            return JSONResponse({"error": "origin_denied", "code": "origin_denied"}, status_code=403)
+        response = await call_next(request)
+        if request.url.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    def owner(request: Request) -> None:
+        cookie = request.cookies.get("sosia_owner", "")
+        if not cookie.isascii() or not compare_digest(cookie, owner_session) or request.headers.get("Authorization"):
+            raise DomainError("owner_session_required", 401)
+        if request.method != "GET" and request.headers.get("X-Hoard-Request") != "1":
+            raise DomainError("request_header_required", 403)
+
+    def agent(request: Request) -> None:
+        given = request.headers.get("Authorization", "")
+        expected = f"Bearer {agent_token}"
+        if not given.isascii() or not compare_digest(given, expected):
+            raise DomainError("agent_unauthorized", 401)
+
+    @app.get("/")
+    def index():
+        return FileResponse(PACKAGE / "static" / "index.html", headers={"Cache-Control": "no-store"})
+
+    @app.get("/hoard-theme.css")
+    def theme():
+        return FileResponse(PACKAGE / "hoard_link" / "ui" / "hoard-theme.css", media_type="text/css")
+
+    app.mount("/static", StaticFiles(directory=PACKAGE / "static"), name="static")
+
+    @app.get("/api/health")
+    def health():
+        return {"service": SERVICE, "version": __version__, "name": display_name()}
+
+    def status() -> dict:
+        return {"name": display_name(), **conversation.status()}
+
+    @app.get("/api/session")
+    def session():
+        response = JSONResponse(status())
+        response.set_cookie("sosia_owner", owner_session, httponly=True, samesite="strict")
+        return response
+
+    @app.put("/api/enable", dependencies=[Depends(owner)])
+    def switch(data: Switch):
+        return conversation.enable(data.enabled)
+
+    @app.post("/api/reply", dependencies=[Depends(owner)])
+    def reply(data: Turn):
+        return conversation.reply(data)
+
+    @app.get("/api/audit", dependencies=[Depends(owner)])
+    def audit(limit: int = Query(25, ge=1, le=100)):
+        return {"turns": conversation.audit.recent(limit)}
+
+    @app.post("/api/trials/demo", dependencies=[Depends(owner)])
+    def trial_demo(data: DemoTrial = DemoTrial()):
+        return trials.create(style_demo(data.lang))
+
+    @app.post("/api/trials", dependencies=[Depends(owner)])
+    def trial_create(data: TrialInput):
+        return trials.create(data)
+
+    @app.get("/api/trials/{trial_id}", dependencies=[Depends(owner)])
+    def trial_read(trial_id: str):
+        return trials.read(trial_id)
+
+    @app.post("/api/trials/{trial_id}/review", dependencies=[Depends(owner)])
+    def trial_review(trial_id: str, data: TrialReview):
+        return trials.finish(trial_id, data)
+
+    @app.post("/api/trials/undo", dependencies=[Depends(owner)])
+    def trial_undo(data: UndoTrial):
+        return trials.undo(data.undo_token)
+
+    tools = {
+        "sosia_status": (NoArguments, lambda _: status(), True, "Read the written double's local switch and demo scope."),
+        "sosia_reply": (Turn, conversation.reply, False, "Answer in the chosen audience. Records the delivered text locally."),
+        "sosia_trial_demo": (DemoTrial, trial_demo, False, "Open a blind style comparison with synthetic pairs."),
+        "sosia_trial_create": (TrialInput, trials.create, False, "Open a blind comparison using synthetic pairs. Returns an undo token."),
+        "sosia_trial_read": (TrialRef, lambda value: trials.read(value.id), True, "Read a blind comparison or its owner-approved reveal."),
+        "sosia_trial_undo": (UndoTrial, trial_undo, False, "Discard a synthetic comparison with its undo token."),
+    }
+
+    @app.get("/api/agent/tools")
+    def tools_list():
+        return {"tools": [
+            {"name": name, "description": description, "inputSchema": schema.model_json_schema(),
+             "annotations": {"readOnlyHint": read_only, "openWorldHint": False}}
+            for name, (schema, _, read_only, description) in tools.items()
+        ], "instructions": "This app is demo only. The owner controls the conversation switch and blind scoring in the UI."}
+
+    @app.post("/api/agent/call", dependencies=[Depends(agent)])
+    def tools_call(data: AgentCall):
+        if data.name not in tools:
+            raise DomainError("tool_not_found", 404)
+        schema, action, _, _ = tools[data.name]
+        try:
+            arguments = schema.model_validate(data.arguments)
+        except ValidationError:
+            raise DomainError("invalid_fields", 422) from None
+        return action(arguments)
+
+    return app

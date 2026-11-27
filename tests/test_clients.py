@@ -1,0 +1,59 @@
+import json
+
+import httpx
+import pytest
+
+from sosia.clients import DorianTools, HubModel, local_url
+from sosia.errors import DomainError
+
+
+@pytest.mark.parametrize("value", [
+    "https://127.0.0.1:1", "http://198.51.100.1:12", "http://user@localhost:12",
+    "http://127.0.0.1:12/path", "http://localhost:12?key=demo",
+])
+def test_clients_require_an_exact_loopback_origin(value):
+    with pytest.raises(ValueError):
+        local_url(value)
+
+
+def test_dorian_bearer_and_demo_scope_checked_before_any_sheet(tmp_path):
+    credential = tmp_path / "demo-agent.json"
+    credential.write_text(json.dumps({"url": "http://127.0.0.1:17941", "token": "fake-dorian-bearer"}))
+    calls = []
+    status = {"space": "personal", "scopes": ["persona.owner.read"]}
+
+    def handler(request):
+        assert str(request.url) == "http://127.0.0.1:17941/agent/call"
+        assert request.headers["authorization"] == "Bearer fake-dorian-bearer"
+        data = json.loads(request.content)
+        calls.append(data["tool"])
+        if data["tool"] == "connection_status":
+            return httpx.Response(200, json=status)
+        assert data == {"tool": "read_persona_sheet", "arguments": {"audience": "owner"}}
+        return httpx.Response(200, json={"schema_version": 1})
+
+    client = DorianTools(credential, httpx.MockTransport(handler))
+    with pytest.raises(DomainError, match="persona_denied"):
+        client.call("read_persona_sheet", "owner")
+    assert calls == ["connection_status"]
+    status["space"] = "demo"
+    with pytest.raises(DomainError, match="persona_denied"):
+        client.call("read_persona_sheet", "third_party")
+    assert client.call("read_persona_sheet", "owner") == {"schema_version": 1}
+
+
+def test_model_uses_only_the_common_link_chat_route(tmp_path):
+    token = tmp_path / "fake-hub-token"
+    token.write_text("hub-fake-bearer")
+
+    def handler(request):
+        assert str(request.url) == "http://127.0.0.1:17942/api/link/chat"
+        assert request.headers["authorization"] == "Bearer hub-fake-bearer"
+        body = json.loads(request.content)
+        assert body["capability"] == "llm"
+        assert body["json"] == {"type": "object"}
+        return httpx.Response(200, json={"ok": True, "json": {"kind": "answer", "text": "Synthetic."}})
+
+    assert HubModel("http://127.0.0.1:17942", token, httpx.MockTransport(handler)).draft(
+        [{"role": "user", "content": "Demo only"}], {"type": "object"},
+    ) == {"kind": "answer", "text": "Synthetic."}

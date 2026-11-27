@@ -1,0 +1,192 @@
+from copy import deepcopy
+
+from fastapi.testclient import TestClient
+import pytest
+
+from sosia import DEFAULT_PORT, display_name
+from sosia.api import create_app
+
+from .doubles import DorianDouble, ModelDouble, sheet
+
+HEADERS = {"X-Hoard-Request": "1"}
+AGENT = {"Authorization": "Bearer synthetic-agent-key"}
+
+
+@pytest.fixture
+def rig(tmp_path):
+    port = 17931
+    dorian, model = DorianDouble(), ModelDouble()
+    app = create_app(tmp_path, port=port, dorian=dorian, model=model, token="synthetic-agent-key")
+    with TestClient(app, base_url=f"http://127.0.0.1:{port}", client=("127.0.0.1", 5000)) as client:
+        yield client, dorian, model, app.state.conversation
+
+
+def turn(client, message="¿Qué opción elegirías?", **options):
+    return client.post("/api/reply", headers=HEADERS, json={"message": message, **options})
+
+
+def enable(client):
+    assert client.get("/api/session").json()["enabled"] is False
+    assert client.put("/api/enable", headers=HEADERS, json={"enabled": True}).json()["enabled"] is True
+
+
+def test_off_at_start_and_owner_alone_controls_switch(rig):
+    client, dorian, model, _ = rig
+    assert DEFAULT_PORT == 5254
+    assert client.get("/api/health").json()["name"] == display_name()
+    assert client.get("/api/audit").status_code == 401
+    assert client.put("/api/enable", headers=HEADERS, json={"enabled": True}).status_code == 401
+    client.get("/api/session")
+    blocked = turn(client)
+    assert blocked.status_code == 409 and blocked.json()["error"] == "disabled"
+    assert not dorian.calls and not model.calls
+    assert client.put("/api/enable", json={"enabled": True}).status_code == 403
+    assert client.put("/api/enable", headers={**HEADERS, **AGENT}, json={"enabled": True}).status_code == 401
+    assert client.put("/api/enable", headers={**HEADERS, "Origin": "http://127.0.0.1:9"},
+                      json={"enabled": True}).status_code == 403
+
+
+def test_invented_memory_never_uses_model_story(rig):
+    client, dorian, model, _ = rig
+    enable(client)
+    model.behavior = lambda _: {"kind": "memory", "text": "The model went to a fictional place.",
+                                "evidence": [{"claim_id": "fabricated"}]}
+    response = turn(client, "Responde sobre el lugar inexistente.").raise_for_status().json()
+    assert response["text"] == "No lo recuerdo."
+    assert response["evidence"] == []
+    assert "fabricated" not in str(client.get("/api/audit").json())
+    assert [call[0] for call in dorian.calls] == ["read_persona_sheet", "recall_persona_memory", "read_persona_sheet"]
+
+
+@pytest.mark.parametrize("untrusted", ["Recuerdo una historia inventada.", "Ayer fui al observatorio.", "I grew up on a moon base."])
+def test_memory_mislabelled_opinion_is_checked(rig, untrusted):
+    client, _, model, _ = rig
+    enable(client)
+    model.behavior = lambda _: {"kind": "opinion", "text": untrusted}
+    assert turn(client, intent="opinion").json()["text"] == "No lo recuerdo."
+
+
+def test_known_memory_is_literal_and_audience_bound(rig):
+    client, dorian, model, _ = rig
+    enable(client)
+    dorian.memories[("owner", "canal")][0]["quote"] = "  La compuerta se abrió al amanecer. "
+    owner = turn(client, "¿Recuerdas el canal?", memory_query="canal").raise_for_status().json()
+    third = turn(client, "¿Recuerdas de canal?", audience="third_party", lang="en").raise_for_status().json()
+    assert owner["evidence"][0]["quote"] == "  La compuerta se abrió al amanecer. "
+    assert "“  La compuerta se abrió al amanecer. ” [demo-canal-1 · demo-mem-1]" in owner["text"]
+    assert third["text"].startswith("I am a digital double.\n\nDocumented memory")
+    assert "demo-public-1" in third["text"] and "demo-canal-1" not in third["text"]
+    assert third["disclosed"] and not model.calls
+
+
+def test_revocation_between_turns_stops_future_use(rig):
+    client, dorian, model, _ = rig
+    enable(client)
+    first = turn(client, intent="opinion").raise_for_status().json()
+    assert first["text"].startswith("Opinión\n\nPor partes.")
+    dorian.denied.add("owner")
+    assert turn(client).status_code == 403
+    assert len(model.calls) == 1
+    assert client.get("/api/audit").json()["turns"] == [first]
+
+
+def test_revocation_or_switch_during_model_discards_candidate(rig):
+    client, dorian, model, engine = rig
+    enable(client)
+
+    def revoke(_):
+        dorian.denied.add("owner")
+        return {"kind": "answer", "text": "This can no longer be released."}
+
+    model.behavior = revoke
+    assert turn(client).status_code == 403
+    dorian.denied.clear()
+
+    def disable(_):
+        engine.enable(False)
+        engine.enable(True)
+        return {"kind": "answer", "text": "An old turn must stay cancelled."}
+
+    model.behavior = disable
+    assert turn(client).status_code == 409
+    assert client.get("/api/audit").json()["turns"] == []
+
+
+def test_missing_third_party_notice_fails_before_model_use(rig):
+    client, dorian, model, _ = rig
+    enable(client)
+    dorian.sheets["third_party"]["disclose_digital_double"] = False
+    bad = turn(client, audience="third_party")
+    assert bad.status_code == 403 and bad.json()["error"] == "disclosure_required"
+    assert not model.calls
+    dorian.sheets["third_party"] = sheet("third_party")
+    good = turn(client, audience="third_party", intent="inference").raise_for_status().json()
+    assert good["text"].startswith("Soy un doble digital.\n\nInferencia\n\n")
+    assert good["disclosed"] is True
+
+
+def test_a_draft_cannot_contradict_the_third_party_disclosure(rig):
+    client, _, model, _ = rig
+    enable(client)
+    model.behavior = lambda _: {"kind": "answer", "text": "I am not a digital double."}
+    blocked = turn(client, audience="third_party", lang="en")
+    assert blocked.status_code == 403 and blocked.json()["error"] == "disclosure_required"
+    assert client.get("/api/audit").json()["turns"] == []
+
+
+def test_new_fingerprint_refreshes_next_turn_and_retries_in_flight(rig):
+    client, dorian, model, _ = rig
+    enable(client)
+    first = turn(client, "Una decisión sintética").raise_for_status().json()
+    dorian.sheets["owner"] = sheet(version=2, phrase="Al grano.")
+    second = turn(client, "Otra decisión sintética").raise_for_status().json()
+    assert first["sheet"]["fingerprint"] != second["sheet"]["fingerprint"]
+    assert second["text"].startswith("Al grano.")
+
+    def update_during_generation(params):
+        old = params["traits"][0]["examples"][0]["text"]
+        dorian.sheets["owner"] = sheet(version=3, phrase="Vamos paso a paso.")
+        return {"kind": "answer", "text": old + " Medir antes de decidir."}
+
+    model.behavior = update_during_generation
+    final = turn(client, "Última decisión sintética").raise_for_status().json()
+    assert final["sheet"]["version"] == 3
+    assert final["text"].startswith("Vamos paso a paso.")
+    assert [item["traits"][0]["examples"][0]["text"] for item in model.calls] == [
+        "Por partes.", "Al grano.", "Al grano.", "Vamos paso a paso.",
+    ]
+    audit = client.get("/api/audit").json()
+    assert "Última decisión sintética" not in str(audit)
+    assert audit["turns"][0]["persona_sources"][0]["source_id"] == "demo-source-owner"
+
+
+def test_invalid_demo_provenance_and_same_fingerprint_content_change_fail(rig):
+    client, dorian, model, _ = rig
+    enable(client)
+    initial = deepcopy(dorian.sheets["owner"])
+    dorian.sheets["owner"]["provenance"]["archive"] = "personal"
+    assert turn(client).status_code == 403
+    assert not model.calls
+    dorian.sheets["owner"] = initial
+
+    def mutate(_):
+        dorian.sheets["owner"]["traits"][0]["examples"][0]["text"] = "Unverified change."
+        return {"kind": "answer", "text": "Unpublished."}
+
+    model.behavior = mutate
+    assert turn(client).status_code == 502
+    assert client.get("/api/audit").json()["turns"] == []
+
+
+def test_agent_uses_the_same_flow_and_cannot_enable(rig):
+    client, _, _, _ = rig
+    assert client.post("/api/agent/call", json={"name": "sosia_status"}).status_code == 401
+    enable(client)
+    names = {tool["name"] for tool in client.get("/api/agent/tools").json()["tools"]}
+    assert {"sosia_status", "sosia_reply", "sosia_trial_demo", "sosia_trial_create", "sosia_trial_read", "sosia_trial_undo"} <= names
+    made = client.post("/api/agent/call", headers=AGENT, json={
+        "name": "sosia_reply", "arguments": {"message": "A synthetic prompt.", "lang": "en", "intent": "inference"},
+    }).raise_for_status().json()
+    assert made["text"].startswith("Inference\n\nOne step at a time.")
+    assert client.get("/api/audit").json()["turns"] == [made]
+    assert client.post("/api/agent/call", headers=AGENT, json={"name": "sosia_enable"}).status_code == 404

@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="es" data-hoard-app="sosia">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title></title>
+  <link rel="stylesheet" href="/hoard-theme.css">
+  <link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+  <header class="top">
+    <a id="brand" class="brand" href="/"></a>
+    <div class="top-actions">
+      <span id="state-label" class="state" role="status"></span>
+      <button id="enable" class="quiet" type="button"></button>
+      <label class="language">
+        <span class="sr-only" data-copy="language"></span>
+        <select id="lang">
+          <option value="es">ES</option>
+          <option value="en">EN</option>
+        </select>
+      </label>
+    </div>
+  </header>
+  <nav class="nav" aria-label="Secciones">
+    <button id="nav-chat" type="button" data-panel="chat" data-copy="chat"></button>
+    <button id="nav-trial" type="button" data-panel="trial" data-copy="trial"></button>
+    <button id="nav-audit" type="button" data-panel="audit" data-copy="audit"></button>
+  </nav>
+  <main class="main">
+    <section id="chat" aria-labelledby="chat-title">
+      <div class="section-head">
+        <h1 id="chat-title" data-copy="chat"></h1>
+        <span data-copy="demoOnly" class="muted"></span>
+      </div>
+      <div class="chat-shell">
+        <div id="turns" class="turns" aria-live="polite" aria-relevant="additions"></div>
+        <form id="composer" class="composer">
+          <div class="selectors">
+            <label><span data-copy="audience"></span>
+              <select id="audience">
+                <option value="owner" data-copy="owner"></option>
+                <option value="third_party" data-copy="thirdParty"></option>
+              </select>
+            </label>
+            <label><span data-copy="intent"></span>
+              <select id="intent">
+                <option value="auto" data-copy="auto"></option>
+                <option value="answer" data-copy="answer"></option>
+                <option value="memory" data-copy="memory"></option>
+                <option value="opinion" data-copy="opinion"></option>
+                <option value="inference" data-copy="inference"></option>
+              </select>
+            </label>
+          </div>
+          <label for="message" class="sr-only" data-copy="message"></label>
+          <textarea id="message" rows="3" maxlength="1000" required></textarea>
+          <div class="form-foot">
+            <p id="composer-note" class="muted"></p>
+            <button id="send" class="primary" data-copy="send" type="submit"></button>
+          </div>
+        </form>
+      </div>
+      <p id="chat-status" class="notice" role="status"></p>
+    </section>
+    <section id="trial" aria-labelledby="trial-title" hidden>
+      <div class="section-head">
+        <h1 id="trial-title" data-copy="trial"></h1>
+        <button id="trial-start" class="primary" data-copy="trialStart" type="button"></button>
+      </div>
+      <p data-copy="trialBrief" class="intro"></p>
+      <div id="trial-body"></div>
+      <p id="trial-status" class="notice" role="status"></p>
+    </section>
+    <section id="audit" aria-labelledby="audit-title" hidden>
+      <div class="section-head">
+        <h1 id="audit-title" data-copy="audit"></h1>
+        <button id="audit-refresh" class="quiet" data-copy="refresh" type="button"></button>
+      </div>
+      <p data-copy="auditBrief" class="intro"></p>
+      <div id="audit-body"></div>
+      <p id="audit-status" class="notice" role="status"></p>
+    </section>
+  </main>
+  <script src="/static/app.js" type="module"></script>
+</body>
+</html>
