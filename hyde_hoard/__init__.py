@@ -5,7 +5,7 @@ import sysconfig
 from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 
-APP_ID = "sosia"
+APP_ID = "hyde"
 SERVICE = APP_ID
 DEFAULT_PORT = 5254
 __version__ = "0.1.0"
@@ -17,7 +17,7 @@ def manifest_path() -> Path:
         return project
     share = Path("share") / APP_ID / project.name
     try:
-        package = distribution(APP_ID)
+        package = distribution("hyde-hoard")
     except PackageNotFoundError:
         package = None
     for item in package.files or () if package else ():

@@ -1,6 +1,6 @@
-# sosia
+# hyde
 
-Apply the development workspace criteria and use an isolated worktree with Agora path locks. The manifest owns the display name. Keep `sosia` as the stable app ID and package.
+Apply the development workspace criteria and use an isolated worktree with Agora path locks. The manifest owns the display name. Use app ID `hyde` and Python package `hyde_hoard`.
 
 Use only synthetic fixtures in tests. Inject the persona and model transports. Keep credentials, local data and QA evidence outside Git. Follow the temporary environment and hidden launcher rules for browser verification.
 

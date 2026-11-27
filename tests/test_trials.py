@@ -1,9 +1,9 @@
 from fastapi.testclient import TestClient
 
-from sosia.api import create_app
-from sosia.demo import style_demo
-from sosia.models import TrialInput
-from sosia.trials import RUBRIC, Trials
+from hyde_hoard.api import create_app
+from hyde_hoard.demo import style_demo
+from hyde_hoard.models import TrialInput
+from hyde_hoard.trials import RUBRIC, Trials
 
 WRITE = {"X-Hoard-Request": "1"}
 AGENT = {"Authorization": "Bearer style-demo-test-token"}
@@ -59,13 +59,13 @@ def test_short_low_context_and_repeated_samples_abstain():
 def test_tool_packet_has_no_key_and_agent_cannot_grade(tmp_path):
     with client_for(tmp_path) as client:
         packet = client.post("/api/agent/call", headers=AGENT, json={
-            "name": "sosia_trial_demo",
+            "name": "hyde_trial_demo",
         }).raise_for_status().json()
         trial_id = packet["id"]
         assert "reveal" not in packet
         assert client.post(f"/api/trials/{trial_id}/review", headers={**WRITE, **AGENT}, json={"pairs": {}}).status_code == 401
         undone = client.post("/api/agent/call", headers=AGENT, json={
-            "name": "sosia_trial_undo", "arguments": {"undo_token": packet["undo_token"]},
+            "name": "hyde_trial_undo", "arguments": {"undo_token": packet["undo_token"]},
         }).raise_for_status().json()
         assert undone["status"] == "discarded"
 

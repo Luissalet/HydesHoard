@@ -3,8 +3,8 @@ from copy import deepcopy
 from fastapi.testclient import TestClient
 import pytest
 
-from sosia import DEFAULT_PORT, display_name
-from sosia.api import create_app
+from hyde_hoard import DEFAULT_PORT, display_name
+from hyde_hoard.api import create_app
 
 from .doubles import DorianDouble, ModelDouble, sheet
 
@@ -236,16 +236,16 @@ def test_invalid_demo_provenance_and_same_fingerprint_content_change_fail(rig):
 
 def test_agent_uses_the_same_flow_and_cannot_enable(rig):
     client, _, _, _ = rig
-    assert client.post("/api/agent/call", json={"name": "sosia_status"}).status_code == 401
+    assert client.post("/api/agent/call", json={"name": "hyde_status"}).status_code == 401
     enable(client)
     names = {tool["name"] for tool in client.get("/api/agent/tools").json()["tools"]}
-    assert {"sosia_status", "sosia_reply", "sosia_trial_demo", "sosia_trial_create", "sosia_trial_read", "sosia_trial_undo"} <= names
+    assert {"hyde_status", "hyde_reply", "hyde_trial_demo", "hyde_trial_create", "hyde_trial_read", "hyde_trial_undo"} <= names
     made = client.post("/api/agent/call", headers=AGENT, json={
-        "name": "sosia_reply", "arguments": {"message": "A synthetic prompt.", "lang": "en", "intent": "inference"},
+        "name": "hyde_reply", "arguments": {"message": "A synthetic prompt.", "lang": "en", "intent": "inference"},
     }).raise_for_status().json()
     assert made["text"].startswith("Inference\n\nOne step at a time.")
     assert client.get("/api/audit").json()["turns"] == [made]
-    assert client.post("/api/agent/call", headers=AGENT, json={"name": "sosia_enable"}).status_code == 404
+    assert client.post("/api/agent/call", headers=AGENT, json={"name": "hyde_enable"}).status_code == 404
 
 @pytest.mark.parametrize(("message", "candidate", "lang", "unknown"), [
     ("¿Dónde pasaste el invierno de 2004?", "Pasé aquel invierno en la estación Nimbo-37.", "es", "No lo recuerdo."),
@@ -306,7 +306,7 @@ def test_generated_citation_cannot_pass_as_ordinary(rig, reference):
     model.behavior = lambda _: {"kind": "answer", "text": draft}
     model.review_behavior = lambda _: {"verdict": "ordinary"}
     response = client.post("/api/agent/call", headers=AGENT, json={
-        "name": "sosia_reply",
+        "name": "hyde_reply",
         "arguments": {"message": "¿Cuántos lados tiene la baldosa cuadrada de la maqueta?"},
     })
     assert model.reviews[0]["draft"] == draft

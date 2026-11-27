@@ -100,7 +100,7 @@ class HubModel:
 
 
 def production_clients() -> tuple[DorianTools, HubModel]:
-    credential = os.environ.get("SOSIA_DORIAN_CREDENTIAL_FILE")
+    credential = os.environ.get("HYDE_DORIAN_CREDENTIAL_FILE")
     hub_token = os.environ.get("HOARD_HUB_TOKEN_FILE")
     return DorianTools(Path(credential) if credential else None), HubModel(
         hub_url(), Path(hub_token) if hub_token else None,

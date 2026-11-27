@@ -4,7 +4,7 @@ from copy import deepcopy
 from hashlib import sha256
 import json
 
-from sosia.errors import DomainError
+from hyde_hoard.errors import DomainError
 
 
 def sheet(audience="owner", version=1, phrase="Por partes."):

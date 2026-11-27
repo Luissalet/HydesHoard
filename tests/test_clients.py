@@ -3,8 +3,8 @@ import json
 import httpx
 import pytest
 
-from sosia.clients import DorianTools, HubModel, local_url
-from sosia.errors import DomainError
+from hyde_hoard.clients import DorianTools, HubModel, local_url
+from hyde_hoard.errors import DomainError
 
 
 @pytest.mark.parametrize("value", [

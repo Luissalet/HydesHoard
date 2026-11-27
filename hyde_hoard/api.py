@@ -73,7 +73,7 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
         return response
 
     def owner(request: Request) -> None:
-        cookie = request.cookies.get("sosia_owner", "")
+        cookie = request.cookies.get("hyde_owner", "")
         if not cookie.isascii() or not compare_digest(cookie, owner_session) or request.headers.get("Authorization"):
             raise DomainError("owner_session_required", 401)
         if request.method != "GET" and request.headers.get("X-Hoard-Request") != "1":
@@ -105,7 +105,7 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
     @app.get("/api/session")
     def session():
         response = JSONResponse(status())
-        response.set_cookie("sosia_owner", owner_session, httponly=True, samesite="strict")
+        response.set_cookie("hyde_owner", owner_session, httponly=True, samesite="strict")
         return response
 
     @app.put("/api/enable", dependencies=[Depends(owner)])
@@ -141,12 +141,12 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
         return trials.undo(data.undo_token)
 
     tools = {
-        "sosia_status": (NoArguments, lambda _: status(), True, "Read the written double's local switch and demo scope."),
-        "sosia_reply": (Turn, conversation.reply, False, "Answer in the chosen audience. Records the delivered text locally."),
-        "sosia_trial_demo": (DemoTrial, trial_demo, False, "Open a blind style comparison with synthetic pairs."),
-        "sosia_trial_create": (TrialInput, trials.create, False, "Open a blind comparison using synthetic pairs. Returns an undo token."),
-        "sosia_trial_read": (TrialRef, lambda value: trials.read(value.id), True, "Read a blind comparison or its owner-approved reveal."),
-        "sosia_trial_undo": (UndoTrial, trial_undo, False, "Discard a synthetic comparison with its undo token."),
+        "hyde_status": (NoArguments, lambda _: status(), True, "Read the written double's local switch and demo scope."),
+        "hyde_reply": (Turn, conversation.reply, False, "Answer in the chosen audience. Records the delivered text locally."),
+        "hyde_trial_demo": (DemoTrial, trial_demo, False, "Open a blind style comparison with synthetic pairs."),
+        "hyde_trial_create": (TrialInput, trials.create, False, "Open a blind comparison using synthetic pairs. Returns an undo token."),
+        "hyde_trial_read": (TrialRef, lambda value: trials.read(value.id), True, "Read a blind comparison or its owner-approved reveal."),
+        "hyde_trial_undo": (UndoTrial, trial_undo, False, "Discard a synthetic comparison with its undo token."),
     }
 
     @app.get("/api/agent/tools")
