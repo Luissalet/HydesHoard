@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field, ValidationError
 
-from . import DEFAULT_PORT, SERVICE, __version__, display_name
+from . import DEFAULT_PORT, SERVICE, __version__, display_name, manifest_path
 from .clients import DorianTools
 from .conversation import Audit, Conversation
 from .demo import style_demo
@@ -92,6 +92,10 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
     @app.get("/")
     def index():
         return FileResponse(PACKAGE / "static" / "index.html", headers={"Cache-Control": "no-store"})
+
+    @app.get("/app-icon.png", include_in_schema=False)
+    def app_icon():
+        return FileResponse(manifest_path().with_name("app-icon.png"), media_type="image/png")
 
     @app.get("/hoard-theme.css")
     def theme():

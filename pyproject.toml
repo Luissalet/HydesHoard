@@ -25,7 +25,7 @@ include = ["hyde_hoard*"]
 hyde_hoard = ["static/*", "persona-sheet.v1.schema.json", "hoard_link/_data/*.json", "hoard_link/ui/hoard-theme.css", "hoard_link/VENDORED.txt", "hoard_link/LICENSE"]
 
 [tool.setuptools.data-files]
-"share/hyde" = ["faustus-plugin.json"]
+"share/hyde" = ["faustus-plugin.json", "app-icon.png"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
