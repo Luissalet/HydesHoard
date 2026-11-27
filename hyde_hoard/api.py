@@ -26,8 +26,12 @@ PACKAGE = Path(__file__).resolve().parent
 
 class AgentCall(StrictModel):
     name: str
+    tool: str | None = None
     arguments: dict[str, Any] = Field(default_factory=dict)
     caller: str | None = None
+    reason: str | None = None
+    agent: str | None = None
+    session: str | None = None
 
 
 class TrialRef(StrictModel):
@@ -160,6 +164,8 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
 
     @app.post("/api/agent/call", dependencies=[Depends(agent)])
     def tools_call(data: AgentCall):
+        if data.tool is not None and data.tool != data.name:
+            raise DomainError("invalid_fields", 422)
         if data.name not in tools:
             raise DomainError("tool_not_found", 404)
         schema, action, _, _ = tools[data.name]

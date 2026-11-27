@@ -11,6 +11,7 @@
 ## MCP
 
 `mcp_server.py` connects to the running local API. No agent tool turns the switch on, reads the whole audit or grades a blind packet.
+The Hub may send matching `name` and `tool` fields together with the agent, reason and session metadata. Direct MCP callers may still send `name` alone as the tool selector.
 
 | Tool | Result |
 |---|---|

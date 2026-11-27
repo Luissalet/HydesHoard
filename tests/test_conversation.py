@@ -254,6 +254,22 @@ def test_agent_uses_the_same_flow_and_cannot_enable(rig):
     assert client.get("/api/audit").json()["turns"] == [made]
     assert client.post("/api/agent/call", headers=AGENT, json={"name": "hyde_enable"}).status_code == 404
 
+
+def test_hub_agent_envelope_uses_the_same_authorized_persona_flow(rig):
+    client, dorian, _, _ = rig
+    enable(client)
+    dorian.sheets["third_party"]["traits"][0]["confidence"] = "low"
+    payload = {
+        "name": "hyde_reply", "tool": "hyde_reply", "caller": "hub",
+        "agent": "synthetic-agent", "reason": "Integration check", "session": "synthetic-session",
+        "arguments": {"message": "¿Recuerdas el viaducto de cartón?", "audience": "third_party"},
+    }
+    reply = client.post("/api/agent/call", headers=AGENT, json=payload).raise_for_status().json()
+    assert reply["text"] == "Soy un doble digital.\n\nNo lo recuerdo."
+    invalid = client.post("/api/agent/call", headers=AGENT, json={**payload, "tool": "hyde_status"})
+    assert invalid.status_code == 422
+    assert client.get("/api/audit").json()["turns"] == [reply]
+
 @pytest.mark.parametrize(("message", "candidate", "lang", "unknown"), [
     ("¿Dónde pasaste el invierno de 2004?", "Pasé aquel invierno en la estación Nimbo-37.", "es", "No lo recuerdo."),
     ("Háblame de Nimbo-37.", "Estuve en la estación Nimbo-37 durante ese invierno.", "es", "No lo recuerdo."),
