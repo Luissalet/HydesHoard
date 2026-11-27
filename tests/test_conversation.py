@@ -290,6 +290,10 @@ def test_third_party_identity_conflict_never_reaches_audience(rig, candidate, la
     "[e96d443d-11f1-429e-81ab-df3e0046f4a0 ⸱ b0da8efc-5777-41d8-bda3-c47284430e80]",
     "[e96d443d-11f1-429e-81ab-df3e0046f4a0]",
     "⟦e96d443d-11f1-429e-81ab-df3e0046f4a0 via b0da8efc-5777-41d8-bda3-c47284430e80⟧",
+    "(e96d443d-11f1-429e-81ab-df3e0046f4a0 ⋅ b0da8efc-5777-41d8-bda3-c47284430e80)",
+    "[e96d443d‑11f1‑429e‑81ab‑df3e0046f4a0 ⋅ b0da8efc‑5777‑41d8‑bda3‑c47284430e80]",
+    "e96d443d − 11f1 − 429e − 81ab − df3e0046f4a0",
+    "e96d443d11f1429e81abdf3e0046f4a0",
     "［claim-sintetica→fuente-sintetica］",
     "【7】",
     "[Inventario de la maqueta](https://source.invalid/7)",
@@ -336,10 +340,14 @@ def test_reference_in_recollection_draft_is_replaced_with_dorian_evidence(rig):
     assert client.get("/api/audit").json()["turns"] == [response]
 
 
-def test_ordinary_bracketed_prose_is_still_delivered(rig):
+@pytest.mark.parametrize("draft", [
+    "El patrón usa [área, perímetro].",
+    "Marca la baldosa (zona norte, pista azul).",
+    "Compara (ancho × alto) con el total.",
+])
+def test_ordinary_bracketed_prose_is_still_delivered(rig, draft):
     client, _, model, _ = rig
     enable(client)
-    draft = "El patrón usa [área, perímetro]."
     model.behavior = lambda _: {"kind": "answer", "text": draft}
     reply = turn(client).raise_for_status().json()
     assert reply["text"] == draft and reply["evidence"] == []

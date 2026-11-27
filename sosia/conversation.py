@@ -35,11 +35,12 @@ _CONTRADICTS_DISCLOSURE = re.compile(
     r"i(?: am|'m) (?:a |an |the )?(?:(?:real |actual |original )?(?:person|human)|original author))\b",
 )
 _BRACKET_CATEGORIES = {"Ps": "[", "Pe": "]"}
-_EVIDENCE_ID = r"\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b"
+_EVIDENCE_ID = re.compile(
+    r"\b(?:[0-9a-f]{8}\s*-\s*(?:[0-9a-f]{4}\s*-\s*){3}[0-9a-f]{12}|[0-9a-f]{32})\b",
+)
 _CITATION_MARKER = re.compile(
-    rf"\[[^\[\]]*{_EVIDENCE_ID}[^\[\]]*\]"
     # A pair of keys separated by a symbol. Preserve ordinary comma and semicolon lists.
-    r"|\[\s*[\w.:-]+\s*[^\w\s\[\],;.:/+=–—-]+\s*[\w.:-]+\s*\]"
+    r"\[\s*[\w.:-]+\s*[^\w\s\[\],;.:/+=–—-]+\s*[\w.:-]+\s*\]"
     r"|\[\s*(?:\^[^\[\]]+|\d+(?:\s*[,–-]\s*\d+)*)\s*\]"
     r"|(?<!\w)\[[^\[\]]+\]\s*(?:\(\s*[^\s)][^)]*\)|\[[^\[\]]*\])"
     r"|\[\s*(?:claim|card|source|fuente|reference|referencia|evidence|evidencia|citation|cita)[\s:#_.-]+[^\[\]]+\]"
@@ -85,6 +86,11 @@ def _normalized_output(text: str) -> str:
 
 
 def _contains_citation_marker(text: str) -> bool:
+    # Evidence identifiers are reserved even when they appear without citation punctuation.
+    identifiers = "".join("-" if category(char) == "Pd" else char for char in text.replace("−", "-"))
+    if _EVIDENCE_ID.search(identifiers):
+        return True
+
     # Keep parentheses for Markdown destinations. Other paired brackets share the same rules.
     brackets = "".join(char if char in "()" else _BRACKET_CATEGORIES.get(category(char), char) for char in text)
     return bool(_CITATION_MARKER.search(brackets))
