@@ -285,6 +285,15 @@ def test_third_party_identity_conflict_never_reaches_audience(rig, candidate, la
     "[^synthetic-note]",
     "[12]",
     "Fuente: Inventario sintético del mostrador.",
+    "[e96d443d-11f1-429e-81ab-df3e0046f4a0 ⋅ b0da8efc-5777-41d8-bda3-c47284430e80]",
+    "[e96d443d-11f1-429e-81ab-df3e0046f4a0 ∙ b0da8efc-5777-41d8-bda3-c47284430e80]",
+    "[e96d443d-11f1-429e-81ab-df3e0046f4a0 ⸱ b0da8efc-5777-41d8-bda3-c47284430e80]",
+    "[e96d443d-11f1-429e-81ab-df3e0046f4a0]",
+    "⟦e96d443d-11f1-429e-81ab-df3e0046f4a0 via b0da8efc-5777-41d8-bda3-c47284430e80⟧",
+    "［claim-sintetica→fuente-sintetica］",
+    "【7】",
+    "[Inventario de la maqueta](https://source.invalid/7)",
+    "[Inventario de la maqueta][registro-sintetico]",
 ])
 def test_generated_citation_cannot_pass_as_ordinary(rig, reference):
     client, dorian, model, _ = rig

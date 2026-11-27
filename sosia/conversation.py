@@ -34,9 +34,14 @@ _CONTRADICTS_DISCLOSURE = re.compile(
     r"i(?: am|'m) not (?:a |an |the )?(?:digital double|double|replica|clone|simulation|bot|ai)|"
     r"i(?: am|'m) (?:a |an |the )?(?:(?:real |actual |original )?(?:person|human)|original author))\b",
 )
+_BRACKET_CATEGORIES = {"Ps": "[", "Pe": "]"}
+_EVIDENCE_ID = r"\b[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\b"
 _CITATION_MARKER = re.compile(
-    r"\[\s*[\w.:-]+\s*[·•]\s*[\w.:-]+\s*\]"  # Same shape as an evidence reference.
+    rf"\[[^\[\]]*{_EVIDENCE_ID}[^\[\]]*\]"
+    # A pair of keys separated by a symbol. Preserve ordinary comma and semicolon lists.
+    r"|\[\s*[\w.:-]+\s*[^\w\s\[\],;.:/+=–—-]+\s*[\w.:-]+\s*\]"
     r"|\[\s*(?:\^[^\[\]]+|\d+(?:\s*[,–-]\s*\d+)*)\s*\]"
+    r"|(?<!\w)\[[^\[\]]+\]\s*(?:\(\s*[^\s)][^)]*\)|\[[^\[\]]*\])"
     r"|\[\s*(?:claim|card|source|fuente|reference|referencia|evidence|evidencia|citation|cita)[\s:#_.-]+[^\[\]]+\]"
     r"|\b(?:sources?|fuentes?|references?|referencias?|citations?|citas?)\s*:\s*\S",
 )
@@ -77,6 +82,12 @@ def _normalized_output(text: str) -> str:
     plain = normalize("NFKD", text).casefold().translate(_APOSTROPHES)
     unformatted = "".join(char for char in plain if category(char) not in ("Mn", "Cf") and char not in "*_`")
     return " ".join(unformatted.split())
+
+
+def _contains_citation_marker(text: str) -> bool:
+    # Keep parentheses for Markdown destinations. Other paired brackets share the same rules.
+    brackets = "".join(char if char in "()" else _BRACKET_CATEGORIES.get(category(char), char) for char in text)
+    return bool(_CITATION_MARKER.search(brackets))
 
 
 class Audit:
@@ -194,7 +205,7 @@ class Conversation:
             raise DomainError("disclosure_required", 403)
         if verdict == "recollection":
             return Draft(kind="memory", text="")
-        if verdict == "unsupported_citation" or _CITATION_MARKER.search(normalized):
+        if verdict == "unsupported_citation" or _contains_citation_marker(normalized):
             raise DomainError("unsupported_citation", 502)
         if verdict != "ordinary":
             raise DomainError("invalid_reply", 502)
