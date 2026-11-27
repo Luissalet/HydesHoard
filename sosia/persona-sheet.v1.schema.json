@@ -1,0 +1,337 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:selfhoard:persona-sheet:v1",
+  "$defs": {
+    "Evidence": {
+      "additionalProperties": false,
+      "properties": {
+        "source_id": {
+          "title": "Source Id",
+          "type": "string"
+        },
+        "card_id": {
+          "title": "Card Id",
+          "type": "string"
+        },
+        "origin": {
+          "enum": [
+            "owner_text",
+            "owner_message",
+            "owner_microphone"
+          ],
+          "title": "Origin",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_id",
+        "card_id",
+        "origin"
+      ],
+      "title": "Evidence",
+      "type": "object"
+    },
+    "LiteralExample": {
+      "additionalProperties": false,
+      "properties": {
+        "source_id": {
+          "title": "Source Id",
+          "type": "string"
+        },
+        "text": {
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source_id",
+        "text"
+      ],
+      "title": "LiteralExample",
+      "type": "object"
+    },
+    "PersonalTrait": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "confidence": {
+          "enum": [
+            "moderate",
+            "high"
+          ],
+          "title": "Confidence",
+          "type": "string"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/Evidence"
+          },
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "kind": {
+          "enum": [
+            "criterion",
+            "taste",
+            "decision"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "text": {
+          "minLength": 1,
+          "title": "Text",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "confidence",
+        "evidence",
+        "kind",
+        "text"
+      ],
+      "title": "PersonalTrait",
+      "type": "object"
+    },
+    "Provenance": {
+      "additionalProperties": false,
+      "properties": {
+        "archive": {
+          "enum": [
+            "personal",
+            "demo"
+          ],
+          "title": "Archive",
+          "type": "string"
+        },
+        "producer": {
+          "const": "dorian",
+          "title": "Producer",
+          "type": "string"
+        },
+        "extractor": {
+          "const": "verified-excerpts-v1",
+          "title": "Extractor",
+          "type": "string"
+        }
+      },
+      "required": [
+        "archive",
+        "producer",
+        "extractor"
+      ],
+      "title": "Provenance",
+      "type": "object"
+    },
+    "StyleTrait": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "confidence": {
+          "enum": [
+            "moderate",
+            "high"
+          ],
+          "title": "Confidence",
+          "type": "string"
+        },
+        "evidence": {
+          "items": {
+            "$ref": "#/$defs/Evidence"
+          },
+          "minItems": 1,
+          "title": "Evidence",
+          "type": "array"
+        },
+        "kind": {
+          "const": "verbal_style",
+          "title": "Kind",
+          "type": "string"
+        },
+        "feature": {
+          "enum": [
+            "catchphrase",
+            "turn_of_phrase",
+            "vocabulary",
+            "rhythm",
+            "humor",
+            "register",
+            "address",
+            "storytelling",
+            "gesture"
+          ],
+          "title": "Feature",
+          "type": "string"
+        },
+        "context": {
+          "enum": [
+            "general",
+            "casual",
+            "formal",
+            "technical",
+            "intimate"
+          ],
+          "title": "Context",
+          "type": "string"
+        },
+        "frequency": {
+          "enum": [
+            "unknown",
+            "rare",
+            "sometimes",
+            "often"
+          ],
+          "title": "Frequency",
+          "type": "string"
+        },
+        "examples": {
+          "items": {
+            "$ref": "#/$defs/LiteralExample"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "title": "Examples",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "confidence",
+        "evidence",
+        "kind",
+        "feature",
+        "context",
+        "frequency",
+        "examples"
+      ],
+      "title": "StyleTrait",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "else": {
+        "properties": {
+          "disclose_digital_double": {
+            "const": false
+          }
+        }
+      },
+      "if": {
+        "properties": {
+          "audience": {
+            "const": "third_party"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "disclose_digital_double": {
+            "const": true
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "status": {
+            "const": "disabled"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "traits": {
+            "maxItems": 0
+          }
+        }
+      }
+    }
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "title": "Schema Version",
+      "type": "integer"
+    },
+    "audience": {
+      "enum": [
+        "owner",
+        "third_party"
+      ],
+      "title": "Audience",
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "active",
+        "disabled"
+      ],
+      "title": "Status",
+      "type": "string"
+    },
+    "version": {
+      "minimum": 1,
+      "title": "Version",
+      "type": "integer"
+    },
+    "fingerprint": {
+      "pattern": "^[a-f0-9]{64}$",
+      "title": "Fingerprint",
+      "type": "string"
+    },
+    "disclose_digital_double": {
+      "title": "Disclose Digital Double",
+      "type": "boolean"
+    },
+    "provenance": {
+      "$ref": "#/$defs/Provenance"
+    },
+    "traits": {
+      "items": {
+        "discriminator": {
+          "mapping": {
+            "criterion": "#/$defs/PersonalTrait",
+            "decision": "#/$defs/PersonalTrait",
+            "taste": "#/$defs/PersonalTrait",
+            "verbal_style": "#/$defs/StyleTrait"
+          },
+          "propertyName": "kind"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/$defs/PersonalTrait"
+          },
+          {
+            "$ref": "#/$defs/StyleTrait"
+          }
+        ]
+      },
+      "title": "Traits",
+      "type": "array"
+    }
+  },
+  "required": [
+    "schema_version",
+    "audience",
+    "status",
+    "version",
+    "fingerprint",
+    "disclose_digital_double",
+    "provenance",
+    "traits"
+  ],
+  "title": "PersonaDocument",
+  "type": "object"
+}
