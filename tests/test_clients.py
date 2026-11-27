@@ -46,14 +46,21 @@ def test_model_uses_only_the_common_link_chat_route(tmp_path):
     token = tmp_path / "fake-hub-token"
     token.write_text("hub-fake-bearer")
 
+    bodies = []
+
     def handler(request):
         assert str(request.url) == "http://127.0.0.1:17942/api/link/chat"
         assert request.headers["authorization"] == "Bearer hub-fake-bearer"
         body = json.loads(request.content)
         assert body["capability"] == "llm"
         assert body["json"] == {"type": "object"}
+        bodies.append(body)
         return httpx.Response(200, json={"ok": True, "json": {"kind": "answer", "text": "Synthetic."}})
 
-    assert HubModel("http://127.0.0.1:17942", token, httpx.MockTransport(handler)).draft(
-        [{"role": "user", "content": "Demo only"}], {"type": "object"},
-    ) == {"kind": "answer", "text": "Synthetic."}
+    model = HubModel("http://127.0.0.1:17942", token, httpx.MockTransport(handler))
+    messages = [{"role": "user", "content": "Demo only"}]
+    assert model.draft(messages, {"type": "object"}) == {"kind": "answer", "text": "Synthetic."}
+    model.draft(messages, {"type": "object"}, timeout_s=15, max_tokens=256, effort="off")
+    assert (bodies[0]["timeout_s"], bodies[0]["max_tokens"]) == (38, 450)
+    assert "effort" not in bodies[0]
+    assert (bodies[1]["timeout_s"], bodies[1]["max_tokens"], bodies[1]["effort"]) == (15, 256, "off")

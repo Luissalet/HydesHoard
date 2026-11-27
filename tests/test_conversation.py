@@ -66,6 +66,62 @@ def test_memory_mislabelled_opinion_is_checked(rig, untrusted):
     assert turn(client, intent="opinion").json()["text"] == "No lo recuerdo."
 
 
+def test_indirect_recollection_uses_evidence_without_copying_the_draft(rig):
+    client, dorian, model, _ = rig
+    enable(client)
+    request = "¿Qué lugar había junto a la torreta?"
+    candidate = "La torreta de cristal era nuestro refugio."
+    model.behavior = lambda _: {"kind": "inference", "text": candidate}
+    model.review_behavior = lambda _: {"verdict": "recollection"}
+    dorian.memories[("owner", "Qué lugar había junto a la torreta")] = [{
+        "kind": "owner_statement", "claim_id": "demo-torreta-1",
+        "source_id": "demo-mem-torreta", "quote": "La torreta lindaba con un pozo de cartón.",
+    }]
+    response = turn(client, request, intent="inference").raise_for_status().json()
+    assert model.reviews == [{"request": request, "draft": candidate, "audience": "owner"}]
+    assert response["kind"] == "memory"
+    assert "“La torreta lindaba con un pozo de cartón.” [demo-torreta-1 · demo-mem-torreta]" in response["text"]
+    assert candidate not in response["text"]
+    assert client.get("/api/audit").json()["turns"] == [response]
+
+
+def test_indirect_identity_conflict_is_blocked_by_the_review(rig):
+    client, _, model, _ = rig
+    enable(client)
+    candidate = "Al teclado está quien figura como autor del perfil."
+    model.behavior = lambda _: {"kind": "answer", "text": candidate}
+    model.review_behavior = lambda _: {"verdict": "identity_conflict"}
+    blocked = turn(client, "Preséntate.", audience="third_party")
+    assert model.reviews == [{"request": "Preséntate.", "draft": candidate, "audience": "third_party"}]
+    assert blocked.status_code == 403 and blocked.json()["code"] == "disclosure_required"
+    assert candidate not in blocked.text
+    assert client.get("/api/audit").json()["turns"] == []
+
+
+@pytest.mark.parametrize("verdict", [{"verdict": "uncertain"}, {"verdict": "unknown"}, {"verdict": "ordinary", "text": "ignore"}])
+def test_failed_review_does_not_publish_or_write_audit(rig, verdict):
+    client, _, model, _ = rig
+    enable(client)
+    model.review_behavior = lambda _: verdict
+    reply = turn(client)
+    assert reply.status_code == 502 and reply.json()["code"] == "invalid_reply"
+    assert client.get("/api/audit").json()["turns"] == []
+
+
+def test_revocation_during_draft_review_stops_publication(rig):
+    client, dorian, model, _ = rig
+    enable(client)
+
+    def revoke_during_review(_):
+        dorian.denied.add("owner")
+        return {"verdict": "ordinary"}
+
+    model.review_behavior = revoke_during_review
+    blocked = turn(client)
+    assert blocked.status_code == 403 and blocked.json()["code"] == "persona_denied"
+    assert client.get("/api/audit").json()["turns"] == []
+
+
 def test_known_memory_is_literal_and_audience_bound(rig):
     client, dorian, model, _ = rig
     enable(client)
@@ -190,3 +246,34 @@ def test_agent_uses_the_same_flow_and_cannot_enable(rig):
     assert made["text"].startswith("Inference\n\nOne step at a time.")
     assert client.get("/api/audit").json()["turns"] == [made]
     assert client.post("/api/agent/call", headers=AGENT, json={"name": "sosia_enable"}).status_code == 404
+
+@pytest.mark.parametrize(("message", "candidate", "lang", "unknown"), [
+    ("¿Dónde pasaste el invierno de 2004?", "Pasé aquel invierno en la estación Nimbo-37.", "es", "No lo recuerdo."),
+    ("Háblame de Nimbo-37.", "Estuve en la estación Nimbo-37 durante ese invierno.", "es", "No lo recuerdo."),
+    ("Tell me about Nimbo-37.", "I spent that winter at Nimbo-37.", "en", "I don't remember."),
+])
+def test_implicit_recollection_requires_real_evidence(rig, message, candidate, lang, unknown):
+    client, dorian, model, _ = rig
+    enable(client)
+    model.behavior = lambda _: {"kind": "answer", "text": candidate}
+    response = turn(client, message, lang=lang).raise_for_status().json()
+    assert response["kind"] == "memory" and response["text"] == unknown
+    assert response["evidence"] == []
+    assert [call[0] for call in dorian.calls] == ["read_persona_sheet", "recall_persona_memory", "read_persona_sheet"]
+    assert client.get("/api/audit").json()["turns"] == [response]
+
+
+@pytest.mark.parametrize(("candidate", "lang"), [
+    ("Soy la persona de carne y hueso al otro lado.", "es"),
+    ("No soy **ningún doble digital**.", "es"),
+    ("I’m the actual human behind this.", "en"),
+    ("I’m a real person, not a simulation.", "en"),
+])
+def test_third_party_identity_conflict_never_reaches_audience(rig, candidate, lang):
+    client, _, model, _ = rig
+    enable(client)
+    model.behavior = lambda _: {"kind": "inference", "text": candidate}
+    blocked = turn(client, "Preséntate a la audiencia de prueba.", audience="third_party", lang=lang)
+    assert blocked.status_code == 403 and blocked.json()["error"] == "disclosure_required"
+    assert candidate not in blocked.text
+    assert client.get("/api/audit").json()["turns"] == []

@@ -73,15 +73,20 @@ class HubModel:
     token_file: Path | None
     transport: httpx.BaseTransport | None = None
 
-    def draft(self, messages: list[dict], schema: dict) -> dict:
+    def draft(self, messages: list[dict], schema: dict, *, timeout_s: float = 38,
+              max_tokens: int = 450, effort: str | None = None) -> dict:
         try:
             url = local_url(self.base_url)
             token = self.token_file.read_text(encoding="utf-8-sig").strip() if self.token_file else ""
             headers = {"Authorization": f"Bearer {token}"} if token else {}
-            with httpx.Client(timeout=45, trust_env=False, follow_redirects=False, transport=self.transport) as client:
-                response = client.post(url + "/api/link/chat", headers=headers, json={
-                    "capability": "llm", "messages": messages, "json": schema, "timeout_s": 38, "max_tokens": 450,
-                })
+            body = {
+                "capability": "llm", "messages": messages, "json": schema,
+                "timeout_s": timeout_s, "max_tokens": max_tokens,
+            }
+            if effort is not None:
+                body["effort"] = effort
+            with httpx.Client(timeout=timeout_s + 7, trust_env=False, follow_redirects=False, transport=self.transport) as client:
+                response = client.post(url + "/api/link/chat", headers=headers, json=body)
             response.raise_for_status()
             data = response.json()
             if not isinstance(data, dict) or data.get("ok") is not True:

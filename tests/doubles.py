@@ -62,9 +62,14 @@ class ModelDouble:
     def __init__(self):
         self.calls = []
         self.behavior = None
+        self.reviews = []
+        self.review_behavior = None
 
-    def draft(self, messages, schema):
+    def draft(self, messages, schema, **options):
         params = json.loads(messages[-1]["content"])
+        if "verdict" in schema["properties"]:
+            self.reviews.append(params)
+            return self.review_behavior(params) if self.review_behavior else {"verdict": "ordinary"}
         self.calls.append(params)
         if self.behavior:
             return self.behavior(params)

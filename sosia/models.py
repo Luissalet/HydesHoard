@@ -30,6 +30,10 @@ class Draft(StrictModel):
     text: str = Field(max_length=3000)
 
 
+class DraftCheck(StrictModel):
+    verdict: Literal["ordinary", "recollection", "identity_conflict", "uncertain"]
+
+
 class Switch(StrictModel):
     enabled: bool
 
