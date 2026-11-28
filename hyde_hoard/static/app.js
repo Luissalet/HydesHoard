@@ -22,9 +22,23 @@ const COPY = {
     catchphrases: "Muletillas", turns_of_phrase: "Giros", rhythm: "Ritmo", humor: "Humor", register: "Registro",
     match: "Coincide", partial: "Parcial", no_match: "No coincide", abstain: "Abstención",
     general: "General", casual: "Coloquial", formal: "Formal", technical: "Técnico", intimate: "Íntimo",
-    persona_unconfigured: "Falta configurar una clave de agente para el archivo de demostración.",
+    persona_unconfigured: "Prepara la ficha sintética del archivo para conversar con Hyde.",
     persona_denied: "La ficha de esta audiencia no está autorizada.",
     persona_unavailable: "El archivo de demostración no está disponible.",
+    demoPrepare: "Preparar la demostración", demoRetry: "Reintentar", demoSettings: "Ajustes de demostración",
+    demoUndo: "Deshacer la preparación de la demostración",
+    demo_expired: "El permiso para la ficha de demostración ha caducado o ya no sirve. Vuelve a preparar la demostración.",
+    demo_archive_stopped: "El archivo de demostración (Dorian Demo) no está en marcha. Arráncalo desde el Hub y vuelve a intentarlo.",
+    demo_archive_not_demo: "Hyde solo puede preparar un archivo de demostración vacío o con los ejemplos sintéticos de Dorian Demo.",
+    demo_external_credential: "Hyde está configurado para usar una credencial externa de demostración.",
+    demo_setup_undo_pending: "Termina de deshacer la preparación antes de volver a prepararla.",
+    demo_setup_conflict: "No se pudo identificar la concesión de Hyde. Revisa las concesiones en Dorian Demo.",
+    demo_setup_denied: "Dorian Demo ha denegado el permiso para preparar la ficha.",
+    demo_setup_failed: "No se pudo preparar la ficha de demostración. Vuelve a intentarlo.",
+    demo_setup_save_failed: "Hyde no pudo guardar los ajustes de demostración.",
+    demo_setup_state_invalid: "Hyde no pudo leer los ajustes guardados de la demostración.",
+    demoUndone: "Se ha deshecho la preparación de la demostración.",
+    demoUndoneWithPreservedPermissions: "Se ha deshecho la preparación. Se han conservado los permisos cuyo origen Hyde no pudo confirmar.",
     invalid_persona: "La ficha recibida no es válida.", persona_changed: "La ficha ha cambiado. Vuelve a enviar el turno.",
     disclosure_required: "Esta respuesta para terceros necesita un aviso de doble digital coherente.",
     unsupported_citation: "El borrador incluía una cita sin respaldo.",
@@ -77,9 +91,23 @@ const COPY = {
     catchphrases: "Catchphrases", turns_of_phrase: "Turns of phrase", rhythm: "Rhythm", humor: "Humor", register: "Register",
     match: "Match", partial: "Partial", no_match: "No match", abstain: "Abstain",
     general: "General", casual: "Casual", formal: "Formal", technical: "Technical", intimate: "Intimate",
-    persona_unconfigured: "Configure a demo archive agent key.",
+    persona_unconfigured: "Prepare the archive’s synthetic persona sheet to chat with Hyde.",
     persona_denied: "The sheet for this audience is unavailable or its permission was revoked.",
     persona_unavailable: "The demo archive is unavailable.",
+    demoPrepare: "Prepare the demo", demoRetry: "Retry", demoSettings: "Demo settings",
+    demoUndo: "Undo demo setup",
+    demo_expired: "Permission to use the demo persona sheet has expired or no longer works. Prepare the demo again.",
+    demo_archive_stopped: "The demo archive (Dorian Demo) isn’t running. Start it from the Hub and try again.",
+    demo_archive_not_demo: "Hyde can only prepare an empty demo archive or one containing Dorian Demo’s synthetic examples.",
+    demo_external_credential: "Hyde is configured to use an external demo credential.",
+    demo_setup_undo_pending: "Finish undoing the demo setup before preparing it again.",
+    demo_setup_conflict: "Hyde’s grant could not be identified. Review the grants in Dorian Demo.",
+    demo_setup_denied: "Dorian Demo denied permission to prepare the persona sheet.",
+    demo_setup_failed: "The demo persona sheet could not be prepared. Try again.",
+    demo_setup_save_failed: "Hyde could not save the demo settings.",
+    demo_setup_state_invalid: "Hyde could not read the saved demo settings.",
+    demoUndone: "Demo setup has been undone.",
+    demoUndoneWithPreservedPermissions: "Demo setup has been undone. Permissions Hyde could not confirm were kept.",
     invalid_persona: "The received persona sheet is invalid.", persona_changed: "The sheet changed. Send the turn again.",
     disclosure_required: "This reply to third parties requires a consistent digital-double disclosure.",
     unsupported_citation: "The draft included an unsupported citation.",
@@ -119,7 +147,16 @@ const state = {
   panel: "chat", messages: { owner: [], third_party: [] },
   trial: null, review: {}, pair: 0, trialBusy: false, audit: [],
   voice: null, savingVoice: false, playback: null, microphone: null, dictating: false,
+  demoSetup: null, demoBusy: false, pendingDemoTurn: null,
 };
+const demoMessages = {
+  not_prepared: "persona_unconfigured", expired: "demo_expired",
+  archive_stopped: "demo_archive_stopped", archive_not_demo: "demo_archive_not_demo",
+};
+const demoActions = { not_prepared: "demoPrepare", expired: "demoPrepare", archive_stopped: "demoRetry" };
+const demoTurnErrors = new Set([
+  "persona_unconfigured", "persona_unavailable", "persona_denied", "demo_archive_stopped", "demo_archive_not_demo",
+]);
 let audioContext;
 const tr = (key) => COPY[state.lang][key] || key;
 const node = (tag, text, className) => {
@@ -179,16 +216,64 @@ function refreshSwitch() {
   $("enable").textContent = tr(state.enabled ? "disable" : "enable");
   $("enable").disabled = !state.sessionReady || state.switching;
   $("enable").setAttribute("aria-pressed", String(state.enabled));
-  $("send").disabled = !state.enabled || state.sending || state.dictating;
+  $("send").disabled = !state.enabled || state.sending || state.dictating || state.demoBusy;
   $("send").textContent = tr(state.sending ? "sending" : "send");
   $("composer-note").textContent = tr($("audience").value === "third_party" ? "thirdNote" : "ownerNote");
   $("voice-enabled").disabled = $("voice-profile").disabled = !state.voice || state.savingVoice;
   $("voice-ack").disabled = !state.voice || state.savingVoice;
   $("voice-grant").disabled = $("save-voice-grant").disabled = !state.voice || state.savingVoice;
   $("voice-stop").hidden = !state.playback;
-  $("microphone").disabled = !state.enabled || state.sending || (state.dictating && !state.microphone);
+  $("microphone").disabled = !state.enabled || state.sending || state.demoBusy || (state.dictating && !state.microphone);
   $("microphone").setAttribute("aria-pressed", String(Boolean(state.microphone)));
   $("microphone").textContent = tr(state.microphone ? "recording" : "microphone");
+  renderDemoSetup();
+}
+
+function renderDemoSetup() {
+  const status = state.demoSetup?.state;
+  const action = demoActions[status];
+  $("demo-help").hidden = !demoMessages[status];
+  notice("demo-status", demoMessages[status]);
+  $("demo-action").hidden = !action;
+  $("demo-action").disabled = state.demoBusy || state.sending || state.dictating;
+  $("demo-action").textContent = action ? tr(action) : "";
+  $("demo-undo").disabled = !state.sessionReady || state.demoBusy || state.sending || state.dictating;
+}
+
+async function readDemoStatus() {
+  state.demoSetup = (await api("/api/session")).demo_setup;
+}
+
+async function changeDemoSetup(undo = false) {
+  if (state.demoBusy || state.sending || state.dictating) return;
+  const retry = state.demoSetup?.state === "archive_stopped";
+  if (!undo && !demoActions[state.demoSetup?.state]) return;
+  if (!undo && state.pendingDemoTurn && state.voice?.enabled) unlockAudio();
+  state.demoBusy = true;
+  refreshSwitch();
+  let resume;
+  let noticeKey = "";
+  try {
+    if (!undo && retry) await readDemoStatus();
+    else state.demoSetup = await api("/api/demo-setup", undo ? "DELETE" : "POST");
+    if (undo) {
+      state.pendingDemoTurn = null;
+      stopVoice();
+      noticeKey = state.demoSetup.permissions_preserved ? "demoUndoneWithPreservedPermissions" : "demoUndone";
+    } else if (state.demoSetup?.state === "ready" && state.enabled) {
+      resume = state.pendingDemoTurn;
+      state.pendingDemoTurn = null;
+    }
+    notice("chat-status", noticeKey);
+  } catch (error) {
+    if (error.message === "demo_archive_stopped") state.demoSetup = { state: "archive_stopped" };
+    else if (error.message === "demo_archive_not_demo") state.demoSetup = { state: "archive_not_demo" };
+    else notice("chat-status", error.message, true);
+  } finally {
+    state.demoBusy = false;
+    refreshSwitch();
+  }
+  if (resume) await sendTurn(resume);
 }
 
 function renderVoiceSettings() {
@@ -633,6 +718,8 @@ $("voice-grant").addEventListener("keydown", (event) => {
 });
 $("voice-stop").addEventListener("click", () => stopVoice(true));
 $("microphone").addEventListener("click", toggleMicrophone);
+$("demo-action").addEventListener("click", () => changeDemoSetup());
+$("demo-undo").addEventListener("click", () => changeDemoSetup(true));
 $("enable").addEventListener("click", async () => {
   if (!state.sessionReady || state.switching) return;
   state.switching = true;
@@ -647,12 +734,17 @@ $("enable").addEventListener("click", async () => {
   } catch (error) { notice("chat-status", error.message, true); }
   finally { state.switching = false; renderChat(); }
 });
-$("composer").addEventListener("submit", async (event) => {
+$("composer").addEventListener("submit", (event) => {
   event.preventDefault();
-  if (!state.enabled || state.sending || state.dictating) return;
+  if (!state.enabled || state.sending || state.dictating || state.demoBusy) return;
   const message = $("message").value.trim();
   if (!message || message.length > $("message").maxLength) return;
-  const audience = $("audience").value;
+  state.pendingDemoTurn = null;
+  void sendTurn({ message, audience: $("audience").value, intent: $("intent").value, lang: state.lang });
+});
+
+async function sendTurn(turn) {
+  const { message, audience } = turn;
   stopVoice();
   const speak = Boolean(state.voice?.enabled && !state.savingVoice);
   if (speak) unlockAudio();
@@ -662,7 +754,6 @@ $("composer").addEventListener("submit", async (event) => {
   refreshSwitch();
   notice("chat-status", "sending");
   notice("voice-status", speak ? "voice_waiting" : "");
-  const data = { message, audience, intent: $("intent").value, lang: state.lang, speak };
   const showReply = (reply) => {
     state.messages[audience].push({ prompt: message, reply });
     if ($("message").value.trim() === message) $("message").value = "";
@@ -670,14 +761,21 @@ $("composer").addEventListener("submit", async (event) => {
     renderChat();
   };
   try {
+    const data = { ...turn, speak };
     if (speak) await liveReply(data, playback, showReply);
     else showReply(await api("/api/reply", "POST", data));
   } catch (error) {
     if (error.message === "disabled") state.enabled = false;
     if (playback && state.playback === playback) stopVoice();
-    notice("chat-status", error.message, true);
+    if (demoTurnErrors.has(error.message)) {
+      if (error.message === "demo_archive_stopped") state.demoSetup = { state: "archive_stopped" };
+      else if (error.message === "demo_archive_not_demo") state.demoSetup = { state: "archive_not_demo" };
+      else await readDemoStatus().catch(() => {});
+      if (demoActions[state.demoSetup?.state]) state.pendingDemoTurn = turn;
+    }
+    notice("chat-status", demoTurnErrors.has(error.message) && demoMessages[state.demoSetup?.state] ? "" : error.message, true);
   } finally { state.sending = false; renderChat(); }
-});
+}
 $("trial-start").addEventListener("click", async () => {
   if (state.trialBusy) return;
   if (state.trial) await discardTrial();
@@ -702,6 +800,7 @@ try {
   document.title = $("brand").textContent = session.name;
   state.enabled = session.enabled;
   state.voice = session.voice;
+  state.demoSetup = session.demo_setup;
   state.sessionReady = true;
   renderVoiceSettings();
   renderChat();

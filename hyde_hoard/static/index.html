@@ -34,6 +34,10 @@
         <h1 id="chat-title" data-copy="chat"></h1>
         <span data-copy="demoOnly" class="muted"></span>
       </div>
+      <div id="demo-help" hidden>
+        <p id="demo-status" class="notice" role="status"></p>
+        <button id="demo-action" class="quiet" type="button"></button>
+      </div>
       <div class="chat-shell">
         <div id="turns" class="turns" aria-live="polite" aria-relevant="additions"></div>
         <form id="composer" class="composer">
@@ -78,6 +82,10 @@
               <input id="voice-grant" type="password" autocomplete="off" maxlength="8192">
               <button id="save-voice-grant" class="quiet" type="button" data-copy="voiceSaveGrant"></button>
             </div>
+          </details>
+          <details class="voice-setup">
+            <summary data-copy="demoSettings"></summary>
+            <button id="demo-undo" class="quiet" data-copy="demoUndo" type="button" disabled></button>
           </details>
           <label for="message" class="sr-only" data-copy="message"></label>
           <textarea id="message" rows="3" maxlength="1000" required></textarea>

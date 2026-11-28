@@ -25,6 +25,8 @@ Hyde es una aplicación local de navegador para probar un doble digital por escr
 
 Abre **Hyde's Hoard** desde Hoard Hub. La dirección local predeterminada es `http://127.0.0.1:5254`.
 
+Arranca **Dorian Demo** desde el Hub y pulsa **Preparar la demostración** en Hyde. Puedes activar el doble antes o después de preparar la ficha. Si había un mensaje pendiente, Hyde lo reintenta al terminar. Para retirar el acceso que creó Hyde, abre **Ajustes de demostración** y pulsa **Deshacer la preparación de la demostración**. Los ejemplos sintéticos se conservan en el archivo.
+
 Para desarrollar desde el código fuente con Python 3.11 o posterior:
 
 ```powershell
@@ -33,7 +35,9 @@ python -m venv .venv
 .venv\Scripts\python -m hyde_hoard --no-browser
 ```
 
-Indica en `HYDE_DORIAN_CREDENTIAL_FILE` una credencial JSON local con la dirección de bucle local (`url`) y el `token` del archivo de fichas. El permiso de demostración requiere `persona.owner.read` para **Solo para mí** o `persona.third_party.read` para **Terceros**. Hyde usa el modelo común a través de la dirección de bucle local `HOARD_HUB_URL`. Configura `HOARD_HUB_TOKEN_FILE` si ese servicio requiere una credencial del Hub.
+La preparación usa `HYDE_DORIAN_DEMO_URL`, que apunta por defecto a `http://127.0.0.1:18743`. Hyde guarda la credencial que crea en `<data_dir>/dorian-credential.json` y la renueva antes de que caduque mientras Dorian siga permitiendo el acceso. En desarrollo y pruebas se puede indicar `HYDE_DORIAN_CREDENTIAL_FILE` con una `url` de bucle local y un `token`. Ese fichero tiene prioridad y sus permisos quedan a cargo de quien lo configuró. La concesión requiere `persona.owner.read` para **Solo para mí** y `persona.third_party.read` para **Terceros**.
+
+Hyde usa el modelo común a través de la dirección de bucle local `HOARD_HUB_URL`. Configura `HOARD_HUB_TOKEN_FILE` si ese servicio requiere una credencial del Hub.
 
 La voz usa el servicio local de Boltagon en `http://127.0.0.1:5253` o la dirección de bucle local indicada en `CYRANO_URL`. Autoriza la aplicación `hyde` al crear el perfil de voz en Boltagon. Copia las credenciales del perfil, pégalas en **Configurar perfil de voz** en Hyde y guarda. Después elige el perfil autorizado en la conversación.
 
@@ -45,7 +49,7 @@ El manifiesto registra la aplicación como `hyde`. Su puente MCP por stdio, `mcp
 
 | Herramienta MCP | Uso |
 | --- | --- |
-| `hyde_status` | Consulta el interruptor, el alcance de demostración y la disponibilidad de voz. |
+| `hyde_status` | Consulta el interruptor, el estado de la preparación y la disponibilidad de voz. |
 | `hyde_reply` | Solicita una respuesta escrita con referencias y voz en directo opcional. El texto entregado queda en el registro local. |
 | `hyde_voice_cancel` | Cancela una locución con el token para deshacerla. |
 | `hyde_trial_demo` / `hyde_trial_create` | Abre una evaluación a ciegas con pares sintéticos incluidos en la aplicación o aportados por el agente y devuelve el token para deshacerla. |
