@@ -3,10 +3,12 @@ import json
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+import httpx
 import pytest
 
 from hyde_hoard import DEFAULT_PORT, display_name
 from hyde_hoard.api import create_app
+from hyde_hoard.clients import HubModel
 from hyde_hoard.conversation import COPY
 from hyde_hoard.errors import DomainError
 
@@ -369,6 +371,146 @@ def test_counted_advice_requires_structured_items(rig, prompt, lang, text, valid
     assert text not in json.dumps(record, ensure_ascii=False)
 
 
+
+def _advice_test_model(rig, draft):
+    client, _, _, conversation = rig
+    generations, reviews = [], []
+
+    def answer(request):
+        body = json.loads(request.content)
+        title = body["json"]["title"]
+        if title == "InputCheck":
+            result = {"memory_request": "absent", "task_request": True}
+        elif title == "ReleaseCheck":
+            reviews.append(json.loads(body["messages"][-1]["content"]))
+            result = release_check()
+        else:
+            generations.append(body)
+            result = draft
+        return httpx.Response(200, json={"ok": True, "json": result})
+
+    conversation.model = HubModel("http://127.0.0.1:17932", None, transport=httpx.MockTransport(answer))
+    enable(client)
+    return client, generations, reviews
+
+
+_ADVICE_NUMBERS = [
+    (1, "un", "one"), (2, "dos", "two"), (3, "tres", "three"), (4, "cuatro", "four"),
+    (5, "cinco", "five"), (6, "seis", "six"), (7, "siete", "seven"), (8, "ocho", "eight"),
+    (9, "nueve", "nine"), (10, "diez", "ten"), (11, "once", "eleven"), (12, "doce", "twelve"),
+    (20, "veinte", "twenty"),
+]
+
+
+@pytest.mark.parametrize(("count", "word_es", "word_en"), [
+    pytest.param(count, es, en, id=f"n{count}") for count, es, en in _ADVICE_NUMBERS
+])
+@pytest.mark.parametrize("form", ["digit", "word"])
+@pytest.mark.parametrize("lang", ["es", "en"])
+def test_r7_counted_advice_cardinality(rig, count, word_es, word_en, form, lang):
+    number = str(count) if form == "digit" else (word_es if lang == "es" else word_en)
+    if lang == "es":
+        noun = "consejo práctico" if count == 1 else "consejos prácticos"
+        request = f"Dame {number} {noun} para preparar una revisión de diseño."
+        body = "Confirma el objetivo del paso"
+    else:
+        noun = "tip" if count == 1 else "tips"
+        request = f"Give me {number} practical {noun} for preparing a design review."
+        body = "Confirm the goal of step"
+    items = [f"{body} {index}." for index in range(1, count + 2)]
+    client, generations, reviews = _advice_test_model(rig, {"kind": "answer", "items": items})
+
+    response = turn(client, request, lang=lang).raise_for_status().json()
+
+    assert generations[0]["json"]["title"] == "CountedAdviceDraft"
+    assert len(generations) == 1
+    bounds = generations[0]["json"]["properties"]["items"]
+    assert bounds["minItems"] == bounds["maxItems"] == count
+    if count >= 12:
+        assert generations[0]["max_tokens"] > 700
+    expected = "\n".join(f"{index}. {item}" for index, item in enumerate(items[:count], 1))
+    assert response["text"] == expected
+    assert reviews == [{"audience": "owner", "request": request, "draft": expected}]
+
+
+@pytest.mark.parametrize(("lang", "request_text"), [
+    pytest.param("es", "Dame consejos prácticos para preparar una revisión.", id="es-no-count"),
+    pytest.param("es", "Dame unos cuantos consejos prácticos para preparar una revisión.", id="es-vague"),
+    pytest.param("en", "Give me practical tips for preparing a design review.", id="en-no-count"),
+    pytest.param("en", "Give me a few practical tips for preparing a design review.", id="en-vague"),
+])
+def test_r7_advice_without_exact_count_remains_free_text(rig, lang, request_text):
+    text = ("Anota el objetivo. Pide comentarios al equipo." if lang == "es" else
+            "Write down the goal. Ask the team for feedback.")
+    client, generations, reviews = _advice_test_model(rig, {"kind": "answer", "text": text})
+
+    response = turn(client, request_text, lang=lang).raise_for_status().json()
+
+    assert [call["json"]["title"] for call in generations] == ["Draft"]
+    assert response["text"] == text and reviews[0]["draft"] == text
+
+
+@pytest.mark.parametrize(("lang", "request_text", "prose"), [
+    pytest.param("en", "Give me 12 practical tips for preparing a design review.",
+                 "Write down the goal. Ask the team for feedback.", id="en-prose"),
+    pytest.param("es", "Dame 12 consejos prácticos para preparar una revisión de diseño.",
+                 "Anota el objetivo. Pide comentarios al equipo.", id="es-prose"),
+])
+def test_r7_counted_advice_rejects_prose_and_audits_both_attempts(rig, lang, request_text, prose):
+    client, generations, reviews = _advice_test_model(rig, {"kind": "answer", "text": prose})
+
+    response = turn(client, request_text, lang=lang).raise_for_status().json()
+
+    assert response["text"] == COPY[lang]["incomplete_task"]
+    assert [call["json"]["title"] for call in generations] == ["CountedAdviceDraft"] * 2
+    assert not reviews
+    record = client.get("/api/audit").json()["turns"][0]
+    assert record["id"] == response["id"] and prose not in json.dumps(record, ensure_ascii=False)
+    assert record["draft_discards"] == [
+        {"attempt": attempt, "code": "invalid_reply", "rule": "advice_list_shape"} for attempt in (1, 2)
+    ]
+
+
+
+def test_r7_counted_advice_treats_meeting_duration_as_the_topic(rig):
+    request = "Dame una forma práctica de preparar una reunión de 30 minutos."
+    item = "Confirma quién debe asistir."
+    client, generations, _ = _advice_test_model(rig, {"kind": "answer", "items": [item]})
+
+    response = turn(client, request).raise_for_status().json()
+
+    assert generations[0]["json"]["title"] == "CountedAdviceDraft"
+    assert response["text"] == f"1. {item}"
+
+
+def test_r7_counted_advice_records_the_answer_length_limit(rig):
+    item = "Anota " + "los " * 72 + "datos."
+    client, generations, reviews = _advice_test_model(rig, {"kind": "answer", "items": [item] * 12})
+
+    response = turn(client, "Dame doce consejos prácticos para preparar una revisión.").raise_for_status().json()
+
+    assert response["text"] == COPY["es"]["incomplete_task"]
+    assert len(generations) == 2 and not reviews
+    assert client.get("/api/audit").json()["turns"][0]["draft_discards"] == [
+        {"attempt": attempt, "code": "invalid_reply", "rule": "advice_list_length"} for attempt in (1, 2)
+    ]
+
+
+def test_r7_counted_advice_records_a_rejected_publication_review(rig):
+    client, _, model, _ = rig
+    enable(client)
+    model.behavior = lambda _: {"kind": "answer", "items": ["Comprueba el objetivo."]}
+    model.review_behavior = lambda _: release_check(source_attribution="uncertain")
+
+    response = turn(client, "Dame un consejo para preparar una revisión.").raise_for_status().json()
+
+    assert response["text"] == COPY["es"]["incomplete_task"]
+    assert len(model.calls) == len(model.reviews) == 2
+    assert client.get("/api/audit").json()["turns"][0]["draft_discards"] == [
+        {"attempt": attempt, "code": "invalid_reply", "rule": "release_check"} for attempt in (1, 2)
+    ]
+
+
 def test_practical_advice_in_english_does_not_search_memories(rig):
     client, dorian, model, _ = rig
     enable(client)
@@ -486,9 +628,8 @@ def test_spanish_advice_keeps_the_imperative_and_leaves_quoted_words_intact(rig)
     opening = "Busca un momento privado y describe el efecto. "
     quoted = "La compañera propone otro turno. Frase: «En la nota pone: Sé breve, concreto y propone otra solución»."
     draft = opening + "Sé breve, concreto y propone una solución práctica. " + quoted
-    expected = opening + "Sé breve, concreto y propón una solución práctica. " + quoted
-    model.classify_behavior = lambda _: {"memory_request": "absent", "task_request": True}
-    model.behavior = lambda _: {"kind": "answer", "text": draft}
+    expected = "1. " + opening + "Sé breve, concreto y propón una solución práctica. " + quoted
+    model.behavior = lambda _: {"kind": "answer", "items": [draft]}
 
     reply = turn(client, request).raise_for_status().json()
 
@@ -526,7 +667,12 @@ def test_incomplete_task_after_both_attempts_reports_that_status(rig):
     assert response["text"] == "No he podido completar la respuesta. Puedes volver a pedírmela."
     assert response["kind"] == "answer" and not response["evidence"]
     assert len(model.calls) == 2 and not model.reviews
-    assert client.get("/api/audit").json()["turns"] == [response]
+    assert client.get("/api/audit").json()["turns"] == [{
+        **response,
+        "draft_discards": [
+            {"attempt": attempt, "code": "invalid_reply", "rule": "draft_incomplete"} for attempt in (1, 2)
+        ],
+    }]
 
 
 def test_complete_meeting_keeps_its_text_without_an_optional_offer(rig):
