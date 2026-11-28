@@ -21,7 +21,7 @@ from .hoard_link.guard import install_guard
 from .hoard_link.tokens import read_or_create_token
 from .models import Language, StrictModel, Switch, TrialInput, TrialReview, Turn, UndoTrial
 from .trials import Trials
-from .voice import MAX_RECORDING_BYTES, RECORDING_SUFFIXES, Voice, VoiceSettings
+from .voice import MAX_RECORDING_BYTES, RECORDING_SUFFIXES, Voice, VoiceGrant, VoiceSettings
 
 PACKAGE = Path(__file__).resolve().parent
 
@@ -150,6 +150,10 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
     @app.put("/api/voice/settings", dependencies=[Depends(owner)])
     def voice_settings(data: VoiceSettings):
         return voice.save(data)
+
+    @app.put("/api/voice/profile", dependencies=[Depends(owner)])
+    def voice_profile(grant: VoiceGrant):
+        return voice.import_grant(grant)
 
     @app.post("/api/voice/transcribe", dependencies=[Depends(owner)])
     async def voice_transcribe(request: Request, lang: Language = Query("es")):

@@ -94,7 +94,7 @@ h2 { margin-block-end: .6rem; font-size: 1.05rem; }
 .notice:empty { display: none; }
 .notice[data-error="true"] { color: var(--hoard-accent-strong); }
 
-button, select, textarea {
+button, select, textarea, .voice-grant-entry input {
   font: inherit;
   color: var(--hoard-text);
 }
@@ -164,6 +164,18 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .voice-controls label { color: var(--hoard-text-muted); font-size: .9rem; }
 .voice-switch { min-block-size: 2.4rem; }
 .voice-switch input { margin: 0; accent-color: var(--hoard-accent); inline-size: 1.1rem; block-size: 1.1rem; }
+.voice-setup { margin-block-end: .75rem; color: var(--hoard-text-muted); font-size: .9rem; }
+.voice-setup summary { cursor: pointer; }
+.voice-setup label { display: block; margin-block: .6rem .35rem; }
+.voice-grant-entry { display: flex; flex-wrap: wrap; gap: .55rem; }
+.voice-grant-entry input {
+  flex: 1 1 14rem;
+  min-inline-size: 0;
+  padding-inline: .55rem;
+  background: var(--hoard-sunken);
+  border: 1px solid var(--hoard-border);
+  border-radius: var(--hoard-radius);
+}
 #microphone[aria-pressed="true"] { border-color: var(--hoard-accent); color: var(--hoard-accent-strong); }
 textarea {
   inline-size: 100%;

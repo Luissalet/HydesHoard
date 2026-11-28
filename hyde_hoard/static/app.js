@@ -32,6 +32,10 @@ const COPY = {
     network: "No se pudo completar la operación.", invalid_fields: "Revisa los campos e inténtalo de nuevo.",
     voice: "Leer respuestas en voz alta", voiceProfile: "Perfil de voz", voiceDefault: "Voz de serie",
     voiceGranted: "Perfil autorizado", voiceMissing: "Perfil no disponible", voiceStop: "Parar voz",
+    voiceSetup: "Configurar perfil de voz", voiceSaveGrant: "Guardar perfil",
+    voiceGrant: "Pega las credenciales del perfil de Boltagon. Hyde usará la concesión para «hyde».",
+    voice_grant_invalid: "Pega una concesión de Boltagon que incluya el permiso para Hyde.",
+    voice_grant_saved: "Perfil guardado. Puedes elegirlo en el selector de voz.",
     microphone: "Dictar con el micrófono", recording: "Terminar grabación", transcribing: "Transcribiendo…",
     transcription_retry: "La transcripción no ha respondido. Reintentando…",
     transcription_unavailable: "La transcripción no está disponible. Puedes dictar de nuevo o escribir.",
@@ -77,6 +81,10 @@ const COPY = {
     network: "The operation could not be completed.", invalid_fields: "Check the fields and try again.",
     voice: "Read replies aloud", voiceProfile: "Voice profile", voiceDefault: "Default voice",
     voiceGranted: "Authorised profile", voiceMissing: "Profile unavailable", voiceStop: "Stop voice",
+    voiceSetup: "Configure voice profile", voiceSaveGrant: "Save profile",
+    voiceGrant: "Paste the Boltagon profile credentials. Hyde will use the grant for “hyde”.",
+    voice_grant_invalid: "Paste a Boltagon grant that includes permission for Hyde.",
+    voice_grant_saved: "Profile saved. You can select it in the voice profile list.",
     microphone: "Dictate with microphone", recording: "Finish recording", transcribing: "Transcribing…",
     transcription_retry: "Transcription did not respond. Retrying…",
     transcription_unavailable: "Transcription is unavailable. Try dictating again or type your message.",
@@ -158,6 +166,7 @@ function refreshSwitch() {
   $("send").textContent = tr(state.sending ? "sending" : "send");
   $("composer-note").textContent = tr($("audience").value === "third_party" ? "thirdNote" : "ownerNote");
   $("voice-enabled").disabled = $("voice-profile").disabled = !state.voice || state.savingVoice;
+  $("voice-grant").disabled = $("save-voice-grant").disabled = !state.voice || state.savingVoice;
   $("voice-stop").hidden = !state.playback;
   $("microphone").disabled = !state.enabled || state.sending || (state.dictating && !state.microphone);
   $("microphone").setAttribute("aria-pressed", String(Boolean(state.microphone)));
@@ -236,6 +245,38 @@ async function saveVoiceSettings() {
     const saved = await api("/api/voice/settings", "PUT", { enabled, voice_profile: $("voice-profile").value });
     state.voice = { ...state.voice, ...saved };
     notice("voice-status");
+  } catch (error) { notice("voice-status", error.message, true); }
+  finally {
+    state.savingVoice = false;
+    renderVoiceSettings();
+    refreshSwitch();
+  }
+}
+
+async function saveVoiceGrant() {
+  if (!state.voice || state.savingVoice) return;
+  const input = $("voice-grant");
+  let grant;
+  try {
+    const data = JSON.parse(input.value);
+    const selected = Array.isArray(data?.grants) ? data.grants.find((item) => item?.app_id === "hyde") : data;
+    if (selected?.app_id !== "hyde" || !/^[0-9a-f]{32}$/.test(selected.profile_id) ||
+        !/^[A-Za-z0-9_-]{43}$/.test(selected.key)) throw new Error();
+    grant = { profile_id: selected.profile_id, app_id: selected.app_id, key: selected.key };
+  } catch {
+    notice("voice-status", "voice_grant_invalid", true);
+    input.focus();
+    return;
+  }
+  stopVoice();
+  state.savingVoice = true;
+  refreshSwitch();
+  try {
+    const saved = await api("/api/voice/profile", "PUT", grant);
+    state.voice = { ...state.voice, ...saved };
+    input.value = "";
+    input.closest("details").open = false;
+    notice("voice-status", "voice_grant_saved");
   } catch (error) { notice("voice-status", error.message, true); }
   finally {
     state.savingVoice = false;
@@ -512,6 +553,13 @@ $("nav-audit").setAttribute("aria-pressed", "false");
 $("audience").addEventListener("change", () => { stopVoice(); renderChat(); });
 $("voice-enabled").addEventListener("change", saveVoiceSettings);
 $("voice-profile").addEventListener("change", saveVoiceSettings);
+$("save-voice-grant").addEventListener("click", saveVoiceGrant);
+$("voice-grant").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    saveVoiceGrant();
+  }
+});
 $("voice-stop").addEventListener("click", () => stopVoice(true));
 $("microphone").addEventListener("click", toggleMicrophone);
 $("enable").addEventListener("click", async () => {

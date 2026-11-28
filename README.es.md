@@ -34,7 +34,7 @@ python -m venv .venv
 
 Indica en `HYDE_DORIAN_CREDENTIAL_FILE` una credencial JSON local con la dirección de bucle local (`url`) y el `token` del archivo de fichas. El permiso de demostración requiere `persona.owner.read` para **Solo para mí** o `persona.third_party.read` para **Terceros**. Hyde usa el modelo común a través de la dirección de bucle local `HOARD_HUB_URL`. Configura `HOARD_HUB_TOKEN_FILE` si ese servicio requiere una credencial del Hub.
 
-La voz usa el servicio local de Boltagon en `http://127.0.0.1:5253` o la dirección de bucle local indicada en `CYRANO_URL`. Para añadir un perfil al selector, configura `HYDE_VOICE_PROFILE_GRANT_FILE` con una concesión JSON privada para la aplicación `hyde` y reinicia Hyde. Selecciona el perfil en la conversación.
+La voz usa el servicio local de Boltagon en `http://127.0.0.1:5253` o la dirección de bucle local indicada en `CYRANO_URL`. Autoriza la aplicación `hyde` al crear el perfil de voz en Boltagon. Copia las credenciales del perfil, pégalas en **Configurar perfil de voz** en Hyde y guarda. Después elige el perfil autorizado en la conversación.
 
 La carpeta predeterminada de datos es `data/`. Usa `--port` y `--data-dir` para arrancar con otro puerto y otra carpeta.
 

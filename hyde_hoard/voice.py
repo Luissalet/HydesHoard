@@ -15,7 +15,7 @@ from pydantic import Field, ValidationError
 
 from .clients import local_url
 from .errors import DomainError
-from .hoard_link.atomic import read_json, write_json_atomic
+from .hoard_link.atomic import read_json, write_bytes_atomic, write_json_atomic
 from .models import Language, StrictModel, Turn, VoiceProfileId
 
 MAX_RECORDING_BYTES = 12 * 1024 * 1024
@@ -65,6 +65,7 @@ class Voice:
     def __init__(self, settings_file: Path, base_url: str | None = None, *,
                  grant_file: Path | None = None, transport: httpx.MockTransport | None = None):
         self.settings_file = settings_file
+        self.imported_grant_file = settings_file.with_name("voice-profile-grant.json")
         self.grant_file = grant_file
         self.transport = transport
         self._lock = RLock()
@@ -81,9 +82,11 @@ class Voice:
                    grant_file=Path(grant) if grant else None)
 
     def _grant(self) -> VoiceGrant | None:
-        if self.grant_file:
+        for file in (self.imported_grant_file, self.grant_file):
+            if file is None:
+                continue
             try:
-                return VoiceGrant.model_validate(read_json(self.grant_file))
+                return VoiceGrant.model_validate(read_json(file))
             except ValidationError:
                 pass
         return None
@@ -103,6 +106,14 @@ class Voice:
                 raise DomainError("voice_profile_unavailable", 422)
             try:
                 write_json_atomic(self.settings_file, settings.model_dump())
+            except OSError:
+                raise DomainError("voice_settings_failed", 503) from None
+            return self.settings()
+
+    def import_grant(self, grant: VoiceGrant) -> dict:
+        with self._lock:
+            try:
+                write_bytes_atomic(self.imported_grant_file, grant.model_dump_json().encode("utf-8") + b"\n", mode=0o600)
             except OSError:
                 raise DomainError("voice_settings_failed", 503) from None
             return self.settings()

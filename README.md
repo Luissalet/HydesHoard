@@ -34,7 +34,7 @@ python -m venv .venv
 
 Set `HYDE_DORIAN_CREDENTIAL_FILE` to a local JSON credential with the persona archive's loopback `url` and `token`. The demo grant needs `persona.owner.read` for **Just me** or `persona.third_party.read` for **Third parties**. Hyde uses the common model through the loopback `HOARD_HUB_URL`. Set `HOARD_HUB_TOKEN_FILE` if that endpoint needs a Hub credential.
 
-Voice uses the local Boltagon service at `http://127.0.0.1:5253` or the loopback origin configured in `CYRANO_URL`. To add a profile to the browser selector, set `HYDE_VOICE_PROFILE_GRANT_FILE` to a private JSON grant issued to app `hyde` and restart Hyde. Select the profile in the conversation.
+Voice uses the local Boltagon service at `http://127.0.0.1:5253` or the loopback origin configured in `CYRANO_URL`. Authorise the app `hyde` when creating the voice profile in Boltagon. Copy its profile credentials, paste them into **Configure voice profile** in Hyde and save. Then select the authorised profile in the conversation.
 
 Data defaults to `data/`. Use `--port` and `--data-dir` to run with a separate port and directory.
 

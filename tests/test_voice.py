@@ -79,6 +79,20 @@ def test_owner_controls_persisted_profile_and_default_text_path(voice_rig):
     assert "active_job_id" not in status
 
 
+def test_owner_can_import_a_grant_without_returning_the_key(voice_rig):
+    client, requests, _, prefs = voice_rig
+    imported = {**GRANT, "profile_id": "c" * 32, "key": "y" * 43}
+    assert client.put("/api/voice/profile", headers=AGENT, json=imported).status_code == 401
+    assert client.put("/api/voice/profile", headers=HEADERS, json={**imported, "app_id": "other"}).status_code == 422
+    saved = client.put("/api/voice/profile", headers=HEADERS, json=imported).raise_for_status().json()
+    assert saved["profiles"] == ["default", imported["profile_id"]]
+    assert imported["key"] not in json.dumps(saved)
+    assert Voice(prefs).settings()["profiles"] == saved["profiles"]
+    settings(client, voice_profile=imported["profile_id"]).raise_for_status()
+    assert turn(client, speak=True).raise_for_status().json()["voice"]["state"] == "queued"
+    assert json.loads(requests[-1].content)["profile"] == imported
+
+
 @pytest.mark.parametrize(("lang", "disclosure"), [
     ("es", "Soy un doble digital."), ("en", "I am a digital double."),
 ])
