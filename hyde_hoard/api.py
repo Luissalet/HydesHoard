@@ -18,6 +18,7 @@ from . import DEFAULT_PORT, SERVICE, __version__, display_name, manifest_path
 from .clients import DorianTools
 from .conversation import Audit, Conversation, TurnTiming
 from .demo import style_demo
+from .demo_setup import DemoSetup
 from .errors import DomainError
 from .hoard_link.guard import install_guard
 from .hoard_link.tokens import read_or_create_token
@@ -55,13 +56,15 @@ class DemoTrial(StrictModel):
 
 
 def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=None, token: str | None = None,
-               token_file: Path | None = None, voice: Voice | None = None) -> FastAPI:
+               token_file: Path | None = None, voice: Voice | None = None,
+               demo_setup: DemoSetup | None = None) -> FastAPI:
     app = FastAPI(title=display_name(), version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
     install_guard(app, port_getter=lambda: port, strict_ports=True)
     owner_session = token_urlsafe(32)
     agent_token = token or read_or_create_token(token_file or data_dir / "mcp-token")
     conversation = Conversation(dorian or DorianTools(None), model, Audit(data_dir / "audit.sqlite3"))
     voice = voice if voice is not None else Voice(data_dir / "voice-settings.json")
+    demo_setup = demo_setup if demo_setup is not None else DemoSetup(data_dir, None)
     trials = Trials()
     app.state.conversation = conversation
 
@@ -124,13 +127,24 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
         return {"service": SERVICE, "version": __version__, "name": display_name()}
 
     def status() -> dict:
-        return {"name": display_name(), **conversation.status(), "voice": voice.status()}
+        return {
+            "name": display_name(), **conversation.status(), "voice": voice.status(),
+            "demo_setup": demo_setup.status(),
+        }
 
     @app.get("/api/session")
     def session():
         response = JSONResponse(status())
         response.set_cookie("hyde_owner", owner_session, httponly=True, samesite="strict")
         return response
+
+    @app.post("/api/demo-setup", dependencies=[Depends(owner)])
+    def prepare_demo():
+        return demo_setup.prepare()
+
+    @app.delete("/api/demo-setup", dependencies=[Depends(owner)])
+    def undo_demo():
+        return demo_setup.undo()
 
     @app.put("/api/enable", dependencies=[Depends(owner)])
     def switch(data: Switch):
@@ -270,7 +284,7 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
         return trials.undo(data.undo_token)
 
     tools = {
-        "hyde_status": (NoArguments, lambda _: status(), True, "Read the owner switch, demo scope and voice availability."),
+        "hyde_status": (NoArguments, lambda _: status(), True, "Read the owner switch, demo setup and voice availability."),
         "hyde_reply": (Turn, lambda value: deliver(value, "agent"), False,
                        "Return the written reply and evidence. With speak, return a live voice link and undo token when available."),
         "hyde_voice_cancel": (VoiceCancel, lambda value: voice.cancel(value.undo_token, "agent"), False,

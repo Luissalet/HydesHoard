@@ -5,6 +5,7 @@ from ipaddress import ip_address
 import json
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 import httpx
@@ -13,6 +14,9 @@ from .errors import DomainError
 from .hoard_link._hubclient import hub_url
 from .models import Audience
 
+if TYPE_CHECKING:
+    from .demo_setup import DemoSetup
+
 SCOPE = {"owner": "persona.owner.read", "third_party": "persona.third_party.read"}
 
 
@@ -20,7 +24,7 @@ def local_url(value: str) -> str:
     try:
         parsed = urlsplit(value)
         host = parsed.hostname
-        if (parsed.scheme == "http" and host and parsed.port and not parsed.username and not parsed.password
+        if (parsed.scheme == "http" and host and parsed.port and parsed.username is None and parsed.password is None
                 and parsed.path in ("", "/") and not parsed.query and not parsed.fragment
                 and (host == "localhost" or ip_address(host).is_loopback)):
             return value.rstrip("/")
@@ -29,36 +33,70 @@ def local_url(value: str) -> str:
     raise ValueError("a loopback HTTP origin with an explicit port is required")
 
 
+def demo_origin(value: str) -> str:
+    root = local_url(value)
+    if urlsplit(root).port == 8741:
+        raise ValueError("the personal archive port is forbidden")
+    return root
+
+
+def read_dorian_credential(path: Path | None) -> tuple[str, str]:
+    if path is None:
+        raise DomainError("persona_unconfigured", 503)
+    try:
+        credential = json.loads(path.read_text(encoding="utf-8-sig"))
+        root = local_url(credential["url"])
+        token = credential["token"]
+        if not isinstance(token, str) or not token or not token.isascii() or any(ord(c) < 33 for c in token):
+            raise ValueError("invalid credential")
+    except (OSError, ValueError, TypeError, KeyError):
+        raise DomainError("persona_unconfigured", 503) from None
+    try:
+        return demo_origin(root), token
+    except ValueError:
+        raise DomainError("persona_denied", 403) from None
+
+
+class DorianRejected(DomainError):
+    """The archive rejected its bearer credential."""
+
+
 @dataclass(frozen=True)
 class DorianTools:
     credential_file: Path | None
     transport: httpx.BaseTransport | None = None
+    setup: "DemoSetup | None" = None
 
     def call(self, tool: str, audience: Audience, **arguments) -> dict:
-        if self.credential_file is None:
-            raise DomainError("persona_unconfigured", 503)
+        if self.setup is not None:
+            self.setup.before_turn()
+        root, token = read_dorian_credential(self.credential_file)
         try:
-            credential = json.loads(self.credential_file.read_text(encoding="utf-8-sig"))
-            root = local_url(credential["url"])
-            token = credential["token"]
-            if not isinstance(token, str) or not token or not token.isascii() or any(ord(c) < 33 for c in token):
-                raise ValueError("invalid credential")
-        except (OSError, ValueError, TypeError, KeyError):
-            raise DomainError("persona_unconfigured", 503) from None
-        if urlsplit(root).port == 8741:
-            raise DomainError("persona_denied", 403)
-        with httpx.Client(timeout=10, trust_env=False, follow_redirects=False, transport=self.transport) as client:
+            return self._call(root, token, tool, audience, arguments)
+        except DorianRejected:
+            if self.setup is None or not self.setup.replace_rejected(token):
+                raise
+        root, token = read_dorian_credential(self.credential_file)
+        return self._call(root, token, tool, audience, arguments)
+
+    def _call(self, root: str, token: str, tool: str, audience: Audience, arguments: dict) -> dict:
+        headers = {"Authorization": f"Bearer {token}", "X-Hoard-Space": "demo"}
+        timeout = httpx.Timeout(10, connect=2)
+        with httpx.Client(timeout=timeout, trust_env=False, follow_redirects=False, transport=self.transport) as client:
             def invoke(name: str, request: dict) -> dict:
                 try:
-                    result = client.post(root + "/agent/call", headers={"Authorization": f"Bearer {token}"},
+                    result = client.post(root + "/agent/call", headers=headers,
                                          json={"tool": name, "arguments": request})
                     if result.status_code in (401, 403):
-                        raise DomainError("persona_denied", 403)
+                        raise DorianRejected("persona_denied", 403)
                     result.raise_for_status()
                     data = result.json()
                     if not isinstance(data, dict):
                         raise ValueError("invalid response")
                     return data
+                except (httpx.ConnectError, httpx.ConnectTimeout):
+                    code = "demo_archive_stopped" if self.setup else "persona_unavailable"
+                    raise DomainError(code, 503) from None
                 except (httpx.HTTPError, ValueError):
                     raise DomainError("persona_unavailable", 503) from None
 
@@ -101,9 +139,10 @@ class HubModel:
             raise DomainError("model_unavailable", 503) from None
 
 
-def production_clients() -> tuple[DorianTools, HubModel]:
+def production_clients(data_dir: Path, *, demo_setup: "DemoSetup | None" = None) -> tuple[DorianTools, HubModel]:
     credential = os.environ.get("HYDE_DORIAN_CREDENTIAL_FILE")
     hub_token = os.environ.get("HOARD_HUB_TOKEN_FILE")
-    return DorianTools(Path(credential) if credential else None), HubModel(
+    return DorianTools(Path(credential) if credential else data_dir / "dorian-credential.json",
+                       setup=None if credential else demo_setup), HubModel(
         hub_url(), Path(hub_token) if hub_token else None,
     )
