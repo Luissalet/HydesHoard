@@ -799,6 +799,10 @@ $("composer").addEventListener("submit", (event) => {
   input.value = "";
   input.focus();
   const turn = { message, audience: $("audience").value, intent: $("intent").value, lang: state.lang };
+  const previous = state.messages[turn.audience].at(-1);
+  if (previous?.reply.kind === "answer" && !previous.reply.evidence.length) {
+    turn.previous = { request: previous.prompt, answer: previous.reply.text };
+  }
   void sendTurn({ turn, draft });
 });
 

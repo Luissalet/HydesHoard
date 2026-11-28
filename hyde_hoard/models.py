@@ -18,6 +18,11 @@ class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
 
 
+class PreviousAnswer(StrictModel):
+    request: str = Field(min_length=1, max_length=1000)
+    answer: str = Field(min_length=1, max_length=3500)
+
+
 class Turn(StrictModel):
     message: str = Field(min_length=1, max_length=1000)
     audience: Audience = "owner"
@@ -26,6 +31,7 @@ class Turn(StrictModel):
     memory_query: str | None = Field(default=None, min_length=1, max_length=500)
     speak: bool = False
     voice_profile: VoiceProfileId | None = None
+    previous: PreviousAnswer | None = None
 
 
 class Draft(StrictModel):

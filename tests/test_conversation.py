@@ -360,6 +360,36 @@ def test_timed_meeting_retries_when_no_time_remains_for_the_closing_block(rig):
     assert [review["draft"] for review in model.reviews] == [expected]
 
 
+def test_correction_revises_the_previous_agenda_and_keeps_five_minutes_for_closing(rig):
+    client, _, model, _ = rig
+    enable(client)
+    request = "Ayúdame a preparar una reunión de 20 minutos en cinco pasos numerados. Indica el minuto inicial y final de cada paso."
+    correction = "Corrijo lo anterior: hazla de 25 minutos, conserva los cinco pasos y deja 5 para el cierre."
+    actions = ("Presenta el objetivo.", "Escucha al cliente.", "Revisa las opciones.",
+               "Confirma los acuerdos.", "Fija el próximo paso con el cliente.")
+    model.behavior = lambda _: {"kind": "answer", "blocks": [
+        {"minutes": 4, "action": action} for action in actions
+    ]}
+    original = turn(client, request).raise_for_status().json()["text"]
+
+    answer = turn(client, correction, previous={"request": request, "answer": original}).raise_for_status().json()
+
+    assert model.calls[-1]["previous"] == {"request": request, "answer": original}
+    assert answer["text"].splitlines() == [
+        f"{index}. {bounds} min · {action}"
+        for index, (bounds, action) in enumerate(zip(("0–4", "4–8", "8–12", "12–20", "20–25"), actions, strict=True), 1)
+    ]
+    assert not answer["evidence"] and model.reviews[-1]["draft"] == answer["text"]
+
+
+def test_unrelated_task_does_not_send_the_previous_answer_to_the_model(rig):
+    client, _, model, _ = rig
+    enable(client)
+    previous = {"request": "Prepara una reunión.", "answer": "Acordad una fecha con el cliente."}
+    answer = turn(client, "Ayúdame a organizar el desayuno.", previous=previous).raise_for_status().json()
+    assert answer["kind"] == "answer" and "previous" not in model.calls[-1]
+
+
 def test_non_task_fragment_can_end_at_the_last_complete_sentence(rig):
     client, _, model, _ = rig
     enable(client)
