@@ -39,6 +39,7 @@ const COPY = {
     demo_setup_state_invalid: "Hyde no pudo leer los ajustes guardados de la demostración.",
     demoUndone: "Se ha deshecho la preparación de la demostración.",
     demoUndoneWithPreservedPermissions: "Se ha deshecho la preparación. Se han conservado los permisos cuyo origen Hyde no pudo confirmar.",
+    demoUndoneWithPreservedSettings: "Se ha deshecho la preparación. Se han conservado los ajustes cuyo origen Hyde no pudo confirmar.",
     invalid_persona: "La ficha recibida no es válida.", persona_changed: "La ficha ha cambiado. Vuelve a enviar el turno.",
     disclosure_required: "Esta respuesta para terceros necesita un aviso de doble digital coherente.",
     unsupported_citation: "El borrador incluía una cita sin respaldo.",
@@ -108,6 +109,7 @@ const COPY = {
     demo_setup_state_invalid: "Hyde could not read the saved demo settings.",
     demoUndone: "Demo setup has been undone.",
     demoUndoneWithPreservedPermissions: "Demo setup has been undone. Permissions Hyde could not confirm were kept.",
+    demoUndoneWithPreservedSettings: "Demo setup has been undone. Settings Hyde could not confirm were kept.",
     invalid_persona: "The received persona sheet is invalid.", persona_changed: "The sheet changed. Send the turn again.",
     disclosure_required: "This reply to third parties requires a consistent digital-double disclosure.",
     unsupported_citation: "The draft included an unsupported citation.",
@@ -259,7 +261,11 @@ async function changeDemoSetup(undo = false) {
     if (undo) {
       state.pendingDemoTurn = null;
       stopVoice();
-      noticeKey = state.demoSetup.permissions_preserved ? "demoUndoneWithPreservedPermissions" : "demoUndone";
+      if (state.demoSetup.consent_preserved || state.demoSetup.switch_preserved) {
+        noticeKey = "demoUndoneWithPreservedSettings";
+      } else {
+        noticeKey = state.demoSetup.permissions_preserved ? "demoUndoneWithPreservedPermissions" : "demoUndone";
+      }
     } else if (state.demoSetup?.state === "ready" && state.enabled) {
       resume = state.pendingDemoTurn;
       state.pendingDemoTurn = null;
