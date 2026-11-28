@@ -1013,6 +1013,66 @@ def test_correction_revises_the_previous_agenda_and_keeps_five_minutes_for_closi
     assert not answer["evidence"] and model.reviews[-1]["draft"] == answer["text"]
 
 
+@pytest.mark.parametrize(("durations", "expected_ranges"), [
+    ((3, 4, 5, 5, 3), ("0–3", "3–7", "7–12", "12–17", "17–20")),
+    ((1, 6, 5, 5, 3), ("0–2", "2–7", "7–12", "12–17", "17–20")),
+    ((3, 4, 5, 1, 7), ("0–3", "3–7", "7–12", "12–14", "14–20")),
+])
+def test_counted_agenda_keeps_archived_actions_when_retiming_a_short_work_step(rig, durations, expected_ranges):
+    client, _, model, _ = rig
+    enable(client)
+    request = ("Ayúdame a preparar una reunión de 20 minutos en cinco pasos numerados. "
+               "Indica el minuto inicial y final de cada paso.")
+    correction = "Corrijo lo anterior: hazla de 25 minutos, conserva los cinco pasos y deja 5 minutos para el cierre."
+    actions = (
+        "Explicar el objetivo de la reunión y confirmar qué decisión concreta debe salir de ella.",
+        "Revisar los datos y antecedentes clave que todos necesitan para decidir.",
+        "Pedir propuestas y discutir las opciones principales con sus ventajas y riesgos.",
+        "Acordar la decisión y asignar responsables y plazos de cada tarea.",
+        "Confirmar el siguiente paso y fijar la fecha de la próxima revisión.",
+    )
+
+    def draft(payload):
+        widths = (*durations[:3], 8, 5) if "previous" in payload else durations
+        return {"kind": "answer", "blocks": [
+            {"minutes": width, "action": action} for width, action in zip(widths, actions, strict=True)
+        ]}
+
+    model.behavior = draft
+    original = turn(client, request).raise_for_status().json()["text"]
+    assert original.splitlines() == [
+        f"{index}. {bounds} min · {action}"
+        for index, (bounds, action) in enumerate(zip(expected_ranges, actions, strict=True), 1)
+    ]
+    previous = {"request": request, "answer": original}
+    revised = turn(client, correction, previous=previous).raise_for_status().json()["text"]
+    assert revised.splitlines() == [
+        f"{index}. {bounds} min · {action}"
+        for index, (bounds, action) in enumerate(zip((*expected_ranges[:3], "12–20", "20–25"), actions, strict=True), 1)
+    ]
+    assert len(model.calls) == 2 and model.calls[-1]["previous"] == previous
+    assert [review["draft"] for review in model.reviews] == [original, revised]
+
+
+
+def test_counted_agenda_retries_when_requested_duration_cannot_fit_the_steps(rig):
+    client, _, model, _ = rig
+    enable(client)
+    model.behavior = lambda _: {"kind": "answer", "blocks": [
+        {"minutes": width, "action": action}
+        for width, action in zip((1, 2, 2, 2, 1), (
+            "Explica el objetivo.", "Revisa los datos.", "Compara las opciones.",
+            "Toma una decisión.", "Acuerda el siguiente paso.",
+        ), strict=True)
+    ]}
+
+    response = turn(client, "Ayúdame a preparar una reunión de 8 minutos en cinco pasos numerados.").raise_for_status().json()
+
+    assert response["text"] == COPY["es"]["incomplete_task"]
+    assert len(model.calls) == 2 and not model.reviews
+
+
+
 def test_unrelated_task_does_not_send_the_previous_answer_to_the_model(rig):
     client, _, model, _ = rig
     enable(client)

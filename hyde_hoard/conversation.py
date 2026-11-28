@@ -246,6 +246,7 @@ format requires a different ending."""
 TIMED_PLAN_DRAFT = """Deliver an ordered agenda covering exactly {minutes} minutes. Output kind and blocks.
 Give each block one concrete action as a complete sentence on one line. Use at least two whole minutes
 except for the closing and a first minute explicitly reserved by the user.
+Set minutes to each block's duration. Hyde calculates the start and end of each range.
 Leave time for the last block and use it to agree on a next step.
 Do not include time ranges within the action.
 Skip the preamble and follow-up offers."""
@@ -420,6 +421,8 @@ def _timed_plan_text(plan: TimedPlanDraft, minutes: int, count: int | None, clos
         raise _DraftRejection("draft_agenda")
     if fixed_blocks and len(plan.blocks) != len(fixed_blocks):
         raise _DraftRejection("draft_agenda")
+    free_durations = count is not None and not fixed_blocks
+    proposed_end = 0
     start = 0
     lines = []
     for index, block in enumerate(plan.blocks, 1):
@@ -431,6 +434,7 @@ def _timed_plan_text(plan: TimedPlanDraft, minutes: int, count: int | None, clos
         if action.splitlines() != [action] or not any(end.end() == len(action) for end in _SENTENCE_END.finditer(action)):
             raise _DraftRejection("draft_agenda")
         # The closing block occupies the remaining budget, so rounding cannot leave a gap.
+        proposed_end += block.minutes
         end = start + block.minutes
         if fixed_blocks:
             end = start + fixed_blocks[index - 1]
@@ -439,7 +443,12 @@ def _timed_plan_text(plan: TimedPlanDraft, minutes: int, count: int | None, clos
         elif closing is not None and index == len(plan.blocks) - 1:
             end = minutes - closing
         elif first:
-            end = 1
+            end = proposed_end = 1
+        elif free_durations:
+            # Keep feasible draft boundaries and leave enough time for the remaining actions.
+            work_after = len(plan.blocks) - index - 1
+            latest_end = minutes - (closing or 1) - 2 * work_after
+            end = min(max(proposed_end, start + 2), latest_end)
         if (first and end != 1) or not start + (1 if first or last else 2) <= end <= minutes:
             raise _DraftRejection("draft_agenda")
         prefix = f"{index}. " if count is not None else ""
