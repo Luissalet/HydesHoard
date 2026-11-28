@@ -33,6 +33,7 @@ class Archive:
         self.calls = 0
         self.reject = None
         self.fail_permission = None
+        self.fail_write = None
         self.transport = httpx.MockTransport(self.handle)
 
     def seed(self):
@@ -98,6 +99,8 @@ class Archive:
         assert "authorization" not in request.headers
         if method != "GET":
             self.writes.append((method, path))
+        if (method, path) == self.fail_write:
+            return httpx.Response(503, json={"error": "fixture_unavailable"})
         if path.startswith("/api/persona/sources/"):
             audience, *source = path.split("/")[4:]
             if method == "GET":
@@ -122,13 +125,14 @@ class Archive:
         elif path == "/api/reflection/persona":
             self.reflection["profile"]["consent"] = body["consent"]
             self.reflection["revision"] = str(self.calls)
-            return httpx.Response(200, json={"revision": self.reflection["revision"]})
+            return httpx.Response(200, json={"revision": self.reflection["revision"], "profile": self.reflection["profile"]})
         elif path == "/api/agents":
             return httpx.Response(200, json=self.agents)
         elif path == "/api/agents/switch":
             enabled = body["enabled"]
             self.agents["enabled"] = enabled
             self.agents["audit"].insert(0, {"seq": self.calls, "action": "owner.enable" if enabled else "owner.pause"})
+            return httpx.Response(200, json={"enabled": enabled})
         elif path == "/api/agents/grants":
             assert body == {"name": GRANT_NAME, "scopes": SCOPES, "days": 365}
             return httpx.Response(200, json=self.grant())
@@ -223,6 +227,58 @@ def test_undo_preserves_a_permission_the_owner_added_after_a_failed_put(setup, t
     assert archive.permissions == {"owner": {source: owner_permission}, "third_party": {}}
     assert ("DELETE", f"/api/persona/sources/owner/{source}") not in archive.writes
     assert result == {"state": "not_prepared", "permissions_preserved": 1}
+    assert not manager.state_file.exists()
+
+
+@pytest.mark.parametrize("legacy_journal", [False, True])
+def test_undo_preserves_owner_consent_after_a_failed_patch(setup, legacy_journal):
+    manager, archive = setup
+    write = ("PATCH", "/api/reflection/persona")
+    archive.fail_write = write
+    with pytest.raises(DomainError, match="demo_setup_failed"):
+        manager.prepare()
+    assert not archive.reflection["profile"]["consent"]
+    journal = json.loads(manager.state_file.read_text(encoding="utf-8"))
+    assert journal["consent_pending"] and not journal["consent"] and journal["consent_revision"] is None
+    if legacy_journal:
+        del journal["consent_pending"]
+        journal["consent"] = True
+        manager.state_file.write_text(json.dumps(journal), encoding="utf-8")
+    archive.fail_write = None
+    archive.reflection["profile"]["consent"] = True
+    archive.reflection["revision"] = "owner-revision"
+
+    result = manager.undo()
+    assert archive.reflection["profile"]["consent"]
+    assert archive.writes.count(write) == 1
+    assert result == {"state": "not_prepared", "consent_preserved": True}
+    assert not manager.state_file.exists()
+
+
+@pytest.mark.parametrize("legacy_journal", [False, True])
+def test_undo_preserves_the_owner_switch_after_a_failed_post(setup, legacy_journal):
+    manager, archive = setup
+    write = ("POST", "/api/agents/switch")
+    archive.fail_write = write
+    with pytest.raises(DomainError, match="demo_setup_failed"):
+        manager.prepare()
+    assert not archive.agents["enabled"]
+    journal = json.loads(manager.state_file.read_text(encoding="utf-8"))
+    assert journal["switch_pending"] and not journal["agents"] and journal["switch_seq"] is None
+    if legacy_journal:
+        del journal["switch_pending"]
+        journal["agents"] = True
+        manager.state_file.write_text(json.dumps(journal), encoding="utf-8")
+    archive.fail_write = None
+    archive.agents["enabled"] = True
+    archive.agents["audit"].insert(0, {"seq": 9999, "action": "owner.enable"})
+
+    result = manager.undo()
+    assert archive.agents["enabled"]
+    assert archive.writes.count(write) == 1
+    assert not archive.reflection["profile"]["consent"]
+    assert archive.permissions == {"owner": {}, "third_party": {}}
+    assert result == {"state": "not_prepared", "switch_preserved": True}
     assert not manager.state_file.exists()
 
 

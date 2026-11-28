@@ -31,6 +31,7 @@ The audit of a delivered reply is append-only. Trial data and reveal keys live i
 - Preparation issues a 365-day `Hyde demo` grant for the two persona read scopes. Hyde writes the credential and an undo journal to its local data directory. Repeating setup reuses a valid grant. After owner preparation, an approaching expiry or an HTTP 401/403 can trigger one replacement of Hyde's own grant while consent, agent access and the expected audience permissions remain in effect. Undo revokes the managed grant and removes the access Hyde enabled. The synthetic seed and pre-existing permissions are retained.
 - `GET /api/session` and `hyde_status` expose `demo_setup.state` as `ready`, `not_prepared`, `archive_stopped`, `archive_not_demo` or `expired`, with a managed `expires` timestamp when known. A credential configured by `HYDE_DORIAN_CREDENTIAL_FILE` takes priority. Hyde neither renews it nor manages its owner settings.
 - When undo finds journaled permissions whose latest authorization it cannot confirm as its own, it preserves them and reports their count as `permissions_preserved` in the DELETE response.
+- Undo preserves an active consent or agent switch if Hyde cannot match it to a confirmed profile revision or enable event. The DELETE response adds `consent_preserved` or `switch_preserved` when it keeps one of these settings.
 - On Windows the managed credential inherits the access permissions of the app's data directory.
 
 ## Voice

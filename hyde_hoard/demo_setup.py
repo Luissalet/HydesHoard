@@ -50,8 +50,10 @@ class SetupState(StrictModel):
     undoing: bool = False
     seeded: bool = False
     consent: bool = False
+    consent_pending: bool = False
     consent_revision: str | None = None
     agents: bool = False
+    switch_pending: bool = False
     switch_seq: int | None = None
     permissions: list[PermissionChange] = Field(default_factory=list)
     grant_id: Id | None = None
@@ -296,7 +298,7 @@ class DemoSetup:
 
     @staticmethod
     def _switch_event(agents):
-        return next((row["seq"] for row in agents["audit"] if row["action"] in ("owner.enable", "owner.pause")), None)
+        return next((row for row in agents["audit"] if row["action"] in ("owner.enable", "owner.pause")), {})
 
     @staticmethod
     def _matching_grants(agents):
@@ -382,11 +384,15 @@ class DemoSetup:
                     _require(bool(sources))
                     permissions = self._permission_snapshot(client, sources)
                 if not reflection["profile"]["consent"]:
-                    state.consent = True
+                    state.consent, state.consent_pending, state.consent_revision = False, True, None
                     self._save(state)
                     changed = self._request(client, "PATCH", "/api/reflection/persona", json={"consent": True})
-                    state.consent_revision = changed["revision"]
-                    self._save(state)
+                    revision = changed.get("revision")
+                    profile = changed.get("profile")
+                    if (isinstance(revision, str) and revision and revision != reflection["revision"]
+                            and isinstance(profile, dict) and profile.get("consent") is True):
+                        state.consent, state.consent_pending, state.consent_revision = True, False, revision
+                        self._save(state)
                 for audience in SCOPE:
                     current = permissions[audience]
                     present = {item["source_id"] for item in current["sources"]}
@@ -411,12 +417,17 @@ class DemoSetup:
                             change.authorized_at = event.get("created_at")
                         self._save(state)
                 if not agents["enabled"]:
-                    state.agents = True
+                    previous_seq = self._switch_event(agents).get("seq")
+                    state.agents, state.switch_pending, state.switch_seq = False, True, None
                     self._save(state)
-                    self._request(client, "POST", "/api/agents/switch", json={"enabled": True})
+                    changed = self._request(client, "POST", "/api/agents/switch", json={"enabled": True})
                     agents = self._request(client, "GET", "/api/agents")
-                    state.switch_seq = self._switch_event(agents)
-                    self._save(state)
+                    event = self._switch_event(agents)
+                    sequence = event.get("seq")
+                    if (changed.get("enabled") is True and agents["enabled"] and event.get("action") == "owner.enable"
+                            and isinstance(sequence, int) and (previous_seq is None or sequence > previous_seq)):
+                        state.agents, state.switch_pending, state.switch_seq = True, False, sequence
+                        self._save(state)
                 self._grant(client, state, agents, renew=renew)
                 state.prepared = True
                 self._save(state)
@@ -463,6 +474,7 @@ class DemoSetup:
                 self._recover_grant(state, agents)
                 if state.grant_id:
                     self._revoke(client, state.grant_id)
+                result = {"state": "not_prepared"}
                 permissions_preserved = 0
                 for change in reversed(state.permissions):
                     if change.source_id not in sources.values():
@@ -477,18 +489,24 @@ class DemoSetup:
                         permissions_preserved += 1
                         continue
                     self._request(client, "DELETE", f"/api/persona/sources/{change.audience}/{change.source_id}")
-                if state.consent and reflection["profile"]["consent"] and (
-                    state.consent_revision is None or state.consent_revision == reflection["revision"]
-                ):
-                    self._request(client, "PATCH", "/api/reflection/persona", json={"consent": False})
-                latest = self._switch_event(agents)
-                if state.agents and agents["enabled"] and (latest is None or state.switch_seq in (None, latest)):
-                    self._request(client, "POST", "/api/agents/switch", json={"enabled": False})
+                if permissions_preserved:
+                    result["permissions_preserved"] = permissions_preserved
+                if reflection["profile"]["consent"] and (state.consent or state.consent_pending):
+                    if (state.consent and not state.consent_pending and state.consent_revision
+                            and state.consent_revision == reflection["revision"]):
+                        self._request(client, "PATCH", "/api/reflection/persona", json={"consent": False})
+                    else:
+                        result["consent_preserved"] = True
+                if agents["enabled"] and (state.agents or state.switch_pending):
+                    latest = self._switch_event(agents)
+                    if (state.agents and not state.switch_pending and state.switch_seq is not None
+                            and latest.get("action") == "owner.enable" and latest.get("seq") == state.switch_seq):
+                        self._request(client, "POST", "/api/agents/switch", json={"enabled": False})
+                    else:
+                        result["switch_preserved"] = True
                 try:
                     self.credential_file.unlink(missing_ok=True)
                     self.state_file.unlink(missing_ok=True)
                 except OSError:
                     raise DomainError("demo_setup_save_failed", 503) from None
-                if permissions_preserved:
-                    return {"state": "not_prepared", "permissions_preserved": permissions_preserved}
-                return {"state": "not_prepared"}
+                return result
