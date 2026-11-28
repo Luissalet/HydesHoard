@@ -37,7 +37,7 @@ python -m venv .venv
 
 Demo setup uses `HYDE_DORIAN_DEMO_URL`, which defaults to `http://127.0.0.1:18743`. Hyde saves the managed credential in `<data_dir>/dorian-credential.json` and renews it before expiry while Dorian still permits access. Development and test installations can supply `HYDE_DORIAN_CREDENTIAL_FILE` with a loopback `url` and `token`. That file takes priority and Hyde leaves its permissions to the caller. The grant needs `persona.owner.read` for **Just me** and `persona.third_party.read` for **Third parties**.
 
-Hyde uses the common model through the loopback `HOARD_HUB_URL`. Set `HOARD_HUB_TOKEN_FILE` if that endpoint needs a Hub credential.
+Hyde uses the common model through the local Hub and authenticates with its own app credential. Set `HOARD_HUB_URL` if you use a different local Hub address. If a configured demo credential file is missing, Hyde shows a notice and lets the owner prepare a demo credential.
 
 Voice uses the local Boltagon service at `http://127.0.0.1:5253` or the loopback origin configured in `CYRANO_URL`. Authorise the app `hyde` when creating the voice profile in Boltagon. Copy its profile credentials, paste them into **Configure voice profile** in Hyde and save. Then select the authorised profile in the conversation.
 

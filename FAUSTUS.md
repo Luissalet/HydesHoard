@@ -33,6 +33,8 @@ The audit of a delivered reply is append-only. Trial data and reveal keys live i
 - When undo finds journaled permissions whose latest authorization it cannot confirm as its own, it preserves them and reports their count as `permissions_preserved` in the DELETE response.
 - Undo preserves an active consent or agent switch if Hyde cannot match it to a confirmed profile revision or enable event. The DELETE response adds `consent_preserved` or `switch_preserved` when it keeps one of these settings.
 - On Windows the managed credential inherits the access permissions of the app's data directory.
+- A missing `HYDE_DORIAN_CREDENTIAL_FILE` falls back to the managed demo credential. Session and agent status include `demo_credential_override_missing` so the UI can inform the owner. Existing override files retain priority.
+- Hub chat uses the app's family bearer from `HYDE_TOKEN_FILE` or `<data_dir>/mcp-token`. An upstream HTTP 401 returns `hub_authorization_required`.
 
 ## Voice
 

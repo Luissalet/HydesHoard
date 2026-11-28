@@ -12,7 +12,7 @@ from typing import Annotated
 import httpx
 from pydantic import Field, TypeAdapter, ValidationError
 
-from .clients import SCOPE, demo_origin, read_dorian_credential
+from .clients import SCOPE, configured_dorian_credential, demo_origin, read_dorian_credential
 from .errors import DomainError
 from .hoard_link.atomic import read_json, write_bytes_atomic, write_json_atomic
 from .models import Audience, StrictModel
@@ -148,7 +148,8 @@ def _synthetic_sources(archive, reflection) -> dict[int, str]:
 class DemoSetup:
     def __init__(self, data_dir: Path, url: str | None, *, external: Path | None = None, transport=None):
         self.url = url
-        self.external = external
+        self.missing_external = external is not None and not external.is_file()
+        self.external = None if self.missing_external else external
         self.credential_file = data_dir / "dorian-credential.json"
         self.state_file = data_dir / "demo-setup.json"
         self.transport = transport
@@ -156,9 +157,8 @@ class DemoSetup:
 
     @classmethod
     def from_env(cls, data_dir):
-        override = os.environ.get("HYDE_DORIAN_CREDENTIAL_FILE")
         return cls(data_dir, os.environ.get("HYDE_DORIAN_DEMO_URL", DEFAULT_DEMO_URL),
-                   external=Path(override) if override else None)
+                   external=configured_dorian_credential())
 
     def _origin(self):
         try:

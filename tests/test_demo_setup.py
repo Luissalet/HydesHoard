@@ -348,6 +348,7 @@ def test_override_precedes_default_file_and_disables_setup(setup, tmp_path, monk
     default, _ = production_clients(tmp_path, demo_setup=manager)
     assert default.credential_file == manager.credential_file and default.setup is manager
     override = tmp_path / "explicit.json"
+    override.write_text("{}", encoding="utf-8")
     monkeypatch.setenv("HYDE_DORIAN_CREDENTIAL_FILE", str(override))
     external = DemoSetup.from_env(tmp_path)
     supplied, _ = production_clients(tmp_path, demo_setup=external)
@@ -356,6 +357,24 @@ def test_override_precedes_default_file_and_disables_setup(setup, tmp_path, monk
         with pytest.raises(DomainError, match="demo_external_credential"):
             method()
     assert not archive.writes
+
+
+def test_missing_credential_override_warns_and_allows_owner_setup(setup, tmp_path, monkeypatch):
+    _, archive = setup
+    monkeypatch.setenv("HYDE_DORIAN_CREDENTIAL_FILE", str(tmp_path / "absent.json"))
+    monkeypatch.delenv("HYDE_DORIAN_DEMO_URL", raising=False)
+    manager = DemoSetup.from_env(tmp_path)
+    manager.transport = archive.transport
+    dorian, _ = production_clients(tmp_path, demo_setup=manager)
+    assert dorian.setup is manager and dorian.credential_file == manager.credential_file
+    app = create_app(tmp_path, token="qa-agent", dorian=dorian, demo_setup=manager)
+    with TestClient(app, base_url="http://127.0.0.1:5254", client=("127.0.0.1", 43001)) as client:
+        before = client.get("/api/session").raise_for_status().json()
+        assert before["demo_credential_override_missing"] is True
+        assert before["demo_setup"] == {"state": "not_prepared"}
+        reply = client.post("/api/demo-setup", headers={"X-Hoard-Request": "1"}).raise_for_status().json()
+        assert reply["state"] == "ready"
+        assert manager.credential_file.is_file()
 
 
 def test_owner_only_setup_and_agent_status_do_not_expose_credential(setup, tmp_path):

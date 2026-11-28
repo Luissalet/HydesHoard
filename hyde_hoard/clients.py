@@ -57,6 +57,11 @@ def read_dorian_credential(path: Path | None) -> tuple[str, str]:
         raise DomainError("persona_denied", 403) from None
 
 
+def configured_dorian_credential() -> Path | None:
+    path = os.environ.get("HYDE_DORIAN_CREDENTIAL_FILE")
+    return Path(path).expanduser() if path else None
+
+
 class DorianRejected(DomainError):
     """The archive rejected its bearer credential."""
 
@@ -117,7 +122,10 @@ class HubModel:
               max_tokens: int = 450, effort: str | None = None) -> dict:
         try:
             url = local_url(self.base_url)
-            token = self.token_file.read_text(encoding="utf-8-sig").strip() if self.token_file else ""
+            try:
+                token = self.token_file.read_text(encoding="utf-8-sig").strip() if self.token_file else ""
+            except OSError:
+                raise DomainError("hub_authorization_required", 503) from None
             headers = {"Authorization": f"Bearer {token}"} if token else {}
             body = {
                 "capability": "llm", "messages": messages, "json": schema,
@@ -127,6 +135,8 @@ class HubModel:
                 body["effort"] = effort
             with httpx.Client(timeout=timeout_s + 7, trust_env=False, follow_redirects=False, transport=self.transport) as client:
                 response = client.post(url + "/api/link/chat", headers=headers, json=body)
+            if response.status_code == 401:
+                raise DomainError("hub_authorization_required", 503)
             response.raise_for_status()
             data = response.json()
             if not isinstance(data, dict) or data.get("ok") is not True:
@@ -135,14 +145,17 @@ class HubModel:
             if not isinstance(draft, dict):
                 raise ValueError("model did not return a structured answer")
             return draft
-        except (httpx.HTTPError, OSError, ValueError, TypeError):
+        except (httpx.HTTPError, ValueError, TypeError):
             raise DomainError("model_unavailable", 503) from None
 
 
 def production_clients(data_dir: Path, *, demo_setup: "DemoSetup | None" = None) -> tuple[DorianTools, HubModel]:
-    credential = os.environ.get("HYDE_DORIAN_CREDENTIAL_FILE")
-    hub_token = os.environ.get("HOARD_HUB_TOKEN_FILE")
-    return DorianTools(Path(credential) if credential else data_dir / "dorian-credential.json",
-                       setup=None if credential else demo_setup), HubModel(
-        hub_url(), Path(hub_token) if hub_token else None,
+    credential = demo_setup.external if demo_setup is not None else configured_dorian_credential()
+    if demo_setup is None and credential is not None and not credential.is_file():
+        credential = None
+    app_token = os.environ.get("HYDE_TOKEN_FILE")
+    token_file = Path(app_token).expanduser() if app_token else data_dir / "mcp-token"
+    return (
+        DorianTools(credential or data_dir / "dorian-credential.json", setup=None if credential else demo_setup),
+        HubModel(hub_url(), token_file),
     )

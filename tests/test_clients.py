@@ -3,7 +3,7 @@ import json
 import httpx
 import pytest
 
-from hyde_hoard.clients import DorianTools, HubModel, local_url
+from hyde_hoard.clients import DorianTools, HubModel, local_url, production_clients
 from hyde_hoard.errors import DomainError
 
 
@@ -64,6 +64,38 @@ def test_model_uses_only_the_common_link_chat_route(tmp_path):
     assert (bodies[0]["timeout_s"], bodies[0]["max_tokens"]) == (38, 450)
     assert "effort" not in bodies[0]
     assert (bodies[1]["timeout_s"], bodies[1]["max_tokens"], bodies[1]["effort"]) == (15, 256, "off")
+
+
+@pytest.mark.parametrize("explicit_app_token", [False, True])
+def test_model_sends_only_the_app_bearer(tmp_path, monkeypatch, explicit_app_token):
+    monkeypatch.setenv("HOARD_HUB_URL", "http://127.0.0.1:17943")
+    monkeypatch.delenv("HOARD_HUB_TOKEN_FILE", raising=False)
+    monkeypatch.delenv("HYDE_TOKEN_FILE", raising=False)
+    app_token = tmp_path / ("custom-token" if explicit_app_token else "mcp-token")
+    if explicit_app_token:
+        monkeypatch.setenv("HYDE_TOKEN_FILE", str(app_token))
+    app_token.write_text("fake-app-token", encoding="utf-8")
+
+    def handler(request):
+        assert str(request.url) == "http://127.0.0.1:17943/api/link/chat"
+        assert request.headers["authorization"] == "Bearer fake-app-token"
+        return httpx.Response(200, json={"ok": True, "json": {"text": "Synthetic reply"}})
+
+    _, model = production_clients(tmp_path)
+    assert model.token_file == app_token
+    client = HubModel(model.base_url, model.token_file, httpx.MockTransport(handler))
+    assert client.draft([], {}) == {"text": "Synthetic reply"}
+    monkeypatch.setenv("HOARD_HUB_TOKEN_FILE", str(tmp_path / "unused-hub-token"))
+    assert production_clients(tmp_path)[1].token_file == app_token
+
+
+def test_hub_401_is_reported_as_authorization_failure():
+    def handler(request):
+        return httpx.Response(401, json={"error": "family bearer token required"})
+
+    client = HubModel("http://127.0.0.1:17943", None, httpx.MockTransport(handler))
+    with pytest.raises(DomainError, match="hub_authorization_required"):
+        client.draft([], {})
 
 
 def test_real_archive_port_is_rejected_before_connecting(tmp_path):

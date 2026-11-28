@@ -130,6 +130,7 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
         return {
             "name": display_name(), **conversation.status(), "voice": voice.status(),
             "demo_setup": demo_setup.status(),
+            **({"demo_credential_override_missing": True} if demo_setup.missing_external else {}),
         }
 
     @app.get("/api/session")
