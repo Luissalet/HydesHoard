@@ -203,6 +203,89 @@ def test_recall_uses_only_relevant_archive_excerpts(rig):
     assert all(tool != "recall_persona_memory" for tool, _, _ in dorian.calls)
 
 
+def test_work_preference_stays_a_cited_memory(rig):
+    client, dorian, model, _ = rig
+    enable(client)
+    work, _ = _documented_preferences(dorian)
+    model.classify_behavior = lambda _: {"memory_request": "present", "relevant_extracts": [1], "task_request": True}
+    result = turn(client, "¿Cómo prefieres trabajar?").raise_for_status().json()
+    assert [item["quote"] for item in result["evidence"]] == [work]
+    assert result["kind"] == "memory" and not model.calls
+
+
+@pytest.mark.parametrize(("request_text", "answer"), [
+    ("Explícame en dos frases qué es una marea.",
+     "Una marea es un cambio periódico del nivel del mar. Se debe sobre todo a la atracción de la Luna y el Sol."),
+    ("Dame tres ideas para organizar una semana con mucho trabajo.",
+     "1. Prioriza tres tareas.\n2. Reserva bloques sin reuniones.\n3. Deja margen para imprevistos."),
+])
+def test_clear_tasks_generate_the_deliverable_even_if_a_draft_chooses_memory(rig, request_text, answer):
+    client, dorian, model, _ = rig
+    enable(client)
+    _documented_preferences(dorian)
+    drafts = iter(({"kind": "memory", "text": ""}, {"kind": "answer", "text": answer}))
+    model.behavior = lambda _: next(drafts)
+    result = turn(client, request_text).raise_for_status().json()
+    assert result["kind"] == "answer" and result["text"] == answer
+    assert not result["evidence"] and len(model.calls) == 2
+    assert model.reviews == [{"audience": "owner", "request": request_text, "draft": answer}]
+    assert not any(tool == "recall_persona_memory" for tool, _, _ in dorian.calls)
+
+
+def test_task_classifier_takes_priority_over_a_topical_excerpt(rig):
+    client, dorian, model, _ = rig
+    enable(client)
+    _documented_preferences(dorian)
+    model.classify_behavior = lambda _: {"memory_request": "present", "relevant_extracts": [1], "task_request": True}
+    model.behavior = lambda _: {"kind": "answer", "text": "Elige una prioridad por cada día de la semana."}
+    result = turn(client, "Redacta una pauta para repartir las tareas de la semana.").raise_for_status().json()
+    assert result["kind"] == "answer" and not result["evidence"] and len(model.reviews) == 1
+
+
+def test_compound_profile_keeps_only_the_documented_part_for_each_audience(rig):
+    client, dorian, model, _ = rig
+    enable(client)
+    work, rest = _documented_preferences(dorian)
+    request = "¿A qué te dedicas y qué te gusta hacer en tu tiempo libre?"
+
+    def classify(payload):
+        excerpts = payload["extracts"]
+        selected = [1] if "dedicas" in payload["request"] else [int(key) for key, quote in excerpts.items() if quote == rest]
+        return {"memory_request": "present", "relevant_extracts": selected}
+
+    model.classify_behavior = classify
+    model.fact_behavior = lambda part: {"supported_quotes": [] if "dedicas" in part["request"] else [1]}
+    owner = turn(client, request).raise_for_status().json()
+    third = turn(client, request, audience="third_party").raise_for_status().json()
+    assert [item["quote"] for item in owner["evidence"]] == [rest]
+    assert work not in owner["text"]
+    assert "El archivo no documenta mi profesión." in owner["display_text"]
+    assert third["text"] == "Soy un doble digital.\n\nNo lo recuerdo." and third["evidence"] == []
+    assert [part["request"] for part in model.fact_checks] == [
+        "¿A qué te dedicas?", "¿A qué te dedicas?",
+    ]
+
+
+@pytest.mark.parametrize("request_text", ["¿A qué te dedicas?", "¿Cuál es tu profesión?"])
+def test_occupation_needs_a_fact_even_if_classifier_selects_a_work_preference(rig, request_text):
+    client, dorian, model, _ = rig
+    enable(client)
+    work, _ = _documented_preferences(dorian)
+    model.classify_behavior = lambda _: {"memory_request": "uncertain", "relevant_extracts": [1], "specific_fact": False}
+    reply = turn(client, request_text).raise_for_status().json()
+    assert model.fact_checks == [{"request": request_text, "quotes": {"1": work}}]
+    assert reply["text"] == "No lo recuerdo." and not reply["evidence"]
+
+
+def test_asking_for_help_to_recall_still_uses_archive_evidence(rig):
+    client, dorian, model, _ = rig
+    enable(client)
+    _, rest = _documented_preferences(dorian)
+    model.classify_behavior = lambda _: {"memory_request": "present", "relevant_extracts": [2]}
+    reply = turn(client, "Help me remember how you prefer to unwind.", lang="en").raise_for_status().json()
+    assert [item["quote"] for item in reply["evidence"]] == [rest] and not model.calls
+
+
 @pytest.mark.parametrize("selected", [[2], []])
 def test_past_event_does_not_cite_a_topically_related_habit(rig, selected):
     client, dorian, model, _ = rig
