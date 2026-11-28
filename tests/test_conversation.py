@@ -390,6 +390,24 @@ def test_unrelated_task_does_not_send_the_previous_answer_to_the_model(rig):
     assert answer["kind"] == "answer" and "previous" not in model.calls[-1]
 
 
+@pytest.mark.parametrize(("request_text", "lang", "expected"), [
+    ("Ayúdame a preparar eso para el viernes.", "es", "¿Qué quieres preparar para el viernes? Dime a qué se refiere «eso»."),
+    ("Prepárame eso para el viernes.", "es", "¿Qué quieres preparar para el viernes? Dime a qué se refiere «eso»."),
+    ("Help me prepare that for Friday.", "en", "What would you like to prepare for Friday? What does “that” refer to?"),
+])
+def test_unspecified_preparation_asks_what_the_reference_means(rig, request_text, lang, expected):
+    client, dorian, model, _ = rig
+    enable(client)
+    model.behavior = lambda _: {"kind": "answer", "text": "Reserva dos horas para completar la tarea."}
+    previous = {"request": "Explícame qué es una copia de seguridad.", "answer": "Una copia permite recuperar datos."}
+
+    answer = turn(client, request_text, lang=lang, previous=previous).raise_for_status().json()
+
+    assert answer["kind"] == "answer" and answer["text"] == expected and not answer["evidence"]
+    assert not model.calls and not model.classifications
+    assert all(tool == "read_persona_sheet" for tool, _, _ in dorian.calls)
+
+
 def test_non_task_fragment_can_end_at_the_last_complete_sentence(rig):
     client, _, model, _ = rig
     enable(client)

@@ -133,6 +133,12 @@ _REVISION_REQUEST = re.compile(
 )
 _REVISION_MINUTES = re.compile(r"\b(?:hazl[oa] de|make it) ([1-9][0-9]{0,2}) (?:minutos?|minutes?)\b")
 _CLOSING_MINUTES = re.compile(r"\b(?:deja|reserva) ([1-9][0-9]{0,2})(?: minutos?)? para el cierre\b")
+_VAGUE_PREPARATION = {
+    "es": re.compile(r"(?:ayudame a preparar|preparame|prepara) (eso|esto)"
+                     r"(?: para el (lunes|martes|miercoles|jueves|viernes|sabado|domingo))?"),
+    "en": re.compile(r"(?:help me prepare|prepare) (this|that)"
+                     r"(?: for (monday|tuesday|wednesday|thursday|friday|saturday|sunday))?"),
+}
 _ITEM_NUMBER = re.compile(r"(?<!\S)(?:\*\*)?([1-8])[.)](?:\*\*)?\s+")
 _SENTENCE_END = re.compile(r"(?<!\.)[.!?](?![.\w])(?:[»”\"')\]}]+)?(?=\s|$)")
 _OPEN_END = re.compile(r"(?:[,:;\-/–—]|\.{2,}|…)[\s»”\"']*$")
@@ -164,11 +170,13 @@ _EXTRACT_WORD = re.compile(r"\b[^\W\d_]{3,}\b")
 COPY = {
     "es": {"double": "Soy un doble digital.", "memory": "Recuerdo documentado", "unknown": "No lo recuerdo.",
            "incomplete_task": "No he podido completar la respuesta. Puedes volver a pedírmela.",
+           "clarify_preparation": "¿Qué quieres preparar{when}? Dime a qué se refiere «{reference}».",
            "partial": "Del resto de la pregunta no tengo un recuerdo documentado.",
            "occupation_unknown": "El archivo no documenta mi profesión.",
            "opinion": "Opinión", "inference": "Inferencia"},
     "en": {"double": "You are speaking with a digital replica.", "memory": "Documented memory", "unknown": "I don't remember.",
            "incomplete_task": "I couldn't complete the response. You can ask me again.",
+           "clarify_preparation": "What would you like to prepare{when}? What does “{reference}” refer to?",
            "partial": "I have no documented memory for the rest of the question.",
            "occupation_unknown": "The archive does not document my occupation.",
            "opinion": "Opinion", "inference": "Inference"},
@@ -320,6 +328,23 @@ def _previous_for_revision(turn: Turn, normalized: str) -> PreviousAnswer | None
     if turn.intent in ("auto", "answer") and _REVISION_REQUEST.match(normalized):
         return turn.previous
     return None
+
+
+def _preparation_question(turn: Turn, normalized: str) -> str | None:
+    if turn.intent not in ("auto", "answer") or turn.memory_query:
+        return None
+    match = _VAGUE_PREPARATION[turn.lang].fullmatch(normalized)
+    if not match:
+        return None
+    reference, day = match.groups()
+    when = ""
+    if day:
+        if turn.lang == "es":
+            day = {"miercoles": "miércoles", "sabado": "sábado"}.get(day, day)
+            when = f" para el {day}"
+        else:
+            when = f" for {day.title()}"
+    return COPY[turn.lang]["clarify_preparation"].format(when=when, reference=reference)
 
 
 def _timed_plan_text(plan: TimedPlanDraft, minutes: int, count: int | None, closing: int | None) -> str:
@@ -807,6 +832,9 @@ class Conversation:
 
     def _reply_candidate(self, turn: Turn, sheet: dict, generation: int, timing: TurnTiming, normalized: str,
                          extracts: list[RecallExtract], open_profile: bool) -> tuple[Draft, list[Evidence]]:
+        clarification = _preparation_question(turn, normalized)
+        if clarification:
+            return Draft(kind="answer", text=clarification), []
         with timing.measure("classifier"):
             decision = InputCheck(memory_request="present") if open_profile else self._classify(
                 turn, generation, normalized, extracts,
