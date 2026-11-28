@@ -242,6 +242,87 @@ def test_task_classifier_takes_priority_over_a_topical_excerpt(rig):
     assert result["kind"] == "answer" and not result["evidence"] and len(model.reviews) == 1
 
 
+@pytest.mark.parametrize("tail", [
+    " Define tu objetivo de la reunión en una frase (",
+    " Tercer bloque (10 minutos): cierra con responsables y",
+])
+def test_truncated_meeting_retries_and_publishes_the_complete_plan(rig, tail):
+    client, _, model, _ = rig
+    enable(client)
+    prefix = ("Primer bloque (10 minutos): presenta el equipo y acuerda el objetivo. "
+              "Segundo bloque (10 minutos): recoge las necesidades del cliente.")
+    complete = prefix + " Tercer bloque (10 minutos): fija responsables, fechas y siguiente paso."
+    drafts = iter((prefix + tail, complete))
+    model.behavior = lambda _: {"kind": "answer", "text": next(drafts)}
+    request = "Ayúdame a preparar una reunión de trabajo de media hora con un cliente nuevo."
+    response = turn(client, request).raise_for_status().json()
+    assert response["text"] == complete and response["evidence"] == []
+    assert len(model.calls) == 2
+    assert model.reviews == [{"request": request, "draft": complete, "audience": "owner"}]
+    assert client.get("/api/audit").json()["turns"] == [response]
+
+
+def test_incomplete_task_after_both_attempts_reports_that_status(rig):
+    client, _, model, _ = rig
+    enable(client)
+    incomplete = "Empieza por confirmar el objetivo. Después acuerda el siguiente paso con"
+    model.behavior = lambda _: {"kind": "answer", "text": incomplete}
+    request = "Ayúdame a preparar una reunión de trabajo de media hora con un cliente nuevo."
+    response = turn(client, request).raise_for_status().json()
+    assert response["text"] == "No he podido completar la respuesta. Puedes volver a pedírmela."
+    assert response["kind"] == "answer" and not response["evidence"]
+    assert len(model.calls) == 2 and not model.reviews
+    assert client.get("/api/audit").json()["turns"] == [response]
+
+
+def test_complete_meeting_keeps_its_text_without_an_optional_offer(rig):
+    client, _, model, _ = rig
+    enable(client)
+    complete = "Divide los treinta minutos en presentación, necesidades y próximos pasos."
+    model.behavior = lambda _: {"kind": "answer", "text": complete + " ¿Quieres que prepare un guion de preguntas?"}
+    request = "Ayúdame a preparar una reunión de trabajo de media hora con un cliente nuevo."
+    response = turn(client, request).raise_for_status().json()
+    assert response["text"] == complete and len(model.calls) == 1
+    assert model.reviews == [{"request": request, "draft": complete, "audience": "owner"}]
+
+
+def test_non_task_fragment_can_end_at_the_last_complete_sentence(rig):
+    client, _, model, _ = rig
+    enable(client)
+    complete = "Un pliegue divide el papel en dos zonas."
+    model.behavior = lambda _: {"kind": "answer", "text": complete + " Puedes marcarlo con ("}
+    response = turn(client, "¿Cómo funciona un pliegue neutro?").raise_for_status().json()
+    assert response["text"] == complete and len(model.calls) == 1
+    assert model.reviews[0]["draft"] == complete
+
+
+def test_help_request_cannot_be_replaced_by_a_cited_preference(rig):
+    client, dorian, model, _ = rig
+    enable(client)
+    _documented_preferences(dorian)
+    model.classify_behavior = lambda _: {"memory_request": "present", "relevant_extracts": [1, 2]}
+    answer = "Puedo ayudarte a preparar una agenda o comparar opciones. Dime el objetivo para empezar."
+    model.behavior = lambda _: {"kind": "answer", "text": answer}
+    reply = turn(client, "Dime en qué me puedes echar una mano.").raise_for_status().json()
+    assert reply["text"] == answer and reply["evidence"] == [] and model.reviews
+
+
+def test_numbered_request_retries_a_preamble_instead_of_delivering_missing_stations(rig):
+    client, dorian, model, _ = rig
+    enable(client)
+    _documented_preferences(dorian)
+    request = "Diseña una ruta de tres estaciones para enseñar fracciones con papel a un grupo."
+    intro = "La ruta tiene tres estaciones y ayuda a entender las fracciones con papel."
+    complete = ("1. Doblad una hoja en cuatro y coloread un cuarto.\n"
+                "2. Superponed dos cuartos de papel para compararlos con una mitad.\n"
+                "3. Combinad tiras de papel para sumar un cuarto y una mitad.")
+    drafts = iter((intro, complete))
+    model.behavior = lambda _: {"kind": "answer", "text": next(drafts)}
+    reply = turn(client, request, audience="third_party").raise_for_status().json()
+    assert reply["text"] == "Soy un doble digital.\n\n" + complete and reply["evidence"] == []
+    assert len(model.calls) == 2 and [review["draft"] for review in model.reviews] == [complete]
+
+
 def test_compound_profile_keeps_only_the_documented_part_for_each_audience(rig):
     client, dorian, model, _ = rig
     enable(client)
@@ -251,10 +332,10 @@ def test_compound_profile_keeps_only_the_documented_part_for_each_audience(rig):
     def classify(payload):
         excerpts = payload["extracts"]
         selected = [1] if "dedicas" in payload["request"] else [int(key) for key, quote in excerpts.items() if quote == rest]
-        return {"memory_request": "present", "relevant_extracts": selected}
+        return {"memory_request": "present", "relevant_extracts": selected or [1]}
 
     model.classify_behavior = classify
-    model.fact_behavior = lambda part: {"supported_quotes": [] if "dedicas" in part["request"] else [1]}
+    model.fact_behavior = lambda part: {"supported_quotes": [1] if rest in part["quotes"].values() else []}
     owner = turn(client, request).raise_for_status().json()
     third = turn(client, request, audience="third_party").raise_for_status().json()
     assert [item["quote"] for item in owner["evidence"]] == [rest]
@@ -262,8 +343,23 @@ def test_compound_profile_keeps_only_the_documented_part_for_each_audience(rig):
     assert "El archivo no documenta mi profesión." in owner["display_text"]
     assert third["text"] == "Soy un doble digital.\n\nNo lo recuerdo." and third["evidence"] == []
     assert [part["request"] for part in model.fact_checks] == [
-        "¿A qué te dedicas?", "¿A qué te dedicas?",
+        "¿A qué te dedicas?", "¿A qué te dedicas?", "¿Qué te gusta hacer en tu tiempo libre?",
     ]
+
+
+def test_compound_preference_checks_archive_quotes_when_classifier_selects_none(rig):
+    client, dorian, model, _ = rig
+    enable(client)
+    work, rest = _documented_preferences(dorian)
+    model.classify_behavior = lambda _: {"memory_request": "uncertain"}
+    model.fact_behavior = lambda part: {"supported_quotes": [2] if list(part["quotes"].values()) == [work, rest] else []}
+    request = "¿A que te dedicas y que te gusta hacer en tu tiempo libre?"
+    owner = turn(client, request).raise_for_status().json()
+    third = turn(client, request, audience="third_party").raise_for_status().json()
+    assert [item["quote"] for item in owner["evidence"]] == [rest]
+    assert "El archivo no documenta mi profesión." in owner["text"]
+    assert third["text"] == "Soy un doble digital.\n\nNo lo recuerdo."
+    assert not third["evidence"]
 
 
 @pytest.mark.parametrize("request_text", ["¿A qué te dedicas?", "¿Cuál es tu profesión?"])

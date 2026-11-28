@@ -9,6 +9,7 @@ const COPY = {
     audienceChanged: "Solo ves la conversación de esta audiencia. Vuelve a la anterior para recuperarla.",
     intent: "Tipo de respuesta", auto: "Automático", answer: "Respuesta", memory: "Recuerdo",
     opinion: "Opinión", inference: "Inferencia", message: "Mensaje", send: "Enviar", sending: "Preparando respuesta…",
+    unsentDraft: "Mensaje sin enviar", restoreDraft: "Recuperar mensaje",
     start: "Escribe un mensaje para empezar.", off: "Activa el doble para conversar.",
     thirdNote: "La respuesta se presentará como la de un doble digital.", ownerNote: "Usa únicamente datos sintéticos.",
     you: "Tú", double: "Doble digital", evidence: "Citas de recuerdos", personaSources: "Fuentes de la ficha consultada",
@@ -82,6 +83,7 @@ const COPY = {
     audienceChanged: "You are viewing this audience’s conversation. Switch back to return to the previous conversation.",
     intent: "Reply type", auto: "Automatic", answer: "Answer", memory: "Memory",
     opinion: "Opinion", inference: "Inference", message: "Message", send: "Send", sending: "Preparing reply…",
+    unsentDraft: "Unsent message", restoreDraft: "Restore message",
     start: "Write a message to start.", off: "Turn on the double to start chatting.",
     thirdNote: "The reply will identify itself as coming from a digital double.", ownerNote: "Use synthetic data only.",
     you: "You", double: "Digital double", evidence: "Memory citations", personaSources: "Persona sheet sources consulted",
@@ -153,6 +155,7 @@ const state = {
   lang: new URLSearchParams(location.search).get("lang") === "en" ? "en" : "es",
   enabled: false, sessionReady: false, switching: false, sending: false,
   panel: "chat", messages: { owner: [], third_party: [] },
+  unsent: { owner: [], third_party: [] }, restoredDraft: null,
   trial: null, review: {}, pair: 0, trialBusy: false, audit: [],
   voice: null, savingVoice: false, playback: null, microphone: null, dictating: false,
   demoSetup: null, demoBusy: false, pendingDemoTurn: null,
@@ -285,7 +288,17 @@ async function changeDemoSetup(undo = false) {
     state.demoBusy = false;
     refreshSwitch();
   }
-  if (resume) await sendTurn(resume);
+  if (resume) {
+    const input = $("message");
+    if (state.restoredDraft === resume && input.value === resume.draft) {
+      input.value = "";
+      state.restoredDraft = null;
+    }
+    const drafts = state.unsent[resume.turn.audience];
+    const index = drafts.indexOf(resume);
+    if (index !== -1) drafts.splice(index, 1);
+    await sendTurn(resume);
+  }
 }
 
 function renderVoiceSettings() {
@@ -533,10 +546,33 @@ async function toggleMicrophone() {
   }
 }
 
+function renderUnsentDrafts() {
+  const container = $("unsent-drafts");
+  const drafts = state.unsent[$("audience").value];
+  container.hidden = drafts.length === 0;
+  container.replaceChildren(...drafts.map((submission, index) => {
+    const details = node("details");
+    const restore = node("button", tr("restoreDraft"), "quiet");
+    restore.type = "button";
+    restore.addEventListener("click", () => {
+      const input = $("message");
+      const parked = input.value ? [{ draft: input.value }] : [];
+      drafts.splice(index, 1, ...parked);
+      input.value = submission.draft;
+      state.restoredDraft = submission;
+      input.focus();
+      renderUnsentDrafts();
+    });
+    details.append(node("summary", tr("unsentDraft")), node("p", submission.draft), restore);
+    return details;
+  }));
+}
+
 function renderChat() {
   const messages = state.messages[$("audience").value];
   const empty = node("p", tr(state.enabled ? "start" : "off"), "muted empty");
   $("turns").replaceChildren(...(messages.length ? messages.map(({ reply, prompt }) => replyNode(reply, prompt)) : [empty]));
+  renderUnsentDrafts();
   refreshSwitch();
 }
 
@@ -750,16 +786,24 @@ $("enable").addEventListener("click", async () => {
   } catch (error) { notice("chat-status", error.message, true); }
   finally { state.switching = false; renderChat(); }
 });
+$("message").addEventListener("input", () => { state.restoredDraft = null; });
 $("composer").addEventListener("submit", (event) => {
   event.preventDefault();
   if (!state.enabled || state.sending || state.dictating || state.demoBusy) return;
-  const message = $("message").value.trim();
-  if (!message || message.length > $("message").maxLength) return;
+  const input = $("message");
+  const draft = input.value;
+  const message = draft.trim();
+  if (!message || message.length > input.maxLength) return;
   state.pendingDemoTurn = null;
-  void sendTurn({ message, audience: $("audience").value, intent: $("intent").value, lang: state.lang });
+  state.restoredDraft = null;
+  input.value = "";
+  input.focus();
+  const turn = { message, audience: $("audience").value, intent: $("intent").value, lang: state.lang };
+  void sendTurn({ turn, draft });
 });
 
-async function sendTurn(turn) {
+async function sendTurn(submission) {
+  const { turn, draft } = submission;
   const { message, audience } = turn;
   stopVoice();
   const speak = Boolean(state.voice?.enabled && !state.savingVoice);
@@ -767,12 +811,14 @@ async function sendTurn(turn) {
   const playback = speak ? { controller: new AbortController() } : null;
   state.playback = playback;
   state.sending = true;
+  renderUnsentDrafts();
   refreshSwitch();
   notice("chat-status", "sending");
   notice("voice-status", speak ? "voice_waiting" : "");
+  let delivered = false;
   const showReply = (reply) => {
+    delivered = true;
     state.messages[audience].push({ prompt: message, reply });
-    if ($("message").value.trim() === message) $("message").value = "";
     notice("chat-status");
     renderChat();
   };
@@ -781,13 +827,22 @@ async function sendTurn(turn) {
     if (speak) await liveReply(data, playback, showReply);
     else showReply(await api("/api/reply", "POST", data));
   } catch (error) {
+    if (!delivered) {
+      const input = $("message");
+      if ($("audience").value === audience && input.value === "") {
+        input.value = draft;
+        state.restoredDraft = submission;
+      } else {
+        state.unsent[audience].push(submission);
+      }
+    }
     if (error.message === "disabled") state.enabled = false;
     if (playback && state.playback === playback) stopVoice();
     if (demoTurnErrors.has(error.message)) {
       if (error.message === "demo_archive_stopped") state.demoSetup = { state: "archive_stopped" };
       else if (error.message === "demo_archive_not_demo") state.demoSetup = { state: "archive_not_demo" };
       else await readDemoStatus().catch(() => {});
-      if (demoActions[state.demoSetup?.state]) state.pendingDemoTurn = turn;
+      if (!delivered && demoActions[state.demoSetup?.state]) state.pendingDemoTurn = submission;
     }
     notice("chat-status", demoTurnErrors.has(error.message) && demoMessages[state.demoSetup?.state] ? "" : error.message, true);
   } finally { state.sending = false; renderChat(); }

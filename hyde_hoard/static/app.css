@@ -142,7 +142,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .turn { padding-block: .8rem; border-block-end: 1px solid var(--hoard-border); }
 .turn:first-of-type { padding-block-start: 0; }
 .turn:last-of-type { border-block-end: 0; padding-block-end: 0; }
-.turn p, .sample p { white-space: pre-wrap; overflow-wrap: anywhere; margin-block-end: .5rem; }
+.turn p, .sample p, #unsent-drafts p { white-space: pre-wrap; overflow-wrap: anywhere; margin-block-end: .5rem; }
 .turn strong { display: block; margin-block-end: .25rem; }
 .turn .prompt { color: var(--hoard-text-muted); }
 .references { margin: .4rem 0 0; padding-inline-start: 1.15rem; color: var(--hoard-text-muted); font-size: .875rem; }
