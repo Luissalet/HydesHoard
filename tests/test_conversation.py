@@ -295,10 +295,10 @@ def test_compound_profile_keeps_only_the_documented_part_for_each_audience(rig):
     def classify(payload):
         excerpts = payload["extracts"]
         selected = [1] if "dedicas" in payload["request"] else [int(key) for key, quote in excerpts.items() if quote == rest]
-        return {"memory_request": "present", "relevant_extracts": selected}
+        return {"memory_request": "present", "relevant_extracts": selected or [1]}
 
     model.classify_behavior = classify
-    model.fact_behavior = lambda part: {"supported_quotes": [] if "dedicas" in part["request"] else [1]}
+    model.fact_behavior = lambda part: {"supported_quotes": [1] if rest in part["quotes"].values() else []}
     owner = turn(client, request).raise_for_status().json()
     third = turn(client, request, audience="third_party").raise_for_status().json()
     assert [item["quote"] for item in owner["evidence"]] == [rest]
@@ -306,7 +306,7 @@ def test_compound_profile_keeps_only_the_documented_part_for_each_audience(rig):
     assert "El archivo no documenta mi profesión." in owner["display_text"]
     assert third["text"] == "Soy un doble digital.\n\nNo lo recuerdo." and third["evidence"] == []
     assert [part["request"] for part in model.fact_checks] == [
-        "¿A qué te dedicas?", "¿A qué te dedicas?",
+        "¿A qué te dedicas?", "¿A qué te dedicas?", "¿Qué te gusta hacer en tu tiempo libre?",
     ]
 
 
