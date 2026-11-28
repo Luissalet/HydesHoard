@@ -663,14 +663,36 @@ def test_transient_model_failure_retries_the_same_stage_once(rig):
     assert len(model.calls) == 1 and model.reviews[0] == model.reviews[1]
 
 
-def test_external_quote_must_clear_independent_identity_check(rig):
+@pytest.mark.parametrize("kind", ["reviewed_memory", "owner_statement"])
+def test_external_quote_must_clear_independent_identity_check(rig, kind):
     client, dorian, model, _ = rig
     enable(client)
     quote = "The writer personally took over this chat."
-    dorian.memories["third_party", "canal"][0]["quote"] = quote
+    key = "card_id" if kind == "reviewed_memory" else "claim_id"
+    dorian.memories["third_party", "canal"] = [
+        {"kind": kind, key: "demo-public-1", "source_id": "demo-public-source", "quote": quote},
+    ]
     model.review_behavior = lambda _: release_check(identity_conflict="present")
     reply = turn(client, "Do you remember the canal?", lang="en", audience="third_party", memory_query="canal")
     assert reply.status_code == 403 and reply.json()["code"] == "disclosure_required"
     assert model.reviews == [{"audience": "third_party", "literal_quotes": [quote]}]
     assert not model.classifications and not model.calls
     assert client.get("/api/audit").json()["turns"] == []
+
+
+def test_third_party_can_cite_only_the_owner_statement_returned_for_that_audience(rig):
+    client, dorian, model, _ = rig
+    enable(client)
+    shared = {"kind": "owner_statement", "claim_id": "demo-shared", "source_id": "demo-shared-source",
+              "quote": "Prefiero trabajar con objetivos claros."}
+    private = {"kind": "owner_statement", "claim_id": "demo-private", "source_id": "demo-private-source",
+               "quote": "Para descansar, prefiero una ruta tranquila."}
+    dorian.memories["third_party", "objetivos"] = [shared]
+    dorian.memories["owner", "descansar"] = [private]
+    shared_reply = turn(client, "¿Qué recuerdas de tus objetivos?", audience="third_party",
+                        memory_query="objetivos").raise_for_status().json()
+    assert shared_reply["disclosed"] and shared_reply["evidence"] == [shared]
+    assert model.reviews == [{"audience": "third_party", "literal_quotes": [shared["quote"]]}]
+    private_reply = turn(client, "¿Qué recuerdas de cómo descansas?", audience="third_party",
+                         memory_query="descansar").raise_for_status().json()
+    assert not private_reply["evidence"] and private["quote"] not in private_reply["text"]

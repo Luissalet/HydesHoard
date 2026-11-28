@@ -318,8 +318,6 @@ class Conversation:
                 evidence = Evidence.model_validate(item)
             except ValidationError:
                 continue
-            if turn.audience == "third_party" and evidence.kind != "reviewed_memory":
-                continue
             reference = evidence.claim_id if evidence.kind == "owner_statement" else evidence.card_id
             if not reference or not _REFERENCE_KEY.fullmatch(reference) or not _REFERENCE_KEY.fullmatch(evidence.source_id):
                 continue
