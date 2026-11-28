@@ -259,10 +259,10 @@ def test_compound_profile_keeps_only_the_documented_part_for_each_audience(rig):
     third = turn(client, request, audience="third_party").raise_for_status().json()
     assert [item["quote"] for item in owner["evidence"]] == [rest]
     assert work not in owner["text"]
-    assert "Del resto de la pregunta no tengo un recuerdo documentado." in owner["display_text"]
+    assert "El archivo no documenta mi profesión." in owner["display_text"]
     assert third["text"] == "Soy un doble digital.\n\nNo lo recuerdo." and third["evidence"] == []
     assert [part["request"] for part in model.fact_checks] == [
-        "¿A qué te dedicas?", "¿qué te gusta hacer en tu tiempo libre?", "¿A qué te dedicas?",
+        "¿A qué te dedicas?", "¿A qué te dedicas?",
     ]
 
 
@@ -275,6 +275,15 @@ def test_occupation_needs_a_fact_even_if_classifier_selects_a_work_preference(ri
     reply = turn(client, request_text).raise_for_status().json()
     assert model.fact_checks == [{"request": request_text, "quotes": {"1": work}}]
     assert reply["text"] == "No lo recuerdo." and not reply["evidence"]
+
+
+def test_asking_for_help_to_recall_still_uses_archive_evidence(rig):
+    client, dorian, model, _ = rig
+    enable(client)
+    _, rest = _documented_preferences(dorian)
+    model.classify_behavior = lambda _: {"memory_request": "present", "relevant_extracts": [2]}
+    reply = turn(client, "Help me remember how you prefer to unwind.", lang="en").raise_for_status().json()
+    assert [item["quote"] for item in reply["evidence"]] == [rest] and not model.calls
 
 
 @pytest.mark.parametrize("selected", [[2], []])

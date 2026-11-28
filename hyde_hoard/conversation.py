@@ -104,7 +104,7 @@ _CLEAR_TASK = re.compile(
     r"^(?:(?:por favor|please)[, ]+)?(?:"
     r"(?:dame|propon(?:me)?|sugiere(?:me)?|give me|suggest|propose) "
     r"(?:\w+ )?(?:ideas?|opciones|options|ways)\b|"
-    r"(?:ayudame a|help me)\s|"
+    r"(?:ayudame a|help me)\s+(?!(?:recordar|remember|recall)\b)|"
     r"explicame (?:en \w+ frases? )?(?:que es|como funciona)\b)",
 )
 _QUESTION_START = re.compile(
@@ -128,9 +128,11 @@ _EXTRACT_WORD = re.compile(r"\b[^\W\d_]{3,}\b")
 COPY = {
     "es": {"double": "Soy un doble digital.", "memory": "Recuerdo documentado", "unknown": "No lo recuerdo.",
            "partial": "Del resto de la pregunta no tengo un recuerdo documentado.",
+           "occupation_unknown": "El archivo no documenta mi profesión.",
            "opinion": "Opinión", "inference": "Inferencia"},
     "en": {"double": "You are speaking with a digital replica.", "memory": "Documented memory", "unknown": "I don't remember.",
            "partial": "I have no documented memory for the rest of the question.",
+           "occupation_unknown": "The archive does not document my occupation.",
            "opinion": "Opinion", "inference": "Inference"},
 }
 AUDIO_POLICY = {"synthetic": True, "watermark_required": True, "metadata_required": True}
@@ -207,7 +209,15 @@ def _question_parts(turn: Turn) -> list[Turn]:
     pieces = _QUESTION_JOIN.split(turn.message, maxsplit=2)
     if len(pieces) < 2:
         return []
-    return [turn.model_copy(update={"message": prefix + piece.strip("¿? ,") + "?"}) for piece in pieces]
+    cleaned = [piece.strip("¿? ,") for piece in pieces]
+    return [turn.model_copy(update={"message": prefix + piece[:1].upper() + piece[1:] + "?"}) for piece in cleaned]
+
+
+def _specific_question(normalized: str, decision: InputCheck) -> bool:
+    return decision.specific_fact or bool(
+        _PERSONAL_HISTORY_QUESTION.search(normalized) or _SPECIFIC_PAST_EVENT.search(normalized)
+        or _OCCUPATION_QUESTION.search(normalized)
+    )
 
 
 def _contradicts_disclosure(text: str, normalized: str) -> bool:
@@ -594,28 +604,29 @@ class Conversation:
         return draft
 
     def _recall_parts(self, parts: list[Turn], generation: int, timing: TurnTiming,
-                      extracts: list[RecallExtract]) -> tuple[list[Evidence], bool] | None:
+                      extracts: list[RecallExtract]) -> tuple[list[Evidence], str | None] | None:
+        normalized = [_normalized_output(part.message).strip("¿? ") for part in parts]
         with timing.measure("classifier"):
             decisions = [
-                self._classify(part, generation, _normalized_output(part.message).strip("¿? "), extracts)
-                for part in parts
+                self._classify(part, generation, question, extracts)
+                for part, question in zip(parts, normalized, strict=True)
             ]
         if any(decision.task_request for decision in decisions) or not any(
             decision.memory_request == "present" or decision.relevant_extracts for decision in decisions
         ):
             return None
         evidence = []
-        incomplete = False
-        for part, decision in zip(parts, decisions, strict=True):
+        missing = []
+        for part, question, decision in zip(parts, normalized, decisions, strict=True):
             with timing.measure("recall"):
                 matches = self._recall_extracts(part, generation, _chosen_extracts(decision, extracts))
-            if matches:
+            if matches and _specific_question(question, decision):
                 matches = self._verify_facts(part, matches, generation, timing)
             if not matches:
-                incomplete = True
+                missing.append("occupation_unknown" if _OCCUPATION_QUESTION.search(question) else "partial")
             elif matches[0] not in evidence:
                 evidence.append(matches[0])
-        return evidence, incomplete
+        return evidence, missing[0] if len(missing) == 1 else "partial" if missing else None
 
     def _reply_candidate(self, turn: Turn, sheet: dict, generation: int, timing: TurnTiming, normalized: str,
                          extracts: list[RecallExtract], open_profile: bool) -> tuple[Draft, list[Evidence]]:
@@ -639,11 +650,9 @@ class Conversation:
                 evidence = self._recall(turn, generation, decision.recall_queries)
             else:
                 evidence = []
-        asks_occupation = not turn.memory_query and _OCCUPATION_QUESTION.search(normalized)
-        specific_fact = chosen and (
-            decision.specific_fact or _PERSONAL_HISTORY_QUESTION.search(normalized) or _SPECIFIC_PAST_EVENT.search(normalized)
-        )
-        if evidence and not open_profile and (asks_occupation or specific_fact):
+        if evidence and not open_profile and not turn.memory_query and (
+            chosen or _OCCUPATION_QUESTION.search(normalized)
+        ) and _specific_question(normalized, decision):
             evidence = self._verify_facts(turn, evidence, generation, timing)
         return Draft(kind="memory", text=""), evidence
 
@@ -664,11 +673,11 @@ class Conversation:
         for attempt in range(2):
             extracts = _sheet_extracts(sheet) if not turn.memory_query else []
             partial = self._recall_parts(parts, generation, timing, extracts) if parts and extracts else None
-            incomplete = False
+            missing = None
             if partial is None:
                 draft, evidence = self._reply_candidate(turn, sheet, generation, timing, normalized, extracts, open_profile)
             else:
-                evidence, incomplete = partial
+                evidence, missing = partial
                 draft = Draft(kind="memory", text="")
             if evidence and turn.audience == "third_party":
                 checked = _retry_rejected_reply(lambda: self._assess_release(
@@ -687,13 +696,13 @@ class Conversation:
                 raise DomainError("invalid_persona", 502)
             with self._lock:
                 self._check(generation)
-                record = self._record(turn, draft, sheet, evidence, incomplete=incomplete)
+                record = self._record(turn, draft, sheet, evidence, missing=missing)
                 timing.publish(record)
                 return record
         raise DomainError("persona_changed", 409)
 
     @staticmethod
-    def _record(turn: Turn, draft: Draft, sheet: dict, evidence: list[Evidence], *, incomplete: bool) -> dict:
+    def _record(turn: Turn, draft: Draft, sheet: dict, evidence: list[Evidence], *, missing: str | None) -> dict:
         words = COPY[turn.lang]
         disclosed = turn.audience == "third_party"
         body = [words["double"]] if disclosed else []
@@ -707,9 +716,9 @@ class Conversation:
                     quote = _format_quote(item.quote)
                     body.append(f"{quote} [{reference} · {item.source_id}]")
                     quotes.append(quote)
-                if incomplete:
-                    body.append(words["partial"])
-                    quotes.append(words["partial"])
+                if missing:
+                    body.append(words[missing])
+                    quotes.append(words[missing])
                 display["display_text"] = "\n\n".join(quotes)
             else:
                 body.append(words["unknown"])
