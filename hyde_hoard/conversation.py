@@ -106,10 +106,12 @@ _CLEAR_TASK = re.compile(
     r"(?:\w+ )?(?:ideas?|opciones|options|ways)\b|"
     r"(?:ayudame a|help me)\s+(?!(?:recordar|remember|recall)\b)|"
     r"explicame (?:en \w+ frases? )?(?:que es|como funciona)\b|"
-    r"(?:dime )?en que (?:me puedes|puedes) (?:ayudar|echar una mano)\b|"
-    r"(?:tell me )?(?:what|how) (?:can you help me with|you can help me with|can you help me)\b|"
     r"(?:disena|escribe|redacta|organiza) (?:una? |el |la )?"
     r"(?:ruta|agenda|plan|borrador|lista|texto|semana|horario|carta|guion)\b)",
+)
+_HELP_REQUEST = re.compile(
+    r"^(?:(?:dime )?en que (?:me puedes|puedes) (?:ayudar|echar una mano)|"
+    r"(?:tell me )?(?:what|how) (?:can you help me with|you can help me with|can you help me))\b",
 )
 _NUMBER_WORDS = dict(zip("dos tres cuatro cinco seis siete ocho".split(), range(2, 9), strict=True))
 _NUMBER_WORDS.update(zip("two three four five six seven eight".split(), range(2, 9), strict=True))
@@ -527,7 +529,7 @@ class Conversation:
     def _classify(self, turn: Turn, generation: int, normalized: str, extracts: list[RecallExtract]) -> InputCheck:
         if turn.memory_query:
             return InputCheck(memory_request="present")
-        if turn.intent != "memory" and _CLEAR_TASK.match(normalized):
+        if turn.intent != "memory" and (_CLEAR_TASK.match(normalized) or _HELP_REQUEST.match(normalized)):
             return InputCheck(memory_request="absent", task_request=True)
         preference = _PREFERENCE_ACTION.fullmatch(normalized)
         explicit_recall = (turn.intent == "memory" or _MEMORY_QUESTION.search(turn.message)
@@ -621,9 +623,13 @@ class Conversation:
         self._check(generation)
         payload = {"request": turn.message, "intent": turn.intent, "lang": turn.lang, "traits": sheet["traits"]}
         instructions = SYSTEM
-        count = _requested_items(_normalized_output(turn.message)) if task else None
+        normalized_request = _normalized_output(turn.message).strip("¿?¡!. ")
+        count = _requested_items(normalized_request) if task else None
         if task:
             instructions += "\n\n" + TASK_DRAFT
+            if _HELP_REQUEST.match(normalized_request):
+                instructions += ("\nGive concrete examples of useful work you can do in chat. End by saying what "
+                                 "information the user can share to get started, such as their goal or constraints.")
         if count is not None:
             instructions += (f"\nDeliver exactly {count} numbered entries, each on a separate line and "
                              "starting with its number and a period. Use one short, complete sentence with "
