@@ -25,6 +25,8 @@ Hyde is a local browser app for trying a digital double in writing and by voice.
 
 Open **Hyde's Hoard** from Hoard Hub. The default local address is `http://127.0.0.1:5254`.
 
+Start **Dorian Demo** from the Hub, then select **Prepare the demo** in Hyde. The owner can turn on the double before or after preparing the sheet. If a message is waiting, Hyde retries it after setup. To withdraw the access Hyde created, open **Demo settings** and choose **Undo demo setup**. The synthetic examples stay in the archive.
+
 For development from a checkout with Python 3.11 or later:
 
 ```powershell
@@ -33,7 +35,9 @@ python -m venv .venv
 .venv\Scripts\python -m hyde_hoard --no-browser
 ```
 
-Set `HYDE_DORIAN_CREDENTIAL_FILE` to a local JSON credential with the persona archive's loopback `url` and `token`. The demo grant needs `persona.owner.read` for **Just me** or `persona.third_party.read` for **Third parties**. Hyde uses the common model through the loopback `HOARD_HUB_URL`. Set `HOARD_HUB_TOKEN_FILE` if that endpoint needs a Hub credential.
+Demo setup uses `HYDE_DORIAN_DEMO_URL`, which defaults to `http://127.0.0.1:18743`. Hyde saves the managed credential in `<data_dir>/dorian-credential.json` and renews it before expiry while Dorian still permits access. Development and test installations can supply `HYDE_DORIAN_CREDENTIAL_FILE` with a loopback `url` and `token`. That file takes priority and Hyde leaves its permissions to the caller. The grant needs `persona.owner.read` for **Just me** and `persona.third_party.read` for **Third parties**.
+
+Hyde uses the common model through the loopback `HOARD_HUB_URL`. Set `HOARD_HUB_TOKEN_FILE` if that endpoint needs a Hub credential.
 
 Voice uses the local Boltagon service at `http://127.0.0.1:5253` or the loopback origin configured in `CYRANO_URL`. Authorise the app `hyde` when creating the voice profile in Boltagon. Copy its profile credentials, paste them into **Configure voice profile** in Hyde and save. Then select the authorised profile in the conversation.
 
@@ -45,7 +49,7 @@ The manifest registers the app as `hyde`. Its stdio MCP bridge, `mcp_server.py`,
 
 | MCP tool | Use |
 | --- | --- |
-| `hyde_status` | Read the owner switch, demo scope and voice availability. |
+| `hyde_status` | Read the owner switch, demo setup and voice availability. |
 | `hyde_reply` | Request a written reply with references and optional live speech. The delivered text is recorded locally. |
 | `hyde_voice_cancel` | Cancel live speech with the returned undo token. |
 | `hyde_trial_demo` / `hyde_trial_create` | Open a blind packet from built-in or supplied synthetic pairs and receive its undo token. |
