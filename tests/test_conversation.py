@@ -242,6 +242,22 @@ def test_task_classifier_takes_priority_over_a_topical_excerpt(rig):
     assert result["kind"] == "answer" and not result["evidence"] and len(model.reviews) == 1
 
 
+def test_practical_advice_in_english_does_not_search_memories(rig):
+    client, dorian, model, _ = rig
+    enable(client)
+    request = "Give me two practical ways to remember a new colleague's name, with one short example for each."
+    answer = "Repeat the name aloud when you meet: Nice to meet you, Sam. Then write it by a meeting note."
+    model.classify_behavior = lambda _: {"memory_request": "present"}
+    model.behavior = lambda _: {"kind": "answer", "text": answer}
+
+    result = turn(client, request, lang="en").raise_for_status().json()
+
+    assert result["kind"] == "answer" and result["text"] == answer
+    assert len(model.calls) == 1 and model.calls[0]["lang"] == "en"
+    assert not model.classifications and not result["evidence"]
+    assert not any(tool == "recall_persona_memory" for tool, _, _ in dorian.calls)
+
+
 @pytest.mark.parametrize("tail", [
     " Define tu objetivo de la reunión en una frase (",
     " Tercer bloque (10 minutos): cierra con responsables y",

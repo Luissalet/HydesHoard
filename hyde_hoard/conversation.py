@@ -104,6 +104,8 @@ _CLEAR_TASK = re.compile(
     r"^(?:(?:por favor|please)[, ]+)?(?:"
     r"(?:dame|propon(?:me)?|sugiere(?:me)?|give me|suggest|propose) "
     r"(?:\w+ )?(?:ideas?|opciones|options|ways)\b|"
+    r"(?:give me|suggest|propose) (?:[0-9]+|one|two|three|four|five|six|seven|eight|nine|ten) "
+    r"(?:practical|simple|concrete|reliable|useful) (?:ways|tips|ideas|options) (?:to|for)\b|"
     r"(?:ayudame a|help me)\s+(?!(?:recordar|remember|recall)\b)|"
     r"explicame (?:en \w+ frases? )?(?:que es|como funciona)\b|"
     r"(?:disena|escribe|redacta|organiza) (?:una? |el |la )?"
