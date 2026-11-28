@@ -64,3 +64,14 @@ def test_model_uses_only_the_common_link_chat_route(tmp_path):
     assert (bodies[0]["timeout_s"], bodies[0]["max_tokens"]) == (38, 450)
     assert "effort" not in bodies[0]
     assert (bodies[1]["timeout_s"], bodies[1]["max_tokens"], bodies[1]["effort"]) == (15, 256, "off")
+
+
+def test_real_archive_port_is_rejected_before_connecting(tmp_path):
+    credential = tmp_path / "demo-agent.json"
+    credential.write_text(json.dumps({"url": "http://127.0.0.1:8741", "token": "fake-dorian-bearer"}))
+
+    def unexpected(request):
+        raise AssertionError("Hyde must never contact the personal archive port")
+
+    with pytest.raises(DomainError, match="persona_denied"):
+        DorianTools(credential, httpx.MockTransport(unexpected)).call("read_persona_sheet", "owner")

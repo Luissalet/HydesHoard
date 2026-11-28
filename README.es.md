@@ -4,19 +4,21 @@
 
 ## Qué es
 
-Hyde es una aplicación local de navegador para probar un doble digital por escrito. Redacta respuestas con rasgos de escritura revisados de un archivo de demostración y permite a la persona titular comparar textos sintéticos en una evaluación a ciegas.
+Hyde es una aplicación local de navegador para probar un doble digital por escrito y de viva voz. Redacta respuestas con rasgos de escritura revisados de un archivo de demostración y permite a la persona titular comparar textos sintéticos en una evaluación a ciegas.
 
 ## Qué hace
 
-- **Conversación escrita.** La persona titular activa las respuestas en el navegador y elige entre **Solo para mí** y **Terceros**. Hyde lee la ficha autorizada para ese público y la comprueba de nuevo antes de entregar la respuesta. Identifica las opiniones y las inferencias e incluye un aviso de doble digital en las respuestas para terceros.
-- **Recuerdos con citas.** Las respuestas sobre recuerdos citan literalmente las pruebas autorizadas para ese público e incluyen sus referencias. Si faltan pruebas, Hyde dice que no lo recuerda.
-- **Registro de actividad.** La persona titular puede consultar las respuestas entregadas, el público al que iban dirigidas, la revisión de la ficha y las referencias. El registro guarda la respuesta sin copiar la petición escrita ni la ficha completa.
+- **Conversación.** La persona titular activa las respuestas en el navegador y elige entre **Solo para mí** y **Terceros**. Hyde lee la ficha autorizada para ese público y la comprueba de nuevo antes de entregar la respuesta. Identifica las opiniones y las inferencias e incluye un aviso de doble digital en las respuestas para terceros.
+- **Dictado y lectura en voz alta.** Escribe o pulsa **Dictar con el micrófono** y termina la grabación para transcribirla en la caja del mensaje. Si la caja estaba vacía, se envía automáticamente. Activa **Leer respuestas en voz alta** para oír las respuestas a medida que se genera el audio. **Parar voz** corta la reproducción. Hyde recuerda el ajuste y el perfil elegido.
+- **Aviso y acuse.** La voz de serie se presenta a terceros mientras Hyde prepara la respuesta. En **Solo para mí**, Hyde dice «Un momento» al recibir la pregunta. Puedes desactivar ese acuse en **Configurar perfil de voz**.
+- **Recuerdos con citas.** Las respuestas sobre recuerdos citan literalmente las pruebas autorizadas para ese público. Las referencias se consultan en **Citas de recuerdos**. Si faltan pruebas, Hyde dice que no lo recuerda.
+- **Registro de actividad.** La persona titular puede consultar las respuestas entregadas, el público al que iban dirigidas, la revisión de la ficha, las referencias y los tiempos por etapa. El registro guarda la respuesta sin copiar la petición escrita ni la ficha completa.
 - **Evaluación de estilo a ciegas.** Compara pares sintéticos A/B y puntúa muletillas, giros, ritmo, humor y registro. Puedes abstenerte en cada criterio. Al enviar la evaluación se revela qué texto era la referencia y cuál el del doble, con el recuento de puntuaciones y abstenciones de cada criterio.
 
 ## Límites
 
 - Las conversaciones solo usan el archivo de demostración. Necesitan una credencial de la ficha con permiso para el público seleccionado y acceso al modelo común a través de Hoard Hub. El interruptor de conversación empieza apagado en cada arranque.
-- Hyde entrega únicamente texto, en la aplicación o al agente que lo pidió.
+- La voz de serie lee el aviso de doble digital a terceros. Los perfiles autorizados se limitan a **Solo para mí** hasta que la síntesis entregue una marca de agua detectable y metadatos de origen sintético. Las respuestas escritas siguen disponibles si falla la voz.
 - Las evaluaciones a ciegas usan pares sintéticos escritos de forma independiente. Se guardan en memoria y pueden hacerse con la conversación apagada. Las respuestas entregadas se añaden al registro de actividad.
 
 ## Arrancar
@@ -33,6 +35,8 @@ python -m venv .venv
 
 Indica en `HYDE_DORIAN_CREDENTIAL_FILE` una credencial JSON local con la dirección de bucle local (`url`) y el `token` del archivo de fichas. El permiso de demostración requiere `persona.owner.read` para **Solo para mí** o `persona.third_party.read` para **Terceros**. Hyde usa el modelo común a través de la dirección de bucle local `HOARD_HUB_URL`. Configura `HOARD_HUB_TOKEN_FILE` si ese servicio requiere una credencial del Hub.
 
+La voz usa el servicio local de Boltagon en `http://127.0.0.1:5253` o la dirección de bucle local indicada en `CYRANO_URL`. Autoriza la aplicación `hyde` al crear el perfil de voz en Boltagon. Copia las credenciales del perfil, pégalas en **Configurar perfil de voz** en Hyde y guarda. Después elige el perfil autorizado en la conversación.
+
 La carpeta predeterminada de datos es `data/`. Usa `--port` y `--data-dir` para arrancar con otro puerto y otra carpeta.
 
 ## Conexión con Faustus y Hoard Hub
@@ -41,8 +45,9 @@ El manifiesto registra la aplicación como `hyde`. Su puente MCP por stdio, `mcp
 
 | Herramienta MCP | Uso |
 | --- | --- |
-| `hyde_status` | Consulta el interruptor y el alcance de demostración. |
-| `hyde_reply` | Solicita una respuesta escrita con sus referencias. La respuesta entregada queda en el registro local. |
+| `hyde_status` | Consulta el interruptor, el alcance de demostración y la disponibilidad de voz. |
+| `hyde_reply` | Solicita una respuesta escrita con referencias y voz en directo opcional. El texto entregado queda en el registro local. |
+| `hyde_voice_cancel` | Cancela una locución con el token para deshacerla. |
 | `hyde_trial_demo` / `hyde_trial_create` | Abre una evaluación a ciegas con pares sintéticos incluidos en la aplicación o aportados por el agente y devuelve el token para deshacerla. |
 | `hyde_trial_read` | Consulta la evaluación a ciegas o el resultado revelado tras el envío de las puntuaciones. |
 | `hyde_trial_undo` | Descarta una evaluación con su token para deshacerla. |

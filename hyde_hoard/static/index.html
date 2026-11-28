@@ -13,7 +13,7 @@
     <a id="brand" class="brand" href="/"></a>
     <div class="top-actions">
       <span id="state-label" class="state" role="status"></span>
-      <button id="enable" class="quiet" type="button"></button>
+      <button id="enable" class="quiet" type="button" disabled></button>
       <label class="language">
         <span class="sr-only" data-copy="language"></span>
         <select id="lang">
@@ -54,15 +54,44 @@
               </select>
             </label>
           </div>
+          <div class="voice-controls">
+            <label class="voice-switch">
+              <input id="voice-enabled" type="checkbox" role="switch" disabled>
+              <span data-copy="voice"></span>
+            </label>
+            <label class="voice-profile">
+              <span data-copy="voiceProfile"></span>
+              <select id="voice-profile" disabled>
+                <option value="default" data-copy="voiceDefault"></option>
+              </select>
+            </label>
+            <button id="voice-stop" class="quiet" data-copy="voiceStop" type="button" hidden></button>
+          </div>
+          <details class="voice-setup">
+            <summary data-copy="voiceSetup"></summary>
+            <label class="voice-switch">
+              <input id="voice-ack" type="checkbox" checked disabled>
+              <span data-copy="voiceAck"></span>
+            </label>
+            <label for="voice-grant" data-copy="voiceGrant"></label>
+            <div class="voice-grant-entry">
+              <input id="voice-grant" type="password" autocomplete="off" maxlength="8192">
+              <button id="save-voice-grant" class="quiet" type="button" data-copy="voiceSaveGrant"></button>
+            </div>
+          </details>
           <label for="message" class="sr-only" data-copy="message"></label>
           <textarea id="message" rows="3" maxlength="1000" required></textarea>
           <div class="form-foot">
             <p id="composer-note" class="muted"></p>
-            <button id="send" class="primary" data-copy="send" type="submit"></button>
+            <div class="composer-actions">
+              <button id="microphone" class="quiet" type="button" disabled></button>
+              <button id="send" class="primary" data-copy="send" type="submit"></button>
+            </div>
           </div>
         </form>
       </div>
       <p id="chat-status" class="notice" role="status"></p>
+      <p id="voice-status" class="notice" role="status"></p>
     </section>
     <section id="trial" aria-labelledby="trial-title" hidden>
       <div class="section-head">

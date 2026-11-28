@@ -136,7 +136,7 @@ def test_known_memory_is_literal_and_audience_bound(rig):
     third = turn(client, "¿Recuerdas de canal?", audience="third_party", lang="en").raise_for_status().json()
     assert owner["evidence"][0]["quote"] == "  La compuerta se abrió al amanecer. "
     assert "“  La compuerta se abrió al amanecer. ” [demo-canal-1 · demo-mem-1]" in owner["text"]
-    assert third["text"].startswith("I am a digital double.\n\nDocumented memory")
+    assert third["text"].startswith("You are speaking with a digital replica.\n\nDocumented memory")
     assert "demo-public-1" in third["text"] and "demo-canal-1" not in third["text"]
     assert third["disclosed"] and not model.calls
 

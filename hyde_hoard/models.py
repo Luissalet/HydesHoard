@@ -1,11 +1,12 @@
 """Inputs to the written and blind-review flows."""
 
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 Audience = Literal["owner", "third_party"]
 Language = Literal["es", "en"]
+VoiceProfileId = Annotated[str, Field(pattern=r"^(default|[0-9a-f]{32})$")]
 Intent = Literal["auto", "answer", "memory", "opinion", "inference"]
 Outcome = Literal["answer", "memory", "opinion", "inference"]
 StyleContext = Literal["general", "casual", "formal", "technical", "intimate"]
@@ -23,6 +24,8 @@ class Turn(StrictModel):
     lang: Language = "es"
     intent: Intent = "auto"
     memory_query: str | None = Field(default=None, min_length=1, max_length=500)
+    speak: bool = False
+    voice_profile: VoiceProfileId | None = None
 
 
 class Draft(StrictModel):

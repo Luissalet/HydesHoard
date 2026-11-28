@@ -1,3 +1,5 @@
+import { playSpeech, readEvents } from "./voice.js";
+
 const $ = (id) => document.getElementById(id);
 const COPY = {
   es: {
@@ -28,6 +30,32 @@ const COPY = {
     unsupported_citation: "El borrador incluía una cita sin respaldo.",
     model_unavailable: "El modelo local no está disponible.", invalid_reply: "El modelo no devolvió una respuesta válida.",
     network: "No se pudo completar la operación.", invalid_fields: "Revisa los campos e inténtalo de nuevo.",
+    voice: "Leer respuestas en voz alta", voiceProfile: "Perfil de voz", voiceDefault: "Voz de serie",
+    voiceGranted: "Perfil autorizado", voiceMissing: "Perfil no disponible", voiceStop: "Parar voz",
+    voiceSetup: "Configurar perfil de voz", voiceSaveGrant: "Guardar perfil",
+    voiceAck: "Avisarme mientras prepara una respuesta", voice_disclosure: "Soy un doble digital.",
+    voice_acknowledgement: "Un momento.", turnTimings: "Tiempos del turno",
+    timing_persona: "Lectura de la ficha",
+    timing_classifier: "Clasificación", timing_generation: "Generación", timing_verification: "Comprobación",
+    timing_recall: "Consulta de recuerdos", timing_publication: "Publicación", timing_text_ready: "Hasta el texto",
+    timing_first_audio: "Hasta el primer audio", timing_first_reply_audio: "Hasta el audio de la respuesta",
+    voiceGrant: "Pega las credenciales del perfil de Boltagon. Hyde usará la concesión para «hyde».",
+    voice_grant_invalid: "Pega una concesión de Boltagon que incluya el permiso para Hyde.",
+    voice_grant_saved: "Perfil guardado. Puedes elegirlo en el selector de voz.",
+    microphone: "Dictar con el micrófono", recording: "Terminar grabación", transcribing: "Transcribiendo…",
+    transcription_retry: "La transcripción no ha respondido. Reintentando…",
+    transcription_unavailable: "La transcripción no está disponible. Puedes dictar de nuevo o escribir.",
+    microphone_unavailable: "No se ha podido acceder al micrófono. Puedes escribir el mensaje.",
+    invalid_recording: "No se ha podido leer la grabación.", no_speech: "No se ha oído ninguna palabra.",
+    recording_too_large: "La grabación es demasiado larga.",
+    transcription_too_long: "La transcripción es demasiado larga para un mensaje. Acórtala y envíala.",
+    voice_waiting: "Preparando la voz…", voice_stopped: "Voz detenida.",
+    voice_unavailable: "Voz no disponible. Puedes seguir la conversación por escrito.",
+    voice_truncated: "La locución se ha interrumpido. La respuesta completa está escrita.",
+    voice_settings_failed: "No se ha podido guardar el ajuste de voz.",
+    voice_profile_unavailable: "El perfil de voz seleccionado no está disponible.",
+    voice_profile_third_party_blocked: "El perfil clonado necesita marca de agua y metadatos para hablar a terceros.",
+    voice_disabled: "La lectura en voz alta está apagada.",
   },
   en: {
     chat: "Conversation", trial: "Style trial", audit: "Activity log", language: "Language", nav: "Sections",
@@ -57,13 +85,42 @@ const COPY = {
     unsupported_citation: "The draft included an unsupported citation.",
     model_unavailable: "The local model is unavailable.", invalid_reply: "The model did not return a valid reply.",
     network: "The operation could not be completed.", invalid_fields: "Check the fields and try again.",
+    voice: "Read replies aloud", voiceProfile: "Voice profile", voiceDefault: "Default voice",
+    voiceGranted: "Authorised profile", voiceMissing: "Profile unavailable", voiceStop: "Stop voice",
+    voiceSetup: "Configure voice profile", voiceSaveGrant: "Save profile",
+    voiceAck: "Acknowledge while preparing a reply", voice_disclosure: "You are speaking with a digital replica.",
+    voice_acknowledgement: "One moment.", turnTimings: "Turn timings",
+    timing_persona: "Persona sheet lookup",
+    timing_classifier: "Classification", timing_generation: "Generation", timing_verification: "Verification",
+    timing_recall: "Memory lookup", timing_publication: "Publication", timing_text_ready: "Time to text",
+    timing_first_audio: "Time to first audio", timing_first_reply_audio: "Time to reply audio",
+    voiceGrant: "Paste the Boltagon profile credentials. Hyde will use the grant for “hyde”.",
+    voice_grant_invalid: "Paste a Boltagon grant that includes permission for Hyde.",
+    voice_grant_saved: "Profile saved. You can select it in the voice profile list.",
+    microphone: "Dictate with microphone", recording: "Finish recording", transcribing: "Transcribing…",
+    transcription_retry: "Transcription did not respond. Retrying…",
+    transcription_unavailable: "Transcription is unavailable. Try dictating again or type your message.",
+    microphone_unavailable: "The microphone could not be accessed. You can type your message.",
+    invalid_recording: "The recording could not be read.", no_speech: "No speech was detected.",
+    recording_too_large: "The recording is too long.",
+    transcription_too_long: "The transcript is too long for one message. Shorten it and send it.",
+    voice_waiting: "Preparing the voice…", voice_stopped: "Voice stopped.",
+    voice_unavailable: "Voice is unavailable. You can continue the conversation in text.",
+    voice_truncated: "Playback was interrupted. The full reply is available in text.",
+    voice_settings_failed: "The voice setting could not be saved.",
+    voice_profile_unavailable: "The selected voice profile is unavailable.",
+    voice_profile_third_party_blocked: "A cloned profile needs a watermark and metadata to speak to third parties.",
+    voice_disabled: "Reading aloud is off.",
   },
 };
 const state = {
   lang: new URLSearchParams(location.search).get("lang") === "en" ? "en" : "es",
-  enabled: false, switching: false, sending: false, panel: "chat", messages: { owner: [], third_party: [] },
+  enabled: false, sessionReady: false, switching: false, sending: false,
+  panel: "chat", messages: { owner: [], third_party: [] },
   trial: null, review: {}, pair: 0, trialBusy: false, audit: [],
+  voice: null, savingVoice: false, playback: null, microphone: null, dictating: false,
 };
+let audioContext;
 const tr = (key) => COPY[state.lang][key] || key;
 const node = (tag, text, className) => {
   const el = document.createElement(tag);
@@ -102,7 +159,11 @@ function references(label, rows, format) {
 function replyNode(reply, prompt) {
   const item = node("article", undefined, "turn");
   if (prompt) item.append(node("p", `${tr("you")} · ${prompt}`, "prompt"));
-  item.append(node("strong", tr("double")), node("p", reply.text));
+  let shown = reply.display_text ?? reply.text;
+  if (!reply.display_text) {
+    for (const ref of reply.evidence) shown = shown.replace(` [${ref.claim_id || ref.card_id} · ${ref.source_id}]`, "");
+  }
+  item.append(node("strong", tr("double")), node("p", shown));
   if (reply.evidence.length) {
     item.append(references("evidence", reply.evidence, (ref) => `${ref.claim_id || ref.card_id} · ${ref.source_id}`));
   }
@@ -116,11 +177,263 @@ function refreshSwitch() {
   $("state-label").textContent = tr(state.enabled ? "enabled" : "disabled");
   $("state-label").dataset.active = state.enabled;
   $("enable").textContent = tr(state.enabled ? "disable" : "enable");
-  $("enable").disabled = state.switching;
+  $("enable").disabled = !state.sessionReady || state.switching;
   $("enable").setAttribute("aria-pressed", String(state.enabled));
-  $("send").disabled = !state.enabled || state.sending;
+  $("send").disabled = !state.enabled || state.sending || state.dictating;
   $("send").textContent = tr(state.sending ? "sending" : "send");
   $("composer-note").textContent = tr($("audience").value === "third_party" ? "thirdNote" : "ownerNote");
+  $("voice-enabled").disabled = $("voice-profile").disabled = !state.voice || state.savingVoice;
+  $("voice-ack").disabled = !state.voice || state.savingVoice;
+  $("voice-grant").disabled = $("save-voice-grant").disabled = !state.voice || state.savingVoice;
+  $("voice-stop").hidden = !state.playback;
+  $("microphone").disabled = !state.enabled || state.sending || (state.dictating && !state.microphone);
+  $("microphone").setAttribute("aria-pressed", String(Boolean(state.microphone)));
+  $("microphone").textContent = tr(state.microphone ? "recording" : "microphone");
+}
+
+function renderVoiceSettings() {
+  if (!state.voice) return;
+  const select = $("voice-profile");
+  $("voice-enabled").checked = state.voice.enabled;
+  $("voice-ack").checked = state.voice.acknowledge;
+  const profiles = new Set([...state.voice.profiles, state.voice.voice_profile]);
+  select.replaceChildren(...Array.from(profiles, (id) => {
+    const key = id === "default" ? "voiceDefault"
+      : state.voice.profiles.includes(id) ? "voiceGranted" : "voiceMissing";
+    const option = node("option", tr(key));
+    option.value = id;
+    return option;
+  }));
+  select.value = state.voice.voice_profile;
+}
+
+function unlockAudio() {
+  try {
+    audioContext ??= new AudioContext();
+    if (audioContext.state !== "running") audioContext.resume().catch(() => {});
+  } catch { /* The reply can still be read in the conversation. */ }
+}
+
+function cancelJob(voice) {
+  if (voice?.cancel_url) api(voice.cancel_url, "DELETE").catch(() => {});
+}
+
+function stopVoice(showNotice = false) {
+  const playback = state.playback;
+  if (!playback) return;
+  state.playback = null;
+  playback.controller.abort();
+  cancelJob(playback.lead);
+  cancelJob(playback.voice);
+  notice("voice-status", showNotice ? "voice_stopped" : "");
+  refreshSwitch();
+}
+
+function addAudioTimings(reply, timings) {
+  if (!reply) return;
+  for (const [key, value] of Object.entries(timings)) {
+    if (value !== null) reply.timings_ms[key] = value;
+  }
+}
+
+async function speakReply(playback, voice, reply) {
+  if (!playback) return;
+  if (state.playback !== playback) {
+    cancelJob(voice);
+    return;
+  }
+  playback.voice = voice;
+  try {
+    if (!voice?.stream_url || audioContext?.state !== "running") {
+      throw new Error(voice?.reason || "voice_unavailable");
+    }
+    notice("voice-status");
+    await playSpeech(voice.stream_url, audioContext, playback.controller.signal,
+      (timings) => addAudioTimings(reply, timings));
+  } catch (error) {
+    if (!playback.controller.signal.aborted) {
+      if (error.message !== "voice_truncated") cancelJob(voice);
+      notice("voice-status", COPY[state.lang][error.message] ? error.message : "voice_unavailable", true);
+    }
+  } finally {
+    if (state.playback === playback) {
+      state.playback = null;
+      refreshSwitch();
+    }
+  }
+}
+
+async function liveReply(data, playback, showReply) {
+  const response = await fetch("/api/reply/live", {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Hoard-Request": "1" },
+    body: JSON.stringify(data),
+  });
+  if (!response.ok) throw new Error((await response.json().catch(() => ({}))).code || "network");
+  let lead = Promise.resolve();
+  let reply;
+  for await (const event of readEvents(response)) {
+    if (event.type === "error") throw new Error(event.code);
+    if (event.type === "lead") {
+      playback.lead = event.voice;
+      if (state.playback === playback && audioContext?.state === "running") {
+        notice("voice-status", `voice_${event.kind}`);
+        lead = playSpeech(event.voice.stream_url, audioContext, playback.controller.signal,
+          (timings) => addAudioTimings(reply, timings))
+          .catch(() => cancelJob(event.voice));
+      } else {
+        cancelJob(event.voice);
+      }
+    }
+    if (event.type === "reply") {
+      reply = event.reply;
+      showReply(reply);
+    }
+    if (event.type === "voice") {
+      addAudioTimings(reply, event.timings_ms);
+      playback.voice = event.voice;
+      if (state.playback !== playback) cancelJob(event.voice);
+      else void lead.then(() => speakReply(playback, event.voice, reply));
+    }
+  }
+  if (!reply) throw new Error("network");
+}
+
+async function saveVoiceSettings() {
+  if (!state.voice || state.savingVoice) return;
+  const enabled = $("voice-enabled").checked;
+  if (!enabled || $("voice-profile").value !== state.voice.voice_profile) stopVoice();
+  state.savingVoice = true;
+  refreshSwitch();
+  try {
+    const saved = await api("/api/voice/settings", "PUT", {
+      enabled, voice_profile: $("voice-profile").value, acknowledge: $("voice-ack").checked,
+    });
+    state.voice = { ...state.voice, ...saved };
+    notice("voice-status");
+  } catch (error) { notice("voice-status", error.message, true); }
+  finally {
+    state.savingVoice = false;
+    renderVoiceSettings();
+    refreshSwitch();
+  }
+}
+
+async function saveVoiceGrant() {
+  if (!state.voice || state.savingVoice) return;
+  const input = $("voice-grant");
+  let grant;
+  try {
+    const data = JSON.parse(input.value);
+    const selected = Array.isArray(data?.grants) ? data.grants.find((item) => item?.app_id === "hyde") : data;
+    if (selected?.app_id !== "hyde" || !/^[0-9a-f]{32}$/.test(selected.profile_id) ||
+        !/^[A-Za-z0-9_-]{43}$/.test(selected.key)) throw new Error();
+    grant = { profile_id: selected.profile_id, app_id: selected.app_id, key: selected.key };
+  } catch {
+    notice("voice-status", "voice_grant_invalid", true);
+    input.focus();
+    return;
+  }
+  stopVoice();
+  state.savingVoice = true;
+  refreshSwitch();
+  try {
+    const saved = await api("/api/voice/profile", "PUT", grant);
+    state.voice = { ...state.voice, ...saved };
+    input.value = "";
+    input.closest("details").open = false;
+    notice("voice-status", "voice_grant_saved");
+  } catch (error) { notice("voice-status", error.message, true); }
+  finally {
+    state.savingVoice = false;
+    renderVoiceSettings();
+    refreshSwitch();
+  }
+}
+
+async function transcribeRecording(blob, lang, audience) {
+  if (!blob.size) throw new Error("invalid_recording");
+  if (blob.size > 12 * 1024 * 1024) throw new Error("recording_too_large");
+  notice("voice-status", "transcribing");
+  const send = () => fetch(`/api/voice/transcribe?lang=${lang}`, {
+    method: "POST", headers: { "X-Hoard-Request": "1", "Content-Type": blob.type }, body: blob,
+  });
+  let response = await send();
+  let result = await response.json().catch(() => ({}));
+  if (response.status === 503 && result.code === "transcription_retry" && state.enabled) {
+    notice("voice-status", "transcription_retry");
+    response = await send();
+    result = await response.json().catch(() => ({}));
+  }
+  if (!response.ok) {
+    throw new Error(result.code === "transcription_retry" || !result.code ? "transcription_unavailable" : result.code);
+  }
+  if (!state.enabled) return;
+  const input = $("message");
+  const canSend = !input.value.trim() && $("audience").value === audience && state.lang === lang;
+  input.value = [input.value.trim(), result.text].filter(Boolean).join(" ");
+  input.focus();
+  if (input.value.length > input.maxLength) {
+    notice("voice-status", "transcription_too_long", true);
+  } else {
+    notice("voice-status");
+    if (canSend) return true;
+  }
+}
+
+async function toggleMicrophone() {
+  if (state.microphone) {
+    if (state.microphone.state === "recording") state.microphone.stop();
+    return;
+  }
+  if (!state.enabled || state.dictating || state.sending) return;
+  stopVoice();
+  if (state.voice?.enabled) unlockAudio();
+  state.dictating = true;
+  refreshSwitch();
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    if (!state.enabled) {
+      stream.getTracks().forEach((track) => track.stop());
+      state.dictating = false;
+      refreshSwitch();
+      return;
+    }
+    const mimeType = ["audio/webm;codecs=opus", "audio/mp4", "audio/ogg;codecs=opus"]
+      .find((type) => MediaRecorder.isTypeSupported(type));
+    const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+    const parts = [];
+    const lang = state.lang;
+    const audience = $("audience").value;
+    let failed = false;
+    recorder.addEventListener("dataavailable", (event) => parts.push(event.data));
+    recorder.addEventListener("error", () => { failed = true; }, { once: true });
+    recorder.addEventListener("stop", async () => {
+      stream.getTracks().forEach((track) => track.stop());
+      state.microphone = null;
+      refreshSwitch();
+      let send = false;
+      try {
+        if (failed) throw new Error("invalid_recording");
+        if (state.enabled) send = await transcribeRecording(new Blob(parts, { type: recorder.mimeType }), lang, audience);
+      } catch (error) {
+        notice("voice-status", COPY[state.lang][error.message] ? error.message : "transcription_unavailable", true);
+      } finally {
+        state.dictating = false;
+        refreshSwitch();
+      }
+      if (send) $("composer").requestSubmit();
+    }, { once: true });
+    recorder.start();
+    state.microphone = recorder;
+    notice("voice-status");
+    refreshSwitch();
+  } catch {
+    stream?.getTracks().forEach((track) => track.stop());
+    state.dictating = false;
+    refreshSwitch();
+    notice("voice-status", "microphone_unavailable", true);
+  }
 }
 
 function renderChat() {
@@ -135,6 +448,11 @@ function renderAudit() {
     const item = replyNode(reply);
     const date = new Date(reply.at).toLocaleString(state.lang === "en" ? "en-GB" : "es-ES");
     item.prepend(node("p", `${date} · ${tr(reply.audience === "third_party" ? "thirdParty" : "owner")} · ${tr(reply.kind)}`, "muted"));
+    const timings = Object.entries(reply.timings_ms ?? {}).filter(([, ms]) => ms !== null);
+    if (timings.length) {
+      item.append(references("turnTimings", timings,
+        ([key, ms]) => `${tr(`timing_${key}`)} · ${ms.toLocaleString(state.lang)} ms`));
+    }
     return item;
   });
   $("audit-body").replaceChildren(...(items.length ? items : [node("p", tr("auditEmpty"), "muted")]));
@@ -278,10 +596,11 @@ function localize() {
   document.querySelectorAll("[data-copy]").forEach((el) => { el.textContent = tr(el.dataset.copy); });
   document.querySelector("nav").setAttribute("aria-label", tr("nav"));
   $("message").placeholder = tr("message");
+  renderVoiceSettings();
   renderChat();
   renderTrial();
   renderAudit();
-  for (const id of ["chat-status", "trial-status", "audit-status"]) {
+  for (const id of ["chat-status", "voice-status", "trial-status", "audit-status"]) {
     if ($(id).dataset.key) notice(id, $(id).dataset.key, $(id).dataset.error === "true");
   }
 }
@@ -301,32 +620,61 @@ document.querySelectorAll("[data-panel]").forEach((item) => {
 $("nav-chat").setAttribute("aria-pressed", "true");
 $("nav-trial").setAttribute("aria-pressed", "false");
 $("nav-audit").setAttribute("aria-pressed", "false");
-$("audience").addEventListener("change", renderChat);
+$("audience").addEventListener("change", () => { stopVoice(); renderChat(); });
+$("voice-enabled").addEventListener("change", saveVoiceSettings);
+$("voice-profile").addEventListener("change", saveVoiceSettings);
+$("voice-ack").addEventListener("change", saveVoiceSettings);
+$("save-voice-grant").addEventListener("click", saveVoiceGrant);
+$("voice-grant").addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    saveVoiceGrant();
+  }
+});
+$("voice-stop").addEventListener("click", () => stopVoice(true));
+$("microphone").addEventListener("click", toggleMicrophone);
 $("enable").addEventListener("click", async () => {
+  if (!state.sessionReady || state.switching) return;
   state.switching = true;
   refreshSwitch();
   try {
     state.enabled = (await api("/api/enable", "PUT", { enabled: !state.enabled })).enabled;
+    if (!state.enabled) {
+      stopVoice();
+      if (state.microphone?.state === "recording") state.microphone.stop();
+    }
     notice("chat-status");
   } catch (error) { notice("chat-status", error.message, true); }
   finally { state.switching = false; renderChat(); }
 });
 $("composer").addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (!state.enabled || state.sending) return;
+  if (!state.enabled || state.sending || state.dictating) return;
   const message = $("message").value.trim();
-  if (!message) return;
+  if (!message || message.length > $("message").maxLength) return;
   const audience = $("audience").value;
+  stopVoice();
+  const speak = Boolean(state.voice?.enabled && !state.savingVoice);
+  if (speak) unlockAudio();
+  const playback = speak ? { controller: new AbortController() } : null;
+  state.playback = playback;
   state.sending = true;
   refreshSwitch();
   notice("chat-status", "sending");
-  try {
-    const reply = await api("/api/reply", "POST", { message, audience, intent: $("intent").value, lang: state.lang });
+  notice("voice-status", speak ? "voice_waiting" : "");
+  const data = { message, audience, intent: $("intent").value, lang: state.lang, speak };
+  const showReply = (reply) => {
     state.messages[audience].push({ prompt: message, reply });
     if ($("message").value.trim() === message) $("message").value = "";
     notice("chat-status");
+    renderChat();
+  };
+  try {
+    if (speak) await liveReply(data, playback, showReply);
+    else showReply(await api("/api/reply", "POST", data));
   } catch (error) {
     if (error.message === "disabled") state.enabled = false;
+    if (playback && state.playback === playback) stopVoice();
     notice("chat-status", error.message, true);
   } finally { state.sending = false; renderChat(); }
 });
@@ -353,5 +701,8 @@ try {
   const session = await api("/api/session");
   document.title = $("brand").textContent = session.name;
   state.enabled = session.enabled;
+  state.voice = session.voice;
+  state.sessionReady = true;
+  renderVoiceSettings();
   renderChat();
 } catch (error) { notice("chat-status", error.message, true); }
