@@ -36,6 +36,10 @@ _SPECIFIC_PAST_EVENT = re.compile(
     r"en que [\w ]{2,36} (?:hiciste|fuiste|estuviste|viviste|viajaste)|"
     r"(?:what|which) [\w ]{2,36} did you)\b",
 )
+_OCCUPATION_QUESTION = re.compile(
+    r"\b(?:a que te dedicas|cual es tu (?:profesion|oficio|ocupacion)|"
+    r"what do you do for a living|what(?: is|'s) your (?:occupation|profession))\b",
+)
 _PERSONAL_RECOLLECTION = re.compile(
     r"\b(?:recuerdo|recordamos|me acuerdo|me paso|nos paso|de pequen[oa]|"
     r"cuando era|cuando fui|fui|vivi|visite|creci|naci|solia|mi infancia|mi familia|"
@@ -461,7 +465,8 @@ class Conversation:
             return InputCheck(memory_request="absent", task_request=True)
         preference = _PREFERENCE_ACTION.fullmatch(normalized)
         explicit_recall = (turn.intent == "memory" or _MEMORY_QUESTION.search(turn.message)
-                           or _PERSONAL_HISTORY_QUESTION.search(normalized) or preference
+                           or _PERSONAL_HISTORY_QUESTION.search(normalized) or _OCCUPATION_QUESTION.search(normalized)
+                           or preference
                            or (extracts and _SPECIFIC_PAST_EVENT.search(normalized)))
         if not extracts and explicit_recall:
             if preference:
@@ -634,9 +639,11 @@ class Conversation:
                 evidence = self._recall(turn, generation, decision.recall_queries)
             else:
                 evidence = []
-        if evidence and chosen and not open_profile and (
+        asks_occupation = not turn.memory_query and _OCCUPATION_QUESTION.search(normalized)
+        specific_fact = chosen and (
             decision.specific_fact or _PERSONAL_HISTORY_QUESTION.search(normalized) or _SPECIFIC_PAST_EVENT.search(normalized)
-        ):
+        )
+        if evidence and not open_profile and (asks_occupation or specific_fact):
             evidence = self._verify_facts(turn, evidence, generation, timing)
         return Draft(kind="memory", text=""), evidence
 

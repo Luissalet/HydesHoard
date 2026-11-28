@@ -266,6 +266,17 @@ def test_compound_profile_keeps_only_the_documented_part_for_each_audience(rig):
     ]
 
 
+@pytest.mark.parametrize("request_text", ["¿A qué te dedicas?", "¿Cuál es tu profesión?"])
+def test_occupation_needs_a_fact_even_if_classifier_selects_a_work_preference(rig, request_text):
+    client, dorian, model, _ = rig
+    enable(client)
+    work, _ = _documented_preferences(dorian)
+    model.classify_behavior = lambda _: {"memory_request": "uncertain", "relevant_extracts": [1], "specific_fact": False}
+    reply = turn(client, request_text).raise_for_status().json()
+    assert model.fact_checks == [{"request": request_text, "quotes": {"1": work}}]
+    assert reply["text"] == "No lo recuerdo." and not reply["evidence"]
+
+
 @pytest.mark.parametrize("selected", [[2], []])
 def test_past_event_does_not_cite_a_topically_related_habit(rig, selected):
     client, dorian, model, _ = rig
