@@ -149,6 +149,12 @@ _OPEN_END = re.compile(r"(?:[,:;\-/–—]|\.{2,}|…)[\s»”\"']*$")
 _FOLLOW_UP_OFFER = re.compile(
     r"(?<=\.)\s+(?:¿(?:quieres|te gustar[ií]a) que|would you like me to|do you want me to)\b[^?]*\?$", re.I,
 )
+_SPANISH_ADVICE_IMPERATIVE = re.compile(
+    r'«[^»]*(?:»|\Z)|“[^”]*(?:”|\Z)|"[^"]*(?:"|\Z)|(?<!\w)\'[^\']*(?:\'|\Z)'
+    r'|```[\s\S]*?(?:```|\Z)|`[^`]*(?:`|\Z)|(?m:^[ \t]*>[^\n]*)'
+    r'|(?P<prefix>(?<!\S)sé (?:breve|clar[oa]|concret[oa]|concis[oa]|direct[oa])(?:, [^\W\d_]+)* y )propone\b',
+    re.I,
+)
 _QUESTION_START = re.compile(
     r"^(?:¿|(?:(?:a|de|en) )?(?:qu[eé]|c[oó]mo|d[oó]nde|cu[aá]l|qui[eé]n|cu[aá]ndo|"
     r"what|how|where|which|who|when)\b)", re.I,
@@ -805,7 +811,13 @@ class Conversation:
         if local_memory and turn.audience == "owner":
             return Draft(kind="memory", text="")
 
-        draft = draft.model_copy(update={"text": _complete_text(draft.text, task=task)})
+        text = _complete_text(draft.text, task=task)
+        if turn.lang == "es" and draft.kind == "answer":
+            # Match quoted spans as a whole so only the surrounding advice changes.
+            text = _SPANISH_ADVICE_IMPERATIVE.sub(
+                lambda match: match["prefix"] + "propón" if match["prefix"] else match[0], text,
+            )
+        draft = draft.model_copy(update={"text": text})
         if count is not None and draft.kind != "memory" and not _has_numbered_items(draft.text, count):
             raise DomainError("invalid_reply", 502)
         assessment = self._assess_release(turn, {"request": turn.message, "draft": draft.text}, generation, timing)

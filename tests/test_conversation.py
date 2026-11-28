@@ -258,6 +258,24 @@ def test_practical_advice_in_english_does_not_search_memories(rig):
     assert not any(tool == "recall_persona_memory" for tool, _, _ in dorian.calls)
 
 
+def test_spanish_advice_keeps_the_imperative_and_leaves_quoted_words_intact(rig):
+    client, _, model, _ = rig
+    enable(client)
+    request = ("Dame un consejo para hablar con una compañera que interrumpe mis intervenciones. "
+               "Incluye una frase que pueda decirle en privado.")
+    opening = "Busca un momento privado y describe el efecto. "
+    quoted = "La compañera propone otro turno. Frase: «En la nota pone: Sé breve, concreto y propone otra solución»."
+    draft = opening + "Sé breve, concreto y propone una solución práctica. " + quoted
+    expected = opening + "Sé breve, concreto y propón una solución práctica. " + quoted
+    model.classify_behavior = lambda _: {"memory_request": "absent", "task_request": True}
+    model.behavior = lambda _: {"kind": "answer", "text": draft}
+
+    reply = turn(client, request).raise_for_status().json()
+
+    assert reply["text"] == expected and reply["evidence"] == []
+    assert model.reviews[-1]["draft"] == expected and len(model.calls) == 1
+
+
 @pytest.mark.parametrize("tail", [
     " Define tu objetivo de la reunión en una frase (",
     " Tercer bloque (10 minutos): cierra con responsables y",
