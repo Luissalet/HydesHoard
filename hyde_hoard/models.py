@@ -39,6 +39,11 @@ class Draft(StrictModel):
     text: str = Field(max_length=3000)
 
 
+class CountedAdviceDraft(StrictModel):
+    kind: Outcome
+    items: list[Annotated[str, Field(min_length=1, max_length=300)]] = Field(min_length=2, max_length=8)
+
+
 class TimedPlanBlock(StrictModel):
     minutes: int = Field(gt=0)
     action: str = Field(min_length=1, max_length=300)

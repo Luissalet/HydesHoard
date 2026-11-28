@@ -18,7 +18,9 @@ from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
 from .errors import DomainError
-from .models import Draft, Evidence, FactCheck, InputCheck, PreviousAnswer, ReleaseCheck, TimedPlanDraft, Turn
+from .models import (
+    CountedAdviceDraft, Draft, Evidence, FactCheck, InputCheck, PreviousAnswer, ReleaseCheck, TimedPlanDraft, Turn,
+)
 
 _SCHEMA = Draft202012Validator(json.loads(Path(__file__).with_name("persona-sheet.v1.schema.json").read_text(encoding="utf-8")))
 _MEMORY_QUESTION = re.compile(
@@ -120,6 +122,14 @@ _NUMBER_WORDS.update(zip("two three four five six seven eight".split(), range(2,
 _ITEM_REQUEST = re.compile(
     r"\b([2-8]|dos|tres|cuatro|cinco|seis|siete|ocho|two|three|four|five|six|seven|eight) "
     r"(?:ideas|pasos|puntos|estaciones|steps|points|stations)\b",
+)
+_COUNTED_ADVICE = re.compile(
+    r"^(?:(?:por favor|please)[, ]+)?"
+    r"(?:dame|danos|enumera|sugiere(?:me)?|propon(?:me)?|give (?:me|us)|list|suggest|propose) "
+    r"(?:exactamente |exactly )?([2-8]|dos|tres|cuatro|cinco|seis|siete|ocho|"
+    r"two|three|four|five|six|seven|eight) "
+    r"(?:(?:practical|simple|concrete|reliable|useful|quick) ){0,2}"
+    r"(?:consejos|formas|maneras|tecnicas|metodos|ways|tips|techniques|methods)\b",
 )
 _AGENDA_MINUTES = re.compile(
     r"\b(?:reunion|sesion|taller|agenda)(?: de trabajo)? de "
@@ -653,6 +663,7 @@ class Conversation:
         if turn.memory_query:
             return InputCheck(memory_request="present")
         if turn.intent != "memory" and (_CLEAR_TASK.match(normalized) or _HELP_REQUEST.match(normalized)
+                                        or _COUNTED_ADVICE.match(normalized)
                                         or _previous_for_revision(turn, normalized)):
             return InputCheck(memory_request="absent", task_request=True)
         preference = _PREFERENCE_ACTION.fullmatch(normalized)
@@ -774,28 +785,45 @@ class Conversation:
                 instructions += f"\nReturn exactly {count} blocks. Hyde adds the numbering."
             if closing is not None:
                 instructions += f"\nThe closing block is exactly {closing} minutes."
+        elif task and (advice := _COUNTED_ADVICE.match(normalized_request)):
+            count = int(advice[1]) if advice[1].isdigit() else _NUMBER_WORDS[advice[1]]
+            schema = CountedAdviceDraft
+            instructions = SYSTEM + "\n\n" + TASK_DRAFT
+            instructions += (
+                f"\nOutput kind and exactly {count} items. Each item is one distinct piece of advice on a single line. "
+                "Keep the requested example with its item. Hyde adds the numbering. Stop after the final item."
+            )
         elif task:
             instructions += "\n\n" + TASK_DRAFT
             if _HELP_REQUEST.match(normalized_request):
                 instructions += ("\nGive concrete examples of useful work you can do in chat. End by saying what "
                                  "information the user can share to get started, such as their goal or constraints.")
-        if count is not None and minutes is None:
+        if count is not None and schema is Draft:
             instructions += (f"\nDeliver exactly {count} numbered entries, each on a separate line and "
                              "starting with its number and a period. Use one short, complete sentence with "
                              "a concrete action or example per entry. Start with entry 1 and stop after the final entry.")
         if previous is not None:
             instructions += "\n\n" + REVISION_DRAFT
+        output_schema = schema.model_json_schema()
+        if schema is CountedAdviceDraft:
+            output_schema["properties"]["items"].update(minItems=count, maxItems=count)
         with timing.measure("generation"):
             raw = self._model_call(generation, [
                 {"role": "system", "content": instructions},
                 {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-            ], schema.model_json_schema(), **({"max_tokens": 700, "effort": "off"} if task else {}))
+            ], output_schema, **({"max_tokens": 700, "effort": "off"} if task else {}))
         if isinstance(raw, dict) and raw.get("kind") == "memory" and (
             turn.audience == "owner" or raw.get("text") == ""
         ):
             return Draft(kind="memory", text="")
         try:
-            if minutes is None:
+            if schema is CountedAdviceDraft:
+                advice_draft = CountedAdviceDraft.model_validate(raw)
+                if any(len(item.splitlines()) != 1 for item in advice_draft.items):
+                    raise DomainError("invalid_reply", 502)
+                text = "\n".join(f"{number}. {item}" for number, item in enumerate(advice_draft.items, 1))
+                draft = Draft(kind=advice_draft.kind, text=text)
+            elif minutes is None:
                 draft = Draft.model_validate(raw)
             else:
                 plan = TimedPlanDraft.model_validate(raw)

@@ -1,5 +1,6 @@
 from copy import deepcopy
 import json
+from pathlib import Path
 
 from fastapi.testclient import TestClient
 import pytest
@@ -242,20 +243,65 @@ def test_task_classifier_takes_priority_over_a_topical_excerpt(rig):
     assert result["kind"] == "answer" and not result["evidence"] and len(model.reviews) == 1
 
 
+ADVICE_REQUEST = "Give me two practical ways to remember a new colleague's name, with one short example for each."
+
+
+@pytest.mark.parametrize("captured", json.loads(
+    (Path(__file__).with_name("fixtures") / "english_advice_drafts.json").read_text(encoding="utf-8")
+), ids=lambda row: f"run-{row['run']}")
+def test_counted_advice_retries_real_overlong_drafts(rig, captured):
+    client, dorian, model, _ = rig
+    enable(client)
+    items = [
+        "Repeat the name as you greet them. Example: “Nice to meet you, Alex.”",
+        "Link the name to an image. Example: picture Marina standing on a dock.",
+    ]
+    drafts = iter(({"kind": "answer", "text": captured["text"]}, {"kind": "answer", "items": items}))
+    model.behavior = lambda _: next(drafts)
+
+    result = turn(client, ADVICE_REQUEST, lang="en").raise_for_status().json()
+
+    expected = f"1. {items[0]}\n2. {items[1]}"
+    assert result["text"] == expected and not result["evidence"]
+    assert len(model.calls) == 2
+    assert model.reviews == [{"audience": "owner", "request": ADVICE_REQUEST, "draft": expected}]
+    assert not any(tool == "recall_persona_memory" for tool, _, _ in dorian.calls)
+
+
+
 def test_practical_advice_in_english_does_not_search_memories(rig):
     client, dorian, model, _ = rig
     enable(client)
-    request = "Give me two practical ways to remember a new colleague's name, with one short example for each."
-    answer = "Repeat the name aloud when you meet: Nice to meet you, Sam. Then write it by a meeting note."
+    items = ["Repeat the name aloud when you meet: Nice to meet you, Sam.",
+             "Write the name beside a meeting note. Example: Sam, design team."]
     model.classify_behavior = lambda _: {"memory_request": "present"}
-    model.behavior = lambda _: {"kind": "answer", "text": answer}
+    model.behavior = lambda _: {"kind": "answer", "items": items}
 
-    result = turn(client, request, lang="en").raise_for_status().json()
+    result = turn(client, ADVICE_REQUEST, lang="en").raise_for_status().json()
 
-    assert result["kind"] == "answer" and result["text"] == answer
+    assert result["kind"] == "answer" and result["text"] == f"1. {items[0]}\n2. {items[1]}"
     assert len(model.calls) == 1 and model.calls[0]["lang"] == "en"
     assert not model.classifications and not result["evidence"]
     assert not any(tool == "recall_persona_memory" for tool, _, _ in dorian.calls)
+
+
+@pytest.mark.parametrize("invalid_items", [
+    ["Confirma el objetivo."],
+    ["Confirma el objetivo.", "Acuerda el cierre.", "Añade un tercer consejo."],
+    ["Confirma el objetivo.\n- Añade un tercer consejo.", "Acuerda el cierre."],
+])
+def test_counted_advice_checks_cardinality_and_separate_entries(rig, invalid_items):
+    client, _, model, _ = rig
+    enable(client)
+    items = ["Confirma el objetivo.", "Acuerda el cierre."]
+    drafts = iter((invalid_items, items))
+    model.behavior = lambda _: {"kind": "answer", "items": next(drafts)}
+
+    result = turn(client, "Dame exactamente 2 consejos para preparar una reunión.").raise_for_status().json()
+
+    assert result["text"] == f"1. {items[0]}\n2. {items[1]}"
+    assert len(model.calls) == 2 and len(model.reviews) == 1
+
 
 
 def test_spanish_advice_keeps_the_imperative_and_leaves_quoted_words_intact(rig):
