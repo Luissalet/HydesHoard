@@ -105,8 +105,21 @@ _CLEAR_TASK = re.compile(
     r"(?:dame|propon(?:me)?|sugiere(?:me)?|give me|suggest|propose) "
     r"(?:\w+ )?(?:ideas?|opciones|options|ways)\b|"
     r"(?:ayudame a|help me)\s+(?!(?:recordar|remember|recall)\b)|"
-    r"explicame (?:en \w+ frases? )?(?:que es|como funciona)\b)",
+    r"explicame (?:en \w+ frases? )?(?:que es|como funciona)\b|"
+    r"(?:dime )?en que (?:me puedes|puedes) (?:ayudar|echar una mano)\b|"
+    r"(?:tell me )?(?:what|how) (?:can you help me with|you can help me with|can you help me)\b|"
+    r"(?:disena|escribe|redacta|organiza) (?:una? |el |la )?"
+    r"(?:ruta|agenda|plan|borrador|lista|texto|semana|horario|carta|guion)\b)",
 )
+_NUMBER_WORDS = dict(zip("dos tres cuatro cinco seis siete ocho".split(), range(2, 9), strict=True))
+_NUMBER_WORDS.update(zip("two three four five six seven eight".split(), range(2, 9), strict=True))
+_ITEM_REQUEST = re.compile(
+    r"\b([2-8]|dos|tres|cuatro|cinco|seis|siete|ocho|two|three|four|five|six|seven|eight) "
+    r"(?:ideas|pasos|puntos|estaciones|steps|points|stations)\b",
+)
+_ITEM_NUMBER = re.compile(r"(?<!\S)(?:\*\*)?([1-8])[.)](?:\*\*)?\s+")
+_SENTENCE_END = re.compile(r"(?<!\.)[.!?](?![.\w])(?:[»”\"')\]}]+)?(?=\s|$)")
+_OPEN_END = re.compile(r"(?:[,:;\-/–—]|\.{2,}|…)[\s»”\"']*$")
 _QUESTION_START = re.compile(
     r"^(?:¿|(?:(?:a|de|en) )?(?:qu[eé]|c[oó]mo|d[oó]nde|cu[aá]l|qui[eé]n|cu[aá]ndo|"
     r"what|how|where|which|who|when)\b)", re.I,
@@ -146,6 +159,10 @@ Carry out requests for practical help or a deliverable, for example ideas, an ex
 Use the samples for style only. Do not replace a requested deliverable with a remembered preference.
 If intent is explicitly opinion or inference, use that kind unless this is really a memory request.
 Output only the structured kind and text. The application handles disclosure, labels and sourced memories."""
+TASK_DRAFT = """Start with the requested deliverable. Skip the preamble and restatement.
+Cover all requested items and constraints before adding an optional detail. Prefer short, concrete sentences.
+For plans, give usable steps and a clear close when relevant. Normally use at most 140 words, unless the user
+asks for a different length or format. Finish each sentence and end the response cleanly."""
 CLASSIFY_TASK = """Set task_request true when the user wants you to do something such as give ideas,
 explain a general topic, suggest options, write, plan, or organize. A practical request remains a task
 when its subject overlaps with an excerpt. Personal questions that only ask what the person normally
@@ -243,6 +260,39 @@ def _contains_citation_marker(text: str) -> bool:
     # Keep parentheses for Markdown destinations. Other paired brackets share the same rules.
     brackets = "".join(char if char in "()" else _BRACKET_CATEGORIES.get(category(char), char) for char in text)
     return bool(_CITATION_MARKER.search(brackets))
+
+
+def _requested_items(normalized: str) -> int | None:
+    match = _ITEM_REQUEST.search(normalized)
+    if not match:
+        return None
+    count = match[1]
+    return int(count) if count.isdigit() else _NUMBER_WORDS[count]
+
+
+def _complete_text(text: str, *, task: bool) -> str:
+    groups = ("()", "[]", "{}")
+    open_group = any(text.count(left) > text.count(right) for left, right in groups)
+    ends = list(_SENTENCE_END.finditer(text))
+    trailing_fragment = task and ends and ends[-1].end() != len(text) and not text.endswith("```")
+    if not (_OPEN_END.search(text) or open_group or trailing_fragment):
+        return text
+    for end in reversed(ends):
+        prefix = text[:end.end()]
+        if re.search(r"(?m)^\s*\d+\.$", prefix):
+            continue
+        if all(prefix.count(left) == prefix.count(right) for left, right in groups):
+            return prefix
+    raise DomainError("invalid_reply", 502)
+
+
+def _has_numbered_items(text: str, count: int) -> bool:
+    entries = list(_ITEM_NUMBER.finditer(text))
+    if [int(entry[1]) for entry in entries] != list(range(1, count + 1)):
+        return False
+    ends = [entry.start() for entry in entries[1:]] + [len(text)]
+    return all(re.search(r"[^\W\d_]", text[entry.end():end]) and re.search(r"[.!?][»”\"')*]*\s*$", text[entry.end():end])
+               for entry, end in zip(entries, ends, strict=True))
 
 
 def _retry_rejected_reply(attempt):
@@ -561,14 +611,22 @@ class Conversation:
         self._check(generation)
         return self.model.draft(messages, schema, **{**options, "timeout_s": 6})
 
-    def _draft(self, turn: Turn, sheet: dict, generation: int, timing: TurnTiming) -> Draft:
+    def _draft(self, turn: Turn, sheet: dict, generation: int, timing: TurnTiming, *, task: bool) -> Draft:
         self._check(generation)
         payload = {"request": turn.message, "intent": turn.intent, "lang": turn.lang, "traits": sheet["traits"]}
+        instructions = SYSTEM
+        count = _requested_items(_normalized_output(turn.message)) if task else None
+        if task:
+            instructions += "\n\n" + TASK_DRAFT
+        if count is not None:
+            instructions += (f"\nDeliver exactly {count} numbered entries, starting each with its number "
+                             "and a period, on a separate line. Give each entry a concrete action or example "
+                             "and finish it with a sentence. Start immediately with entry 1.")
         with timing.measure("generation"):
             raw = self._model_call(generation, [
-                {"role": "system", "content": SYSTEM},
+                {"role": "system", "content": instructions},
                 {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-            ], Draft.model_json_schema())
+            ], Draft.model_json_schema(), **({"max_tokens": 700, "effort": "off"} if task else {}))
         if isinstance(raw, dict) and raw.get("kind") == "memory" and (
             turn.audience == "owner" or raw.get("text") == ""
         ):
@@ -586,6 +644,9 @@ class Conversation:
         if local_memory and turn.audience == "owner":
             return Draft(kind="memory", text="")
 
+        draft = draft.model_copy(update={"text": _complete_text(draft.text, task=task)})
+        if count is not None and draft.kind != "memory" and not _has_numbered_items(draft.text, count):
+            raise DomainError("invalid_reply", 502)
         assessment = self._assess_release(turn, {"request": turn.message, "draft": draft.text}, generation, timing)
         if draft.kind == "memory" or local_memory or assessment.autobiography == "present":
             return Draft(kind="memory", text="")
@@ -598,7 +659,7 @@ class Conversation:
         return draft
 
     def _generate_reply(self, turn: Turn, sheet: dict, generation: int, timing: TurnTiming, *, task: bool) -> Draft:
-        draft = self._draft(turn, sheet, generation, timing)
+        draft = self._draft(turn, sheet, generation, timing, task=task)
         if task and draft.kind == "memory":
             raise DomainError("invalid_reply", 502)
         return draft

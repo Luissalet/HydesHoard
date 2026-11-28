@@ -98,6 +98,20 @@ def test_hub_401_is_reported_as_authorization_failure():
         client.draft([], {})
 
 
+@pytest.mark.parametrize("completion", [
+    {"finish_reason": "length"}, {"finish_reason": "max_tokens"}, {"completed": False},
+])
+def test_model_rejects_incomplete_provider_output_even_if_json_parses(completion):
+    def handler(_):
+        return httpx.Response(200, json={"ok": True, **completion, "json": {
+            "kind": "answer", "text": "Una frase completa. Luego prepara (",
+        }})
+
+    model = HubModel("http://127.0.0.1:17943", None, httpx.MockTransport(handler))
+    with pytest.raises(DomainError, match="invalid_reply"):
+        model.draft([], {})
+
+
 def test_chat_and_recall_share_the_process_client_without_sharing_bearers(tmp_path, monkeypatch):
     monkeypatch.setenv("HOARD_HUB_URL", "http://localhost:17943")
     monkeypatch.delenv("HYDE_TOKEN_FILE", raising=False)

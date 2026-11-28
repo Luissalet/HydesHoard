@@ -153,6 +153,8 @@ class HubModel:
             data = response.json()
             if not isinstance(data, dict) or data.get("ok") is not True:
                 raise ValueError("model failed")
+            if data.get("completed") is False or data.get("finish_reason") in ("length", "max_tokens"):
+                raise DomainError("invalid_reply", 502)
             draft = data.get("json")
             if not isinstance(draft, dict):
                 raise DomainError("invalid_reply", 502)

@@ -242,6 +242,49 @@ def test_task_classifier_takes_priority_over_a_topical_excerpt(rig):
     assert result["kind"] == "answer" and not result["evidence"] and len(model.reviews) == 1
 
 
+@pytest.mark.parametrize("tail", [
+    " Define tu objetivo de la reunión en una frase (",
+    " Al cerrar, pide a la otra parte que",
+])
+def test_meeting_draft_is_reviewed_and_published_only_through_its_last_complete_sentence(rig, tail):
+    client, _, model, _ = rig
+    enable(client)
+    complete = "Divide los treinta minutos en presentación, necesidades y próximos pasos."
+    model.behavior = lambda _: {"kind": "answer", "text": complete + tail}
+    request = "Ayúdame a preparar una reunión de trabajo de media hora con un cliente nuevo."
+    response = turn(client, request).raise_for_status().json()
+    assert response["text"] == complete and response["evidence"] == []
+    assert model.reviews == [{"request": request, "draft": complete, "audience": "owner"}]
+    assert client.get("/api/audit").json()["turns"] == [response]
+
+
+def test_help_request_cannot_be_replaced_by_a_cited_preference(rig):
+    client, dorian, model, _ = rig
+    enable(client)
+    _documented_preferences(dorian)
+    model.classify_behavior = lambda _: {"memory_request": "present", "relevant_extracts": [1, 2]}
+    answer = "Puedo ayudarte a preparar una agenda o comparar opciones. Dime el objetivo para empezar."
+    model.behavior = lambda _: {"kind": "answer", "text": answer}
+    reply = turn(client, "Dime en qué me puedes echar una mano.").raise_for_status().json()
+    assert reply["text"] == answer and reply["evidence"] == [] and model.reviews
+
+
+def test_numbered_request_retries_a_preamble_instead_of_delivering_missing_stations(rig):
+    client, dorian, model, _ = rig
+    enable(client)
+    _documented_preferences(dorian)
+    request = "Diseña una ruta de tres estaciones para enseñar fracciones con papel a un grupo."
+    intro = "La ruta tiene tres estaciones y ayuda a entender las fracciones con papel."
+    complete = ("1. Doblad una hoja en cuatro y coloread un cuarto.\n"
+                "2. Superponed dos cuartos de papel para compararlos con una mitad.\n"
+                "3. Combinad tiras de papel para sumar un cuarto y una mitad.")
+    drafts = iter((intro, complete))
+    model.behavior = lambda _: {"kind": "answer", "text": next(drafts)}
+    reply = turn(client, request, audience="third_party").raise_for_status().json()
+    assert reply["text"] == "Soy un doble digital.\n\n" + complete and reply["evidence"] == []
+    assert len(model.calls) == 2 and [review["draft"] for review in model.reviews] == [complete]
+
+
 def test_compound_profile_keeps_only_the_documented_part_for_each_audience(rig):
     client, dorian, model, _ = rig
     enable(client)
