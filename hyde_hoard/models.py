@@ -33,6 +33,16 @@ class Draft(StrictModel):
     text: str = Field(max_length=3000)
 
 
+class TimedPlanBlock(StrictModel):
+    minutes: int = Field(gt=0)
+    action: str = Field(min_length=1, max_length=300)
+
+
+class TimedPlanDraft(StrictModel):
+    kind: Outcome
+    blocks: list[TimedPlanBlock] = Field(min_length=2, max_length=8)
+
+
 class InputCheck(StrictModel):
     memory_request: Literal["present", "absent", "uncertain"]
     recall_queries: list[Annotated[str, Field(min_length=3, max_length=100)]] = Field(

@@ -254,7 +254,7 @@ def test_truncated_meeting_retries_and_publishes_the_complete_plan(rig, tail):
     complete = prefix + " Tercer bloque (10 minutos): fija responsables, fechas y siguiente paso."
     drafts = iter((prefix + tail, complete))
     model.behavior = lambda _: {"kind": "answer", "text": next(drafts)}
-    request = "Ayúdame a preparar una reunión de trabajo de media hora con un cliente nuevo."
+    request = "Ayúdame a preparar una reunión de trabajo con un cliente nuevo."
     response = turn(client, request).raise_for_status().json()
     assert response["text"] == complete and response["evidence"] == []
     assert len(model.calls) == 2
@@ -267,7 +267,7 @@ def test_incomplete_task_after_both_attempts_reports_that_status(rig):
     enable(client)
     incomplete = "Empieza por confirmar el objetivo. Después acuerda el siguiente paso con"
     model.behavior = lambda _: {"kind": "answer", "text": incomplete}
-    request = "Ayúdame a preparar una reunión de trabajo de media hora con un cliente nuevo."
+    request = "Ayúdame a preparar una reunión de trabajo con un cliente nuevo."
     response = turn(client, request).raise_for_status().json()
     assert response["text"] == "No he podido completar la respuesta. Puedes volver a pedírmela."
     assert response["kind"] == "answer" and not response["evidence"]
@@ -280,10 +280,62 @@ def test_complete_meeting_keeps_its_text_without_an_optional_offer(rig):
     enable(client)
     complete = "Divide los treinta minutos en presentación, necesidades y próximos pasos."
     model.behavior = lambda _: {"kind": "answer", "text": complete + " ¿Quieres que prepare un guion de preguntas?"}
-    request = "Ayúdame a preparar una reunión de trabajo de media hora con un cliente nuevo."
+    request = "Ayúdame a preparar una reunión con un cliente que llega dentro de media hora."
     response = turn(client, request).raise_for_status().json()
     assert response["text"] == complete and len(model.calls) == 1
     assert model.reviews == [{"request": request, "draft": complete, "audience": "owner"}]
+
+
+@pytest.mark.parametrize(("request_text", "lang", "expected_end"), [
+    ("Ayudame a preparar una reunion de trabajo de media hora con un cliente nuevo.", "es", 30),
+    ("Ayúdame a preparar una reunión de 25 minutos con un cliente nuevo.", "es", 25),
+    ("Help me prepare a 30-minute meeting with a new customer.", "en", 30),
+    ("Help me plan a meeting lasting half an hour.", "en", 30),
+])
+def test_timed_meeting_covers_the_requested_duration(rig, request_text, lang, expected_end):
+    client, _, model, _ = rig
+    enable(client)
+    actions = (("Presenta el objetivo.", "Aclara las necesidades.", "Acuerda el siguiente paso.") if lang == "es"
+               else ("Introduce the goal.", "Clarify their needs.", "Agree on the next step."))
+    supplied_end = expected_end - 2
+    finish = model.draft
+
+    def draft(messages, schema, **options):
+        if schema["title"] == "TimedPlanDraft":
+            return {"kind": "answer", "blocks": [
+                {"minutes": minutes, "action": action}
+                for minutes, action in zip((5, 15, supplied_end - 20), actions, strict=True)
+            ]}
+        return finish(messages, schema, **options)
+
+    legacy_text = f"0–5 min · {actions[0]}\n5–20 min · {actions[1]}\n20–{supplied_end} min · {actions[2]}"
+    model.behavior = lambda _: {"kind": "answer", "text": legacy_text}
+    model.draft = draft
+    expected = f"0–5 min · {actions[0]}\n5–20 min · {actions[1]}\n20–{expected_end} min · {actions[2]}"
+    response = turn(client, request_text, lang=lang).raise_for_status().json()
+    assert response["text"] == expected
+    assert model.reviews == [{"request": request_text, "draft": expected, "audience": "owner"}]
+    assert client.get("/api/audit").json()["turns"] == [response]
+
+
+def test_timed_meeting_retries_when_no_time_remains_for_the_closing_block(rig):
+    client, _, model, _ = rig
+    enable(client)
+    drafts = iter(((30, 4), (24, 6)))
+
+    def blocks(_):
+        first, last = next(drafts)
+        return {"kind": "answer", "blocks": [
+            {"minutes": first, "action": "Define las necesidades del cliente."},
+            {"minutes": last, "action": "Fija responsables y fecha."},
+        ]}
+
+    model.behavior = blocks
+    request = "Ayúdame a preparar una reunión de media hora."
+    response = turn(client, request).raise_for_status().json()
+    expected = "0–24 min · Define las necesidades del cliente.\n24–30 min · Fija responsables y fecha."
+    assert response["text"] == expected and len(model.calls) == 2
+    assert [review["draft"] for review in model.reviews] == [expected]
 
 
 def test_non_task_fragment_can_end_at_the_last_complete_sentence(rig):

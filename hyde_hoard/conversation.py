@@ -18,7 +18,7 @@ from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
 from .errors import DomainError
-from .models import Draft, Evidence, FactCheck, InputCheck, ReleaseCheck, Turn
+from .models import Draft, Evidence, FactCheck, InputCheck, ReleaseCheck, TimedPlanDraft, Turn
 
 _SCHEMA = Draft202012Validator(json.loads(Path(__file__).with_name("persona-sheet.v1.schema.json").read_text(encoding="utf-8")))
 _MEMORY_QUESTION = re.compile(
@@ -119,6 +119,12 @@ _ITEM_REQUEST = re.compile(
     r"\b([2-8]|dos|tres|cuatro|cinco|seis|siete|ocho|two|three|four|five|six|seven|eight) "
     r"(?:ideas|pasos|puntos|estaciones|steps|points|stations)\b",
 )
+_AGENDA_MINUTES = re.compile(
+    r"\b(?:reunion|sesion|taller|agenda)(?: de trabajo)? de "
+    r"(?:([1-9][0-9]{0,2}) minutos?|media hora|treinta minutos)\b"
+    r"|\b(?:([1-9][0-9]{0,2})[- ]minutes?|half[- ]hour)[- ](?:meeting|session|workshop|agenda)\b"
+    r"|\b(?:meeting|session|workshop) lasting (?:([1-9][0-9]{0,2}) minutes?|half an hour|thirty minutes)\b",
+)
 _ITEM_NUMBER = re.compile(r"(?<!\S)(?:\*\*)?([1-8])[.)](?:\*\*)?\s+")
 _SENTENCE_END = re.compile(r"(?<!\.)[.!?](?![.\w])(?:[»”\"')\]}]+)?(?=\s|$)")
 _OPEN_END = re.compile(r"(?:[,:;\-/–—]|\.{2,}|…)[\s»”\"']*$")
@@ -168,13 +174,17 @@ Never write anecdotes, personal history, citations, quoted evidence or claims to
 Answer ordinary impersonal questions directly. Mark interpretations as inference and judgments as opinion.
 Carry out requests for practical help or a deliverable, for example ideas, an explanation, or a plan.
 Use the samples for style only. Do not replace a requested deliverable with a remembered preference.
-If intent is explicitly opinion or inference, use that kind unless this is really a memory request.
-Output only the structured kind and text. The application handles disclosure, labels and sourced memories."""
+If intent is explicitly opinion or inference, use that kind unless this is really a memory request."""
+DRAFT_OUTPUT = "Output only the structured kind and text. The application handles disclosure, labels and sourced memories."
 TASK_DRAFT = """Give the requested deliverable immediately. Use short, concrete sentences and cover every
 requested part. For a timed plan, give the agenda with durations and a closing action. For a routine task,
 aim for 60 to 100 words in total unless the user asks for another length. Skip the preamble, restatement,
 process commentary and follow-up offers. Finish the final sentence with a period unless the requested
 format requires a different ending."""
+TIMED_PLAN_DRAFT = """Deliver an ordered agenda covering exactly {minutes} minutes. Output kind and blocks.
+Give each block a positive whole number of minutes and one concrete action as a complete sentence on one line.
+Leave time for the last block and use it to agree on a next step. Do not include time ranges within the action.
+Skip the preamble and follow-up offers."""
 CLASSIFY_TASK = """Set task_request true when the user wants you to do something such as give ideas,
 explain a general topic, suggest options, write, plan, or organize. A practical request remains a task
 when its subject overlaps with an excerpt. Personal questions that only ask what the person normally
@@ -285,6 +295,33 @@ def _requested_items(normalized: str) -> int | None:
         return None
     count = match[1]
     return int(count) if count.isdigit() else _NUMBER_WORDS[count]
+
+
+def _requested_agenda_minutes(normalized: str) -> int | None:
+    matches = list(_AGENDA_MINUTES.finditer(normalized))
+    if len(matches) == 1:
+        minutes = int(next((value for value in matches[0].groups() if value), 30))
+        if minutes > 1:
+            return minutes
+    return None
+
+
+def _timed_plan_text(plan: TimedPlanDraft, minutes: int) -> str:
+    for block in plan.blocks:
+        action = block.action
+        if action.splitlines() != [action] or not any(end.end() == len(action) for end in _SENTENCE_END.finditer(action)):
+            raise DomainError("invalid_reply", 502)
+    start = 0
+    lines = []
+    for block in plan.blocks[:-1]:
+        end = start + block.minutes
+        if end >= minutes:
+            raise DomainError("invalid_reply", 502)
+        lines.append(f"{start}–{end} min · {block.action}")
+        start = end
+    # The closing block occupies the remaining budget, so rounding cannot leave a gap.
+    lines.append(f"{start}–{minutes} min · {plan.blocks[-1].action}")
+    return "\n".join(lines)
 
 
 def _complete_text(text: str, *, task: bool) -> str:
@@ -635,10 +672,15 @@ class Conversation:
     def _draft(self, turn: Turn, sheet: dict, generation: int, timing: TurnTiming, *, task: bool) -> Draft:
         self._check(generation)
         payload = {"request": turn.message, "intent": turn.intent, "lang": turn.lang, "traits": sheet["traits"]}
-        instructions = SYSTEM
         normalized_request = _normalized_output(turn.message).strip("¿?¡!. ")
         count = _requested_items(normalized_request) if task else None
-        if task:
+        minutes = _requested_agenda_minutes(normalized_request) if task and count is None else None
+        schema = Draft
+        instructions = SYSTEM + "\n" + DRAFT_OUTPUT
+        if minutes is not None:
+            schema = TimedPlanDraft
+            instructions = SYSTEM + "\n\n" + TIMED_PLAN_DRAFT.format(minutes=minutes)
+        elif task:
             instructions += "\n\n" + TASK_DRAFT
             if _HELP_REQUEST.match(normalized_request):
                 instructions += ("\nGive concrete examples of useful work you can do in chat. End by saying what "
@@ -651,13 +693,17 @@ class Conversation:
             raw = self._model_call(generation, [
                 {"role": "system", "content": instructions},
                 {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-            ], Draft.model_json_schema(), **({"max_tokens": 700, "effort": "off"} if task else {}))
+            ], schema.model_json_schema(), **({"max_tokens": 700, "effort": "off"} if task else {}))
         if isinstance(raw, dict) and raw.get("kind") == "memory" and (
             turn.audience == "owner" or raw.get("text") == ""
         ):
             return Draft(kind="memory", text="")
         try:
-            draft = Draft.model_validate(raw)
+            if minutes is None:
+                draft = Draft.model_validate(raw)
+            else:
+                plan = TimedPlanDraft.model_validate(raw)
+                draft = Draft(kind=plan.kind, text=_timed_plan_text(plan, minutes))
         except ValidationError:
             raise DomainError("invalid_reply", 502) from None
         if not draft.text:
