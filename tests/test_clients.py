@@ -98,6 +98,41 @@ def test_hub_401_is_reported_as_authorization_failure():
         client.draft([], {})
 
 
+def test_chat_and_recall_share_the_process_client_without_sharing_bearers(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOARD_HUB_URL", "http://localhost:17943")
+    monkeypatch.delenv("HYDE_TOKEN_FILE", raising=False)
+    monkeypatch.delenv("HYDE_DORIAN_CREDENTIAL_FILE", raising=False)
+    (tmp_path / "mcp-token").write_text("app-bearer", encoding="utf-8")
+    (tmp_path / "dorian-credential.json").write_text(json.dumps({
+        "url": "http://127.0.0.1:17941", "token": "demo-bearer",
+    }), encoding="utf-8")
+    paths = []
+
+    def handler(request):
+        paths.append((request.url.port, request.url.path))
+        assert request.url.host == "127.0.0.1"
+        if request.url.port == 17943:
+            assert request.headers["Authorization"] == "Bearer app-bearer"
+            assert request.extensions["timeout"]["read"] == 13
+            return httpx.Response(200, json={"ok": True, "json": {"text": "Synthetic"}})
+        assert request.headers["Authorization"] == "Bearer demo-bearer"
+        assert request.extensions["timeout"]["connect"] == 2
+        body = json.loads(request.content)
+        if body["tool"] == "connection_status":
+            return httpx.Response(200, json={"space": "demo", "scopes": ["persona.owner.read"]})
+        return httpx.Response(200, json={"status": "unknown", "evidence": []})
+
+    with httpx.Client(trust_env=False, transport=httpx.MockTransport(handler)) as pool:
+        dorian, model = production_clients(tmp_path, client=pool)
+        assert dorian.client is model.client is pool
+        assert model.draft([], {}, timeout_s=6)["text"] == "Synthetic"
+        assert dorian.call("recall_persona_memory", "owner", query="canal")["status"] == "unknown"
+        assert model.draft([], {}, timeout_s=6)["text"] == "Synthetic"
+        assert not pool.is_closed
+    assert paths == [(17943, "/api/link/chat"), (17941, "/agent/call"),
+                     (17941, "/agent/call"), (17943, "/api/link/chat")]
+
+
 def test_real_archive_port_is_rejected_before_connecting(tmp_path):
     credential = tmp_path / "demo-agent.json"
     credential.write_text(json.dumps({"url": "http://127.0.0.1:8741", "token": "fake-dorian-bearer"}))
