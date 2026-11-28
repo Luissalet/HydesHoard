@@ -157,6 +157,15 @@ _VAGUE_PREPARATION = {
 }
 _ITEM_NUMBER = re.compile(r"(?<!\S)(?:\*\*)?([1-8])[.)](?:\*\*)?\s+")
 _ADVICE_LINE_NUMBER = re.compile(r"(?m)^(?:\*\*)?([1-9]\d*)[.)](?:\*\*)?[ \t]+")
+_ADVICE_QUOTES = re.compile(r'«[^»]*»|“[^”]*”|‘[^’]*’|"[^"\n]*"')
+_ADVICE_START = re.compile(
+    r"^(?:(?:first|second|third|then|next|finally|primero|segundo|tercero|luego|despues|por ultimo)[, ]+)?"
+    r"(?:add|ask|associate|attach|avoid|check|choose|close|confirm|define|draft|identify|keep|link|mark|"
+    r"note|picture|plan|prepare|record|repeat|reserve|review|say|set|share|start|use|write|"
+    r"anade|anota|asocia|asigna|busca|comprueba|confirma|define|elige|escribe|evita|identifica|"
+    r"imagina|marca|organiza|pide|planifica|prepara|recoge|registra|repite|reserva|revisa|usa|vincula)"
+    r"\s+(?!(?:it|them|this|that|eso|esto)\b)",
+)
 _SENTENCE_END = re.compile(r"(?<!\.)[.!?](?![.\w])(?:[»”\"')\]}]+)?(?=\s|$)")
 _OPEN_END = re.compile(r"(?:[,:;\-/–—]|\.{2,}|…)[\s»”\"']*$")
 _FOLLOW_UP_OFFER = re.compile(
@@ -439,6 +448,21 @@ def _has_numbered_items(text: str, count: int) -> bool:
                for entry, end in zip(entries, ends, strict=True))
 
 
+def _prose_advice_prefix(text: str, count: int) -> str | None:
+    # Examples can contain several sentences. Keep quotations and supporting prose with their advice.
+    quotes = list(_ADVICE_QUOTES.finditer(text))
+    offsets = [0, *(end.end() for end in _SENTENCE_END.finditer(text)
+                    if not any(quote.start() <= end.start() and end.end() < quote.end() for quote in quotes))]
+    starts = [offset for offset in offsets if _ADVICE_START.match(_normalized_output(text[offset:]))]
+    if len(starts) < count or starts[0] != 0:
+        return None
+    ends = starts[1:count + 1]
+    if len(ends) < count:
+        ends.append(len(text))
+    return "\n".join(f"{number}. {' '.join(text[start:end].split())}"
+                     for number, (start, end) in enumerate(zip(starts[:count], ends, strict=True), 1))
+
+
 def _counted_advice_draft(raw, count: int, *, allow_extra: bool) -> Draft:
     if allow_extra and isinstance(raw, dict):
         if isinstance(raw.get("items"), list):
@@ -450,6 +474,8 @@ def _counted_advice_draft(raw, count: int, *, allow_extra: bool) -> Draft:
                     and [int(entry[1]) for entry in entries] == list(range(1, len(entries) + 1))):
                 end = entries[count].start() if len(entries) > count else len(draft.text)
                 return draft.model_copy(update={"text": draft.text[:end].rstrip()})
+            if not entries and (prefix := _prose_advice_prefix(draft.text, count)) is not None:
+                return draft.model_copy(update={"text": prefix})
     advice = CountedAdviceDraft.model_validate(raw)
     if any(len(item.splitlines()) != 1 for item in advice.items):
         raise DomainError("invalid_reply", 502)

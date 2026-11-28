@@ -269,6 +269,34 @@ def test_counted_advice_retries_real_overlong_drafts(rig, captured):
 
 
 
+_PROSE_SPLITS = {
+    1: ("Link the name", "Write the name"),
+    2: ("Use repetition", "Then write"),
+    3: ("Link the name", "Write the name"),
+    6: ("Link the name", "Say the name silently"),
+    7: ("Use repetition", "Write the name"),
+}
+
+
+@pytest.mark.parametrize("captured", json.loads(
+    (Path(__file__).with_name("fixtures") / "english_advice_drafts.json").read_text(encoding="utf-8")
+), ids=lambda row: f"run-{row['run']}")
+def test_repeated_prose_overflow_keeps_the_first_two_complete_tips(rig, captured):
+    client, _, model, _ = rig
+    enable(client)
+    text = captured["text"]
+    second, excess = (text.index(marker) for marker in _PROSE_SPLITS[captured["run"]])
+    expected = f"1. {text[:second].strip()}\n2. {text[second:excess].strip()}"
+    model.behavior = lambda _: {"kind": "answer", "text": text}
+
+    result = turn(client, ADVICE_REQUEST, lang="en").raise_for_status().json()
+
+    assert result["text"] == expected
+    assert len(model.calls) == 2
+    assert model.reviews == [{"audience": "owner", "request": ADVICE_REQUEST, "draft": expected}]
+
+
+
 def test_practical_advice_in_english_does_not_search_memories(rig):
     client, dorian, model, _ = rig
     enable(client)
