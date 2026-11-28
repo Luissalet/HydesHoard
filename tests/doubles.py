@@ -64,6 +64,8 @@ class ModelDouble:
         self.behavior = None
         self.classifications = []
         self.classify_behavior = None
+        self.fact_checks = []
+        self.fact_behavior = None
         self.reviews = []
         self.review_behavior = None
 
@@ -73,6 +75,9 @@ class ModelDouble:
         if "memory_request" in fields:
             self.classifications.append(params)
             return self.classify_behavior(params) if self.classify_behavior else {"memory_request": "absent"}
+        if "supported_quotes" in fields:
+            self.fact_checks.append(params)
+            return self.fact_behavior(params) if self.fact_behavior else {"supported_quotes": []}
         if "autobiography" in fields:
             self.reviews.append(params)
             return self.review_behavior(params) if self.review_behavior else release_check()

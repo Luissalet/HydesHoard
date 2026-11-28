@@ -203,6 +203,36 @@ def test_recall_uses_only_relevant_archive_excerpts(rig):
     assert all(tool != "recall_persona_memory" for tool, _, _ in dorian.calls)
 
 
+@pytest.mark.parametrize("selected", [[2], []])
+def test_past_event_does_not_cite_a_topically_related_habit(rig, selected):
+    client, dorian, model, _ = rig
+    enable(client)
+    _, rest = _documented_preferences(dorian)
+    request = "En tu último viaje, ¿en qué pueblo hiciste la ruta más tranquila?"
+    model.classify_behavior = lambda _: {"memory_request": "absent", "relevant_extracts": selected, "specific_fact": False}
+    reply = turn(client, request).raise_for_status().json()
+    assert model.fact_checks == ([{"request": request, "quotes": {"1": rest}}] if selected else [])
+    assert not model.calls
+    assert reply["text"] == "No lo recuerdo." and reply["evidence"] == []
+    assert client.get("/api/audit").json()["turns"] == [reply]
+
+
+def test_specific_fact_can_publish_a_quote_that_answers_it(rig):
+    client, dorian, model, _ = rig
+    enable(client)
+    quote = "Pasé la noche anterior al encuentro en el refugio de Nimbo."
+    dorian.sheets["owner"] = sheet("owner", phrase=quote)
+    dorian.memories[("owner", "encuentro anterior refugio")] = [{
+        "kind": "owner_statement", "claim_id": "demo-refugio", "source_id": "demo-source-owner", "quote": quote,
+    }]
+    model.classify_behavior = lambda _: {"memory_request": "present", "relevant_extracts": [1], "specific_fact": True}
+    model.fact_behavior = lambda _: {"supported_quotes": [1]}
+    request = "¿Dónde te alojaste la víspera del encuentro?"
+    reply = turn(client, request).raise_for_status().json()
+    assert model.fact_checks == [{"request": request, "quotes": {"1": quote}}]
+    assert [item["quote"] for item in reply["evidence"]] == [quote]
+
+
 @pytest.mark.parametrize("request_text", [
     "Háblame un poco de ti.",
     "Acabamos de conocernos, ¿cómo te presentarías?",
@@ -466,10 +496,11 @@ def test_generated_citation_cannot_pass_as_ordinary(rig, reference):
         "name": "hyde_reply",
         "arguments": {"message": "¿Cuántos lados tiene la baldosa cuadrada de la maqueta?"},
     })
-    assert model.reviews[0]["draft"] == draft
-    assert response.status_code == 502 and response.json()["code"] == "unsupported_citation"
+    assert [review["draft"] for review in model.reviews] == [draft, draft]
+    reply = response.raise_for_status().json()
+    assert reply["text"] == "No lo recuerdo." and reply["evidence"] == []
     assert reference not in response.text
-    assert client.get("/api/audit").json()["turns"] == []
+    assert client.get("/api/audit").json()["turns"] == [reply]
     assert all(call[0] != "recall_persona_memory" for call in dorian.calls)
 
 
@@ -478,9 +509,24 @@ def test_reviewed_unsupported_citation_is_blocked_without_special_formatting(rig
     enable(client)
     model.behavior = lambda _: {"kind": "inference", "text": "The cardboard notebook confirms the measurement."}
     model.review_behavior = lambda _: release_check(source_attribution="present")
-    response = turn(client, "Explain the measurement.", audience="third_party", lang="en")
-    assert response.status_code == 502 and response.json()["code"] == "unsupported_citation"
-    assert client.get("/api/audit").json()["turns"] == []
+    reply = turn(client, "Explain the measurement.", audience="third_party", lang="en").raise_for_status().json()
+    assert reply["text"] == "You are speaking with a digital replica.\n\nI don't remember."
+    assert reply["evidence"] == [] and len(model.reviews) == 2
+    assert client.get("/api/audit").json()["turns"] == [reply]
+
+
+def test_unsupported_citation_retries_before_delivering_a_clean_reply(rig):
+    client, _, model, _ = rig
+    enable(client)
+    first = "La ficha [12] recomienda hablar del tiempo."
+    second = "Podemos empezar por algo que te haya llamado la atención hoy."
+    candidates = iter((first, second))
+    model.behavior = lambda _: {"kind": "answer", "text": next(candidates)}
+    reply = turn(client, "Rompe el hielo y charlemos un rato.", audience="third_party").raise_for_status().json()
+    assert [review["draft"] for review in model.reviews] == [first, second]
+    assert reply["text"] == f"Soy un doble digital.\n\n{second}" and reply["evidence"] == []
+    assert first not in reply["text"]
+    assert client.get("/api/audit").json()["turns"] == [reply]
 
 
 def test_reference_in_recollection_draft_is_replaced_with_dorian_evidence(rig):
