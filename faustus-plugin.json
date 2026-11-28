@@ -2,8 +2,8 @@
   "schema": 1,
   "id": "hyde",
   "name": "Hyde's Hoard",
-  "purpose": "Local written conversations and blind style review with audience-scoped demo evidence.",
-  "capabilities": ["written-double", "persona-sheet", "cited-recall", "blind-style-review"],
+  "purpose": "Local written and spoken conversations and blind style review with audience-scoped demo evidence.",
+  "capabilities": ["written-double", "persona-sheet", "cited-recall", "blind-style-review", "voice-conversation"],
   "placeholders": ["HYDE_DIR", "APP_URL", "TOKEN_FILE", "PYTHON"],
   "defaults": {
     "APP_URL": "http://127.0.0.1:5254",

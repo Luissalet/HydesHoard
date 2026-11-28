@@ -54,15 +54,32 @@
               </select>
             </label>
           </div>
+          <div class="voice-controls">
+            <label class="voice-switch">
+              <input id="voice-enabled" type="checkbox" role="switch" disabled>
+              <span data-copy="voice"></span>
+            </label>
+            <label class="voice-profile">
+              <span data-copy="voiceProfile"></span>
+              <select id="voice-profile" disabled>
+                <option value="default" data-copy="voiceDefault"></option>
+              </select>
+            </label>
+            <button id="voice-stop" class="quiet" data-copy="voiceStop" type="button" hidden></button>
+          </div>
           <label for="message" class="sr-only" data-copy="message"></label>
           <textarea id="message" rows="3" maxlength="1000" required></textarea>
           <div class="form-foot">
             <p id="composer-note" class="muted"></p>
-            <button id="send" class="primary" data-copy="send" type="submit"></button>
+            <div class="composer-actions">
+              <button id="microphone" class="quiet" type="button" disabled></button>
+              <button id="send" class="primary" data-copy="send" type="submit"></button>
+            </div>
           </div>
         </form>
       </div>
       <p id="chat-status" class="notice" role="status"></p>
+      <p id="voice-status" class="notice" role="status"></p>
     </section>
     <section id="trial" aria-labelledby="trial-title" hidden>
       <div class="section-head">
