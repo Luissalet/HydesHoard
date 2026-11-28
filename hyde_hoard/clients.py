@@ -1,11 +1,13 @@
 """Local transports with separate credentials and no service autostart."""
 
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from ipaddress import ip_address
 import json
 import os
 from pathlib import Path
+from time import perf_counter
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
@@ -19,6 +21,10 @@ if TYPE_CHECKING:
     from .demo_setup import DemoSetup
 
 SCOPE = {"owner": "persona.owner.read", "third_party": "persona.third_party.read"}
+_RELEASE_FIELDS = ("autobiography", "identity_conflict", "source_attribution")
+_LENGTH_REASONS = ("length", "max_tokens", "max_output_tokens", "max_new_tokens")
+_FINISH_REASONS = _LENGTH_REASONS + ("stop", "stop_sequence", "tool_calls", "function_call", "end_turn",
+                                    "eos", "eos_token", "content_filter", "error", "cancelled", "canceled", "timeout")
 
 
 def local_url(value: str) -> str:
@@ -117,6 +123,58 @@ class DorianTools:
             return invoke(tool, {"audience": audience, **arguments})
 
 
+@dataclass
+class ReleaseModelCall:
+    started_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    first_byte_ms: float | None = None
+    total_ms: float | None = None
+    http_status: int | None = None
+    status: str = "unreported"
+    length_capped: bool = False
+    timed_out: bool = False
+    completed: bool | None = None
+    finish_reason: str | None = None
+    verdict: dict[str, str | None] | None = None
+    _started: float = field(default_factory=perf_counter, init=False, repr=False)
+
+    def elapsed_ms(self) -> float:
+        return round((perf_counter() - self._started) * 1000, 3)
+
+    def http_trace(self, event: str, info: dict) -> None:
+        # Complete response headers are the first observable HTTP response milestone.
+        if self.first_byte_ms is None and event.endswith(".receive_response_headers.complete"):
+            self.first_byte_ms = self.elapsed_ms()
+            result = info.get("return_value")
+            if isinstance(result, tuple) and len(result) > 1 and type(result[1]) is int:
+                self.http_status = result[1]
+
+    def read_verdict(self, value) -> None:
+        if isinstance(value, dict):
+            self.verdict = {key: finding if finding in ("present", "absent", "uncertain") else None
+                            for key in _RELEASE_FIELDS for finding in (value.get(key),)}
+
+    def read_completion(self, data) -> None:
+        if not isinstance(data, dict):
+            return
+        completed = data.get("completed")
+        if isinstance(completed, bool):
+            self.completed = completed
+        reason = data.get("finish_reason")
+        if reason is not None:
+            self.finish_reason = reason if reason in _FINISH_REASONS else "other"
+        self.length_capped = reason in _LENGTH_REASONS
+        self.timed_out |= data.get("error") in ("timeout", "deadline_exceeded") or reason == "timeout"
+        self.read_verdict(data.get("json"))
+
+    def record(self) -> dict:
+        return {
+            "started_at": self.started_at, "first_byte_ms": self.first_byte_ms,
+            "total_ms": self.total_ms, "http_status": self.http_status, "status": self.status,
+            "length_capped": self.length_capped, "timed_out": self.timed_out,
+            "completed": self.completed, "finish_reason": self.finish_reason, "verdict": self.verdict,
+        }
+
+
 @dataclass(frozen=True)
 class HubModel:
     base_url: str
@@ -125,7 +183,7 @@ class HubModel:
     client: httpx.Client | None = None
 
     def draft(self, messages: list[dict], schema: dict, *, timeout_s: float = 38,
-              max_tokens: int = 450, effort: str | None = None) -> dict:
+              max_tokens: int = 450, effort: str | None = None, call: ReleaseModelCall | None = None) -> dict:
         try:
             url = local_url(self.base_url)
             origin = urlsplit(url)
@@ -145,12 +203,19 @@ class HubModel:
             session = nullcontext(self.client) if self.client is not None else httpx.Client(
                 trust_env=False, follow_redirects=False, transport=self.transport,
             )
+            extensions = {"trace": call.http_trace} if call is not None else None
             with session as client:
-                response = client.post(url + "/api/link/chat", headers=headers, json=body, timeout=timeout_s + 7)
+                response = client.post(url + "/api/link/chat", headers=headers, json=body, timeout=timeout_s + 7,
+                                       extensions=extensions)
+            if call is not None:
+                call.http_status = response.status_code
+                call.timed_out = response.status_code in (408, 504)
             if response.status_code == 401:
                 raise DomainError("hub_authorization_required", 503)
             response.raise_for_status()
             data = response.json()
+            if call is not None:
+                call.read_completion(data)
             if not isinstance(data, dict) or data.get("ok") is not True:
                 raise ValueError("model failed")
             if data.get("completed") is False or data.get("finish_reason") in ("length", "max_tokens"):
@@ -159,7 +224,9 @@ class HubModel:
             if not isinstance(draft, dict):
                 raise DomainError("invalid_reply", 502)
             return draft
-        except (httpx.HTTPError, ValueError, TypeError):
+        except (httpx.HTTPError, ValueError, TypeError) as exc:
+            if call is not None:
+                call.timed_out |= isinstance(exc, httpx.TimeoutException)
             raise DomainError("model_unavailable", 503) from None
 
 

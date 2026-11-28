@@ -1,6 +1,8 @@
+from contextlib import closing
 from copy import deepcopy
 import json
 from pathlib import Path
+import sqlite3
 
 from fastapi.testclient import TestClient
 import httpx
@@ -673,6 +675,99 @@ def test_incomplete_task_after_both_attempts_reports_that_status(rig):
             {"attempt": attempt, "code": "invalid_reply", "rule": "draft_incomplete"} for attempt in (1, 2)
         ],
     }]
+
+
+def _release_discards(conversation):
+    with closing(sqlite3.connect(conversation.audit.path)) as db:
+        return [(turn_id, attempt, code, rule, json.loads(calls)) for turn_id, attempt, code, rule, calls in
+                db.execute("SELECT turn_id, attempt, code, rule, model_calls FROM release_discards ORDER BY seq")]
+
+
+@pytest.mark.parametrize(("mode", "expected_rule", "expected_status"), [
+    ("verdict", "autobiography_uncertain", 200),
+    ("length", "model_response", 200),
+    ("timeout", "model_response", 503),
+])
+def test_release_discard_records_reason_attempts_and_transport(rig, mode, expected_rule, expected_status):
+    client, _, _, conversation = rig
+    enable(client)
+
+    def hub(request):
+        title = json.loads(request.content)["json"]["title"]
+        if title == "Draft":
+            return httpx.Response(200, json={"ok": True, "json": {"kind": "answer", "text": "Define un objetivo."}})
+        assert title == "ReleaseCheck"
+        if mode == "timeout":
+            raise httpx.ReadTimeout("Synthetic timeout", request=request)
+        request.extensions["trace"]("http11.receive_response_headers.complete", {"return_value": (b"HTTP/1.1", 200)})
+        return httpx.Response(200, json={
+            "ok": True, "json": release_check(autobiography="uncertain"),
+            "finish_reason": "length" if mode == "length" else "stop", "completed": mode != "length",
+        })
+
+    conversation.model = HubModel("http://127.0.0.1:17942", None, httpx.MockTransport(hub))
+    response = turn(client, "Dame ideas para una reunión breve.")
+    assert response.status_code == expected_status
+    rows = _release_discards(conversation)
+    if mode == "timeout":
+        assert response.json()["code"] == "model_unavailable"
+        assert client.get("/api/audit").json()["turns"] == []
+        assert len(rows) == 1 and len(rows[0][-1]) == 2
+    else:
+        assert response.json()["text"] == "No he podido completar la respuesta. Puedes volver a pedírmela."
+        assert len(rows) == 2 and all(len(row[-1]) == 1 for row in rows)
+        assert all(row[0] == response.json()["id"] for row in rows)
+    assert [row[1] for row in rows] == list(range(1, len(rows) + 1))
+    for _, _, code, rule, calls in rows:
+        assert (code, rule) == ("model_unavailable" if mode == "timeout" else "invalid_reply", expected_rule)
+        for entry in calls:
+            assert entry["started_at"].endswith("+00:00") and entry["total_ms"] >= 0
+            assert entry["length_capped"] is (mode == "length") and entry["timed_out"] is (mode == "timeout")
+            if mode == "timeout":
+                assert entry["first_byte_ms"] is None and entry["http_status"] is None
+                assert entry["completed"] is None and entry["finish_reason"] is None and entry["verdict"] is None
+            else:
+                assert 0 <= entry["first_byte_ms"] <= entry["total_ms"] and entry["http_status"] == 200
+                assert entry["completed"] is (mode != "length")
+                assert entry["finish_reason"] == ("length" if mode == "length" else "stop")
+                assert entry["verdict"] == release_check(autobiography="uncertain")
+
+
+def test_release_discard_trace_does_not_store_request_draft_or_provider_text(rig, tmp_path):
+    client, _, _, conversation = rig
+    enable(client)
+    request_text = "Dame ideas para una reunión con PRIVATE_REQUEST."
+    draft_text = "Confirma el objetivo, PRIVATE_DRAFT."
+    token = tmp_path / "demo-token"
+    token.write_text("PRIVATE_BEARER", encoding="utf-8")
+
+    def hub(request):
+        assert request.headers["Authorization"] == "Bearer PRIVATE_BEARER"
+        if json.loads(request.content)["json"]["title"] == "Draft":
+            return httpx.Response(200, json={"ok": True, "json": {"kind": "answer", "text": draft_text}})
+        return httpx.Response(200, json={"ok": True, "text": "PRIVATE_PROVIDER_TEXT",
+                                         "finish_reason": "PRIVATE_REASON",
+                                         "json": release_check(source_attribution="present")})
+
+    conversation.model = HubModel("http://127.0.0.1:17942", token, httpx.MockTransport(hub))
+    reply = turn(client, request_text).raise_for_status().json()
+    rows = _release_discards(conversation)
+    assert [row[2:4] for row in rows] == [("unsupported_citation", "source_attribution")] * 2
+    assert "draft_discards" not in reply
+    assert client.get("/api/audit").json()["turns"] == [{
+        **reply,
+        "draft_discards": [
+            {"attempt": attempt, "code": "unsupported_citation", "rule": "source_attribution"}
+            for attempt in (1, 2)
+        ],
+    }]
+    assert all(set(call) == {"started_at", "first_byte_ms", "total_ms", "http_status", "status",
+                             "length_capped", "timed_out", "completed", "finish_reason",
+                             "verdict"} for row in rows for call in row[-1])
+    assert all(call["finish_reason"] == "other" for row in rows for call in row[-1])
+    for marker in ("PRIVATE_REQUEST", "PRIVATE_DRAFT", "PRIVATE_BEARER", "PRIVATE_PROVIDER_TEXT", "PRIVATE_REASON"):
+        assert marker.encode() not in conversation.audit.path.read_bytes()
+
 
 
 def test_complete_meeting_keeps_its_text_without_an_optional_offer(rig):
