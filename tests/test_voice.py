@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from hyde_hoard.api import create_app
+from hyde_hoard.models import Turn
 from hyde_hoard.voice import Voice
 
 from .doubles import DorianDouble, ModelDouble
@@ -96,7 +97,7 @@ def test_owner_can_import_a_grant_without_returning_the_key(voice_rig):
 
 
 @pytest.mark.parametrize(("lang", "disclosure"), [
-    ("es", "Soy un doble digital."), ("en", "I am a digital double."),
+    ("es", "Soy un doble digital."), ("en", "You are speaking with a digital replica."),
 ])
 def test_stock_third_party_stream_discloses_and_cancels(voice_rig, lang, disclosure):
     client, requests, flags, _ = voice_rig
@@ -167,7 +168,7 @@ def spoken(requests):
     return [json.loads(request.content)["text"] for request in requests if request.url.path == "/api/voice/speak"]
 
 
-def test_acknowledgement_is_fixed_and_only_for_owner_free_text(voice_rig):
+def test_owner_acknowledgement_is_fixed_for_text_and_recall(voice_rig):
     client, requests, _, _ = voice_rig
     assert settings(client).raise_for_status().json()["acknowledge"] is True
     events = live(client, speak=True)
@@ -177,9 +178,10 @@ def test_acknowledgement_is_fixed_and_only_for_owner_free_text(voice_rig):
 
     requests.clear()
     memory = live(client, speak=True, intent="memory")
-    assert [event["type"] for event in memory] == ["reply", "voice"]
-    assert memory[0]["reply"]["timings_ms"]["generation"] is None
-    assert spoken(requests) == ["No lo recuerdo."]
+    assert [event["type"] for event in memory] == ["lead", "reply", "voice"]
+    assert memory[0]["kind"] == "acknowledgement"
+    assert memory[1]["reply"]["timings_ms"]["generation"] is None
+    assert spoken(requests) == ["Un momento.", "No lo recuerdo."]
 
     requests.clear()
     client.put("/api/voice/settings", headers=HEADERS, json={"acknowledge": False}).raise_for_status()
@@ -187,6 +189,21 @@ def test_acknowledgement_is_fixed_and_only_for_owner_free_text(voice_rig):
     events = live(client, speak=True, lang="en")
     assert [event["type"] for event in events] == ["reply", "voice"]
     assert len(spoken(requests)) == 1
+
+
+def test_owner_cue_precedes_the_classifier(voice_rig):
+    client, _, _, _ = voice_rig
+    conversation = client.app.state.conversation
+    steps = []
+
+    def classify(_):
+        steps.append("classifier")
+        return {"memory_request": "absent"}
+
+    conversation.model.classify_behavior = classify
+    conversation.reply(Turn(message="¿Qué opción elegirías?"), on_lead=steps.append)
+    assert steps == ["acknowledgement", "classifier"]
+    assert len(conversation.model.reviews) == 1
 
 
 def test_rejected_candidate_never_reaches_voice_or_audit(voice_rig):
@@ -198,7 +215,7 @@ def test_rejected_candidate_never_reaches_voice_or_audit(voice_rig):
     events = live(client, speak=True, audience="third_party", lang="en")
     assert [event["type"] for event in events] == ["lead", "error"]
     assert events[1]["code"] == "invalid_reply"
-    assert spoken(requests) == ["I am a digital double."]
+    assert spoken(requests) == ["You are speaking with a digital replica."]
     assert client.get("/api/audit").json()["turns"] == []
 
 

@@ -88,7 +88,7 @@ const COPY = {
     voice: "Read replies aloud", voiceProfile: "Voice profile", voiceDefault: "Default voice",
     voiceGranted: "Authorised profile", voiceMissing: "Profile unavailable", voiceStop: "Stop voice",
     voiceSetup: "Configure voice profile", voiceSaveGrant: "Save profile",
-    voiceAck: "Acknowledge while preparing a reply", voice_disclosure: "I am a digital double.",
+    voiceAck: "Acknowledge while preparing a reply", voice_disclosure: "You are speaking with a digital replica.",
     voice_acknowledgement: "One moment.", turnTimings: "Turn timings",
     timing_persona: "Persona sheet lookup",
     timing_classifier: "Classification", timing_generation: "Generation", timing_verification: "Verification",
@@ -115,7 +115,8 @@ const COPY = {
 };
 const state = {
   lang: new URLSearchParams(location.search).get("lang") === "en" ? "en" : "es",
-  enabled: false, switching: false, sending: false, panel: "chat", messages: { owner: [], third_party: [] },
+  enabled: false, sessionReady: false, switching: false, sending: false,
+  panel: "chat", messages: { owner: [], third_party: [] },
   trial: null, review: {}, pair: 0, trialBusy: false, audit: [],
   voice: null, savingVoice: false, playback: null, microphone: null, dictating: false,
 };
@@ -176,7 +177,7 @@ function refreshSwitch() {
   $("state-label").textContent = tr(state.enabled ? "enabled" : "disabled");
   $("state-label").dataset.active = state.enabled;
   $("enable").textContent = tr(state.enabled ? "disable" : "enable");
-  $("enable").disabled = state.switching;
+  $("enable").disabled = !state.sessionReady || state.switching;
   $("enable").setAttribute("aria-pressed", String(state.enabled));
   $("send").disabled = !state.enabled || state.sending || state.dictating;
   $("send").textContent = tr(state.sending ? "sending" : "send");
@@ -633,6 +634,7 @@ $("voice-grant").addEventListener("keydown", (event) => {
 $("voice-stop").addEventListener("click", () => stopVoice(true));
 $("microphone").addEventListener("click", toggleMicrophone);
 $("enable").addEventListener("click", async () => {
+  if (!state.sessionReady || state.switching) return;
   state.switching = true;
   refreshSwitch();
   try {
@@ -700,6 +702,7 @@ try {
   document.title = $("brand").textContent = session.name;
   state.enabled = session.enabled;
   state.voice = session.voice;
+  state.sessionReady = true;
   renderVoiceSettings();
   renderChat();
 } catch (error) { notice("chat-status", error.message, true); }

@@ -75,7 +75,7 @@ _MEMORY_LEAD = re.compile(
 COPY = {
     "es": {"double": "Soy un doble digital.", "memory": "Recuerdo documentado", "unknown": "No lo recuerdo.",
            "opinion": "Opinión", "inference": "Inferencia"},
-    "en": {"double": "I am a digital double.", "memory": "Documented memory", "unknown": "I don't remember.",
+    "en": {"double": "You are speaking with a digital replica.", "memory": "Documented memory", "unknown": "I don't remember.",
            "opinion": "Opinion", "inference": "Inference"},
 }
 AUDIO_POLICY = {"synthetic": True, "watermark_required": True, "metadata_required": True}
@@ -352,15 +352,12 @@ class Conversation:
         with self._lock:
             generation = self._generation
             self._check(generation)
-        if on_lead and turn.audience == "third_party":
-            on_lead("disclosure")
+        if on_lead:
+            on_lead("disclosure" if turn.audience == "third_party" else "acknowledgement")
         with timing.measure("persona"):
             sheet = self._sheet(turn, generation)
         with timing.measure("classifier"):
             memory_request = self._is_memory_request(turn, generation)
-        if on_lead and turn.audience == "owner" and not memory_request:
-            self._check(generation)
-            on_lead("acknowledgement")
         for attempt in range(2):
             draft = Draft(kind="memory", text="") if memory_request else self._draft(turn, sheet, generation, timing)
             evidence = []
