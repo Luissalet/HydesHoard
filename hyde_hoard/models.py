@@ -35,6 +35,9 @@ class Draft(StrictModel):
 
 class InputCheck(StrictModel):
     memory_request: Literal["present", "absent", "uncertain"]
+    recall_queries: list[Annotated[str, Field(min_length=3, max_length=100)]] = Field(
+        default_factory=list, max_length=3,
+    )
 
 
 Finding = Literal["present", "absent", "uncertain"]

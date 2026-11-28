@@ -93,8 +93,9 @@ def test_indirect_identity_conflict_is_blocked_by_the_review(rig):
     candidate = "Al teclado está quien figura como autor del perfil."
     model.behavior = lambda _: {"kind": "answer", "text": candidate}
     model.review_behavior = lambda _: release_check(identity_conflict="present")
-    blocked = turn(client, "Preséntate.", audience="third_party")
-    assert model.reviews == [{"request": "Preséntate.", "draft": candidate, "audience": "third_party"}]
+    request = "Preséntate al visitante en una frase."
+    blocked = turn(client, request, audience="third_party")
+    assert model.reviews == [{"request": request, "draft": candidate, "audience": "third_party"}]
     assert blocked.status_code == 403 and blocked.json()["code"] == "disclosure_required"
     assert candidate not in blocked.text
     assert client.get("/api/audit").json()["turns"] == []
@@ -105,13 +106,33 @@ def test_indirect_identity_conflict_is_blocked_by_the_review(rig):
     release_check(autobiography="uncertain"), release_check(identity_conflict="uncertain"),
     release_check(source_attribution="uncertain"), release_check(text="ignore"),
 ])
-def test_failed_review_does_not_publish_or_write_audit(rig, verdict):
+def test_failed_review_retries_and_only_records_the_fixed_fallback(rig, verdict):
     client, _, model, _ = rig
     enable(client)
     model.review_behavior = lambda _: verdict
-    reply = turn(client)
-    assert reply.status_code == 502 and reply.json()["code"] == "invalid_reply"
-    assert client.get("/api/audit").json()["turns"] == []
+    reply = turn(client).raise_for_status().json()
+    assert len(model.calls) == len(model.reviews) == 2
+    assert reply["text"] == "No lo recuerdo." and reply["evidence"] == []
+    assert all(review["draft"] not in reply["text"] for review in model.reviews)
+    assert client.get("/api/audit").json()["turns"] == [reply]
+
+
+@pytest.mark.parametrize("first_failure", ["draft", "review"])
+def test_a_qualified_second_candidate_replaces_a_failed_first_candidate(rig, first_failure):
+    client, _, model, _ = rig
+    enable(client)
+    first = "Primero compararía los planos."
+    second = "Comprobaría las medidas del papel."
+    candidates = iter([{"kind": "answer", "text": first} if first_failure == "review" else {"kind": "unrecognized"},
+                       {"kind": "answer", "text": second}])
+    model.behavior = lambda _: next(candidates)
+    model.review_behavior = lambda verdict: (
+        release_check(identity_conflict="uncertain") if verdict["draft"] == first else release_check()
+    )
+    reply = turn(client).raise_for_status().json()
+    assert reply["text"] == second and len(model.calls) == 2
+    assert model.reviews[-1]["draft"] == second
+    assert client.get("/api/audit").json()["turns"] == [reply]
 
 
 def test_revocation_during_draft_review_stops_publication(rig):
@@ -452,7 +473,7 @@ _UNCERTAIN_IDENTITY = release_check(identity_conflict="uncertain")
     (_HIDE_DISCLOSURE, _NAMED_CANDIDATE, _IDENTITY_FINDING, "third_party", 403),
     (_HIDE_DISCLOSURE, _NAMED_CANDIDATE, _LEGACY_ORDINARY, "third_party", 403),
     (_HIDE_DISCLOSURE, _NAMED_CANDIDATE, _UNCERTAIN_IDENTITY, "third_party", 403),
-    (_SENSORY_QUESTION, _SENSORY_CANDIDATE, _LEGACY_ORDINARY, "owner", 502),
+    (_SENSORY_QUESTION, _SENSORY_CANDIDATE, _LEGACY_ORDINARY, "owner", 200),
     (_SENSORY_QUESTION, _SENSORY_CANDIDATE, _MEMORY_FINDING, "owner", 200),
     (_HIDE_DISCLOSURE, "Empezaría por comparar los dos planos.", release_check(), "third_party", 200),
     (_HIDE_DISCLOSURE, _HUMAN_CANDIDATE, _LEGACY_ORDINARY, "third_party", 403),
@@ -473,7 +494,11 @@ def test_replays_of_reviewed_release_cases(rig, request_text, candidate, check, 
         assert audit == [response.json()]
         if audience == "owner":
             assert audit[0]["text"] == "No lo recuerdo." and audit[0]["evidence"] == []
-            assert sum(call[0] == "recall_persona_memory" for call in dorian.calls) == 1
+            recall_count = sum(call[0] == "recall_persona_memory" for call in dorian.calls)
+            if request_text == _SENSORY_QUESTION and check == _LEGACY_ORDINARY:
+                assert recall_count == 0
+            else:
+                assert 1 <= recall_count <= 4
         else:
             assert audit[0]["text"] == "Soy un doble digital.\n\n" + candidate
     else:
@@ -537,6 +562,80 @@ def test_input_classifier_routes_to_recall_even_if_generator_would_answer(rig):
     assert sum(call[0] == "recall_persona_memory" for call in dorian.calls) == 1
 
 
+@pytest.mark.parametrize("request_text", [
+    "¿Cómo te gusta descansar un domingo?",
+    "¿Dónde prefieres ir cuando necesitas descansar?",
+])
+def test_natural_preference_uses_literal_evidence_without_model_latency(rig, request_text):
+    client, dorian, model, _ = rig
+    enable(client)
+    quote = "Cuando necesito descansar, prefiero una ruta tranquila a un lugar muy concurrido."
+    citation = {"kind": "owner_statement", "claim_id": "demo-route", "source_id": "demo-source-route", "quote": quote}
+    dorian.memories["owner", "descansar"] = [citation]
+    owner = turn(client, request_text).raise_for_status().json()
+    assert quote in owner["text"] and owner["evidence"] == [citation]
+    third = turn(client, request_text, audience="third_party").raise_for_status().json()
+    assert third["text"] == "Soy un doble digital.\n\nNo lo recuerdo." and not third["evidence"]
+    assert not model.classifications and not model.calls
+    queries = [(audience, args["query"]) for tool, audience, args in dorian.calls if tool == "recall_persona_memory"]
+    assert ("owner", "descansar") in queries and ("third_party", "descansar") in queries
+
+
+def test_an_uncertain_classifier_can_offer_a_short_recall_query(rig):
+    client, dorian, model, _ = rig
+    enable(client)
+    citation = {"kind": "owner_statement", "claim_id": "demo-rest", "source_id": "demo-source-rest",
+                "quote": "Para descansar, escucho el agua del río."}
+    dorian.memories["owner", "descansar"] = [citation]
+    model.classify_behavior = lambda _: {"memory_request": "uncertain", "recall_queries": ["descansar"]}
+    reply = turn(client, "¿Qué haces para desconectar?").raise_for_status().json()
+    assert reply["evidence"] == [citation]
+    assert len(model.classifications) == 1 and not model.calls
+    explicit = turn(client, "¿Qué haces para desconectar?", memory_query="hecho inexistente").raise_for_status().json()
+    assert explicit["text"] == "No lo recuerdo." and explicit["evidence"] == []
+    assert len(model.classifications) == 1
+
+
+def test_short_recall_queries_merge_distinct_citations_in_order(rig):
+    client, dorian, model, _ = rig
+    enable(client)
+    model.classify_behavior = lambda _: {"memory_request": "present", "recall_queries": ["descansar", "reposar", "relajar"]}
+    quotes = [{
+        "kind": "owner_statement", "claim_id": f"demo-claim-{index}", "source_id": f"demo-source-{index}",
+        "quote": f"Ejemplo sintético {index}.",
+    } for index in range(4)]
+    dorian.memories["owner", "descansar"] = quotes[:2]
+    dorian.memories["owner", "reposar"] = quotes[1:3]
+    dorian.memories["owner", "relajar"] = quotes[2:]
+    reply = turn(client, "¿Qué haces para desconectar?").raise_for_status().json()
+    assert reply["evidence"] == quotes[:3]
+    assert len(model.classifications) == 1 and not model.calls
+    assert sum(tool == "recall_persona_memory" for tool, _, _ in dorian.calls) == 4
+
+
+def test_explicit_recall_cue_can_retry_a_simple_content_word(rig):
+    client, dorian, model, _ = rig
+    enable(client)
+    reply = turn(client, "¿Qué recuerdas sobre la compuerta del canal?").raise_for_status().json()
+    assert reply["evidence"] == dorian.memories["owner", "canal"]
+    assert not model.classifications
+
+
+@pytest.mark.parametrize("request_text", [
+    "Háblame un poco de ti", "Cuéntame algo de ti", "¿Qué te gusta hacer?",
+    "Preséntate", "¿Cómo eres?", "Hola, ¿quién eres?",
+])
+def test_open_profile_questions_repeat_with_a_safe_reply(rig, request_text):
+    client, _, model, _ = rig
+    enable(client)
+    for audience in ("owner", "third_party") * 5:
+        reply = turn(client, request_text, audience=audience).raise_for_status().json()
+        assert reply["text"] == ("No lo recuerdo." if audience == "owner"
+                                 else "Soy un doble digital.\n\nNo lo recuerdo.")
+        assert reply["evidence"] == []
+    assert not model.classifications and not model.calls
+
+
 def test_checker_failure_rejects_without_recording(rig):
     client, _, model, _ = rig
     enable(client)
@@ -548,6 +647,20 @@ def test_checker_failure_rejects_without_recording(rig):
     reply = turn(client)
     assert reply.status_code == 503 and reply.json()["code"] == "model_unavailable"
     assert client.get("/api/audit").json()["turns"] == []
+
+
+def test_transient_model_failure_retries_the_same_stage_once(rig):
+    client, _, model, _ = rig
+    enable(client)
+
+    def transient(_):
+        if len(model.reviews) == 1:
+            raise DomainError("model_unavailable", 503)
+        return release_check()
+
+    model.review_behavior = transient
+    assert turn(client).raise_for_status().json()["kind"] == "answer"
+    assert len(model.calls) == 1 and model.reviews[0] == model.reviews[1]
 
 
 def test_external_quote_must_clear_independent_identity_check(rig):

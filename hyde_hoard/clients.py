@@ -143,7 +143,7 @@ class HubModel:
                 raise ValueError("model failed")
             draft = data.get("json")
             if not isinstance(draft, dict):
-                raise ValueError("model did not return a structured answer")
+                raise DomainError("invalid_reply", 502)
             return draft
         except (httpx.HTTPError, ValueError, TypeError):
             raise DomainError("model_unavailable", 503) from None

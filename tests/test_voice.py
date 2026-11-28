@@ -208,15 +208,18 @@ def test_owner_cue_precedes_the_classifier(voice_rig):
 
 def test_rejected_candidate_never_reaches_voice_or_audit(voice_rig):
     client, requests, _, _ = voice_rig
-    client.app.state.conversation.model.review_behavior = lambda _: {
+    model = client.app.state.conversation.model
+    model.review_behavior = lambda _: {
         "autobiography": "absent", "identity_conflict": "uncertain", "source_attribution": "absent",
     }
     settings(client).raise_for_status()
     events = live(client, speak=True, audience="third_party", lang="en")
-    assert [event["type"] for event in events] == ["lead", "error"]
-    assert events[1]["code"] == "invalid_reply"
-    assert spoken(requests) == ["You are speaking with a digital replica."]
-    assert client.get("/api/audit").json()["turns"] == []
+    assert [event["type"] for event in events] == ["lead", "reply", "voice"]
+    fallback = "You are speaking with a digital replica.\n\nI don't remember."
+    assert events[1]["reply"]["text"] == fallback
+    assert len(model.reviews) == 2 and all(review["draft"] not in fallback for review in model.reviews)
+    assert spoken(requests) == ["You are speaking with a digital replica.", fallback]
+    assert client.get("/api/audit").json()["turns"][0]["text"] == fallback
 
 
 def test_third_party_reply_keeps_disclosure_when_lead_fails_and_clone_remains_blocked(voice_rig):
