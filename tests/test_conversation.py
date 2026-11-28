@@ -7,6 +7,7 @@ import pytest
 
 from hyde_hoard import DEFAULT_PORT, display_name
 from hyde_hoard.api import create_app
+from hyde_hoard.conversation import COPY
 from hyde_hoard.errors import DomainError
 
 from .doubles import DorianDouble, ModelDouble, release_check, sheet
@@ -246,9 +247,12 @@ def test_task_classifier_takes_priority_over_a_topical_excerpt(rig):
 ADVICE_REQUEST = "Give me two practical ways to remember a new colleague's name, with one short example for each."
 
 
-@pytest.mark.parametrize("captured", json.loads(
+CAPTURED_ADVICE_DRAFTS = json.loads(
     (Path(__file__).with_name("fixtures") / "english_advice_drafts.json").read_text(encoding="utf-8")
-), ids=lambda row: f"run-{row['run']}")
+)
+
+
+@pytest.mark.parametrize("captured", CAPTURED_ADVICE_DRAFTS, ids=lambda row: f"run-{row['run']}")
 def test_counted_advice_retries_real_overlong_drafts(rig, captured):
     client, dorian, model, _ = rig
     enable(client)
@@ -269,32 +273,100 @@ def test_counted_advice_retries_real_overlong_drafts(rig, captured):
 
 
 
-_PROSE_SPLITS = {
-    1: ("Link the name", "Write the name"),
-    2: ("Use repetition", "Then write"),
-    3: ("Link the name", "Write the name"),
-    6: ("Link the name", "Say the name silently"),
-    7: ("Use repetition", "Write the name"),
-}
+_COUNTED_PROSE_CASES = [
+    *(pytest.param(ADVICE_REQUEST, "en", row["text"], id=f"historical-{row['run']}")
+      for row in CAPTURED_ADVICE_DRAFTS),
+    pytest.param(
+        "Dame dos formas prácticas de recordar un nombre, con un ejemplo corto.", "es",
+        "Repite el nombre en el saludo. Por ejemplo, di «Encantada, Ana». Vincula el nombre a "
+        "una imagen. Por ejemplo, imagina a Ana bajo un árbol. Anota el nombre después de hablar.",
+        id="historical-1-es",
+    ),
+    pytest.param(
+        "Dame dos formas prácticas de recordar un nombre, con un ejemplo corto.", "es",
+        "Asocia el nombre con algo familiar. Usa la repetición al despedirte. Por ejemplo, di «Hasta "
+        "mañana, Juan». Luego escribe el nombre junto a una nota.",
+        id="historical-2-es",
+    ),
+    pytest.param(
+        "Dame dos formas prácticas de recordar un nombre, con un ejemplo corto.", "es",
+        "Di el nombre en voz alta. Por ejemplo, saluda a Ana. Vincula el nombre con una escena familiar. "
+        "Escribe el nombre al terminar.",
+        id="historical-3-es",
+    ),
+    pytest.param(
+        "Dame dos formas prácticas de recordar un nombre, con un ejemplo corto.", "es",
+        "Repite el nombre al saludar. Vincula el nombre con una imagen fácil de recordar. "
+        "Di el nombre en silencio mientras te alejas.",
+        id="historical-6-es",
+    ),
+    pytest.param(
+        "Dame dos formas prácticas de recordar un nombre, con un ejemplo corto.", "es",
+        "Vincula el nombre con una afición. Usa la repetición para recordarlo. Por ejemplo, "
+        "pronúncialo al despedirte. Escribe el nombre en tu cuaderno.",
+        id="historical-7-es",
+    ),
+
+    pytest.param(
+        "Give me two quick tips for remembering a new colleague's name.", "en",
+        "First, repeat the name aloud. Say their name again at the end of the conversation. "
+        "Second, associate the name with a familiar image. Finally, make a note of the name.",
+        id="ordered-with-support-en",
+    ),
+    pytest.param(
+        "Dame dos buenos consejos para recordar un nombre.", "es",
+        "Primero, repite el nombre en voz alta. Úsalo de nuevo al despedirte. "
+        "Segundo, asocia el nombre a una imagen. Puedes decir: «Por último, lo he recordado». "
+        "Por último, anota el nombre.",
+        id="ordered-with-support-es",
+    ),
+    pytest.param(
+        "Give me two quick tips for remembering a new colleague's name.", "en",
+        "Repeat the name aloud. Associate the name with a familiar image. Finally, write the name down.",
+        id="closing-only-en",
+    ),
+    pytest.param(
+        "Dame dos buenos consejos para recordar un nombre.", "es",
+        "Repite el nombre en voz alta. Asocia el nombre a una imagen. Por último, anota el nombre.",
+        id="closing-only-es",
+    ),
+    pytest.param("Give me two quick tips for remembering a name.", "en",
+                 "1. Repeat the name.\n2. Imagine a picture.\n3. Write the name down.", id="numbered-text-en"),
+    pytest.param("Dame dos consejos para recordar un nombre.", "es",
+                 "1. Repite el nombre.\n2. Imagina una escena.\n3. Anota el nombre.", id="numbered-text-es"),
+]
 
 
-@pytest.mark.parametrize("captured", json.loads(
-    (Path(__file__).with_name("fixtures") / "english_advice_drafts.json").read_text(encoding="utf-8")
-), ids=lambda row: f"run-{row['run']}")
-def test_repeated_prose_overflow_keeps_the_first_two_complete_tips(rig, captured):
+@pytest.mark.parametrize(("prompt", "lang", "text"), _COUNTED_PROSE_CASES)
+@pytest.mark.parametrize("valid_retry", [False, True], ids=["invalid-retry", "structured-retry"])
+def test_counted_advice_requires_structured_items(rig, prompt, lang, text, valid_retry):
     client, _, model, _ = rig
     enable(client)
-    text = captured["text"]
-    second, excess = (text.index(marker) for marker in _PROSE_SPLITS[captured["run"]])
-    expected = f"1. {text[:second].strip()}\n2. {text[second:excess].strip()}"
-    model.behavior = lambda _: {"kind": "answer", "text": text}
+    unstructured = {"kind": "answer", "text": text}
+    items = (["Repeat the name aloud. Say it again when you leave.", "Associate the name with an image."]
+             if lang == "en" else
+             ["Repite el nombre en voz alta. Úsalo de nuevo al despedirte.", "Asocia el nombre a una imagen."])
+    retry = {"kind": "answer", "items": [*items, "Extra."]} if valid_retry else unstructured
+    drafts = iter((unstructured, retry))
+    model.behavior = lambda _: next(drafts)
 
-    result = turn(client, ADVICE_REQUEST, lang="en").raise_for_status().json()
+    response = turn(client, prompt, lang=lang).raise_for_status().json()
 
-    assert result["text"] == expected
-    assert len(model.calls) == 2
-    assert model.reviews == [{"audience": "owner", "request": ADVICE_REQUEST, "draft": expected}]
-
+    assert len(model.calls) == 2 and "draft_discards" not in response
+    if valid_retry:
+        expected = "\n".join(f"{number}. {item}" for number, item in enumerate(items, 1))
+        assert response["text"] == expected
+        assert model.reviews == [{"audience": "owner", "request": prompt, "draft": expected}]
+    else:
+        assert response["text"] == COPY[lang]["incomplete_task"]
+        assert not model.reviews
+    record = client.get("/api/audit").json()["turns"][0]
+    assert record["id"] == response["id"]
+    assert record["draft_discards"] == [
+        {"attempt": attempt, "code": "invalid_reply", "rule": "advice_list_shape"}
+        for attempt in range(1, 2 if valid_retry else 3)
+    ]
+    assert text not in json.dumps(record, ensure_ascii=False)
 
 
 def test_practical_advice_in_english_does_not_search_memories(rig):
@@ -315,7 +387,6 @@ def test_practical_advice_in_english_does_not_search_memories(rig):
 
 @pytest.mark.parametrize("invalid_items", [
     ["Confirma el objetivo."],
-    ["Confirma el objetivo.", "Acuerda el cierre.", "Añade un tercer consejo."],
     ["Confirma el objetivo.\n- Añade un tercer consejo.", "Acuerda el cierre."],
 ])
 def test_counted_advice_checks_cardinality_and_separate_entries(rig, invalid_items):
@@ -332,32 +403,57 @@ def test_counted_advice_checks_cardinality_and_separate_entries(rig, invalid_ite
 
 
 
-@pytest.mark.parametrize(("prompt", "lang", "as_text"), [
-    ("Dame 2 consejos para preparar una reunión.", "es", False),
-    ("Give me 2 tips for remembering a name.", "en", False),
-    ("Dame dos buenos consejos para preparar una reunión.", "es", True),
-    ("Dame dos consejos rápidos para preparar una reunión.", "es", False),
-    ("Give me two quick tips for remembering a name.", "en", False),
-    ("Dame dos muy buenos consejos para preparar una reunión.", "es", False),
-    ("Give me two of your best tips for remembering a name.", "en", False),
+@pytest.mark.parametrize(("prompt", "lang"), [
+    ("Dame 2 consejos para preparar una reunión.", "es"),
+    ("Give me 2 tips for remembering a name.", "en"),
+    ("Dame dos buenos consejos para preparar una reunión.", "es"),
+    ("Dame dos consejos rápidos para preparar una reunión.", "es"),
+    ("Give me two quick tips for remembering a name.", "en"),
+    ("Dame dos muy buenos consejos para preparar una reunión.", "es"),
+    ("Give me two of your best tips for remembering a name.", "en"),
 ])
-def test_advice_count_after_repeated_overflow(rig, prompt, lang, as_text):
+@pytest.mark.parametrize("extra", [[], ["Excess advice."]], ids=["exact", "overflow"])
+def test_advice_count_keeps_structured_items(rig, prompt, lang, extra):
     client, _, model, _ = rig
     enable(client)
-    items = (["Confirma el objetivo. Por ejemplo, elige un resultado claro.",
-              "Anota el siguiente paso.", "Añade otro documento."] if lang == "es" else
-             ["Repeat the name. For example, say: Nice to meet you, Sam.",
-              "Associate the name with an image.", "Write the name on a note."])
-    original = "\n".join(f"{number}. {item}" for number, item in enumerate(items, 1))
-    expected = "\n".join(original.splitlines()[:2])
-    model.behavior = lambda _: ({"kind": "answer", "text": original} if as_text
-                                else {"kind": "answer", "items": items})
+    items = (["Confirma el objetivo. Por ejemplo, elige un resultado claro.", "Anota el siguiente paso."]
+             if lang == "es" else
+             ["Repeat the name. For example, say: Nice to meet you, Sam.", "Associate the name with a picture."])
+    expected = "\n".join(f"{number}. {item}" for number, item in enumerate(items, 1))
+    model.behavior = lambda _: {"kind": "answer", "items": [*items, *extra]}
 
     response = turn(client, prompt, lang=lang).raise_for_status().json()
 
     assert response["text"] == expected and not response["evidence"]
-    assert len(model.calls) == 2
+    assert len(model.calls) == 1
     assert model.reviews == [{"audience": "owner", "request": prompt, "draft": expected}]
+    assert client.get("/api/audit").json()["turns"] == [response]
+
+
+@pytest.mark.parametrize(("raw", "rule"), [
+    ({"kind": "answer", "items": ["Confirma el objetivo."]}, "advice_list_count"),
+    ({"kind": "answer", "items": ["Confirma el objetivo.", 5]}, "advice_list_shape"),
+    ({"kind": "answer", "items": ["Confirma el objetivo.", "Acuerda el cierre:"]}, "advice_list_item"),
+    ({"kind": "answer", "items": ["Confirma el objetivo.", "Acuerda.\nHaz el seguimiento."]}, "advice_list_item"),
+    (None, "advice_model_output"),
+])
+def test_counted_advice_records_why_each_attempt_was_discarded(rig, raw, rule):
+    client, _, model, _ = rig
+    enable(client)
+
+    def invalid_list(_):
+        if raw is None:
+            raise DomainError("invalid_reply", 502)
+        return raw
+
+    model.behavior = invalid_list
+    response = turn(client, "Dame dos consejos para preparar una reunión.").raise_for_status().json()
+
+    assert response["text"] == COPY["es"]["incomplete_task"]
+    assert len(model.calls) == 2 and not model.reviews
+    assert client.get("/api/audit").json()["turns"][0]["draft_discards"] == [
+        {"attempt": attempt, "code": "invalid_reply", "rule": rule} for attempt in (1, 2)
+    ]
 
 
 @pytest.mark.parametrize(("prompt", "lang"), [

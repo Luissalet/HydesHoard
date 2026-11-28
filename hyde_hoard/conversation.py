@@ -156,16 +156,6 @@ _VAGUE_PREPARATION = {
                      r"(?: for (monday|tuesday|wednesday|thursday|friday|saturday|sunday))?"),
 }
 _ITEM_NUMBER = re.compile(r"(?<!\S)(?:\*\*)?([1-8])[.)](?:\*\*)?\s+")
-_ADVICE_LINE_NUMBER = re.compile(r"(?m)^(?:\*\*)?([1-9]\d*)[.)](?:\*\*)?[ \t]+")
-_ADVICE_QUOTES = re.compile(r'«[^»]*»|“[^”]*”|‘[^’]*’|"[^"\n]*"')
-_ADVICE_START = re.compile(
-    r"^(?:(?:first|second|third|then|next|finally|primero|segundo|tercero|luego|despues|por ultimo)[, ]+)?"
-    r"(?:add|ask|associate|attach|avoid|check|choose|close|confirm|define|draft|identify|keep|link|mark|"
-    r"note|picture|plan|prepare|record|repeat|reserve|review|say|set|share|start|use|write|"
-    r"anade|anota|asocia|asigna|busca|comprueba|confirma|define|elige|escribe|evita|identifica|"
-    r"imagina|marca|organiza|pide|planifica|prepara|recoge|registra|repite|reserva|revisa|usa|vincula)"
-    r"\s+(?!(?:it|them|this|that|eso|esto)\b)",
-)
 _SENTENCE_END = re.compile(r"(?<!\.)[.!?](?![.\w])(?:[»”\"')\]}]+)?(?=\s|$)")
 _OPEN_END = re.compile(r"(?:[,:;\-/–—]|\.{2,}|…)[\s»”\"']*$")
 _FOLLOW_UP_OFFER = re.compile(
@@ -439,47 +429,43 @@ def _complete_text(text: str, *, task: bool) -> str:
     raise DomainError("invalid_reply", 502)
 
 
+def _complete_list_item(text: str) -> bool:
+    return bool(re.search(r"[^\W\d_]", text) and re.search(r"[.!?][»”\"')*]*\s*$", text))
+
+
 def _has_numbered_items(text: str, count: int) -> bool:
     entries = list(_ITEM_NUMBER.finditer(text))
     if [int(entry[1]) for entry in entries] != list(range(1, count + 1)):
         return False
     ends = [entry.start() for entry in entries[1:]] + [len(text)]
-    return all(re.search(r"[^\W\d_]", text[entry.end():end]) and re.search(r"[.!?][»”\"')*]*\s*$", text[entry.end():end])
-               for entry, end in zip(entries, ends, strict=True))
+    return all(_complete_list_item(text[entry.end():end]) for entry, end in zip(entries, ends, strict=True))
 
 
-def _prose_advice_prefix(text: str, count: int) -> str | None:
-    # Examples can contain several sentences. Keep quotations and supporting prose with their advice.
-    quotes = list(_ADVICE_QUOTES.finditer(text))
-    offsets = [0, *(end.end() for end in _SENTENCE_END.finditer(text)
-                    if not any(quote.start() <= end.start() and end.end() < quote.end() for quote in quotes))]
-    starts = [offset for offset in offsets if _ADVICE_START.match(_normalized_output(text[offset:]))]
-    if len(starts) < count or starts[0] != 0:
-        return None
-    ends = starts[1:count + 1]
-    if len(ends) < count:
-        ends.append(len(text))
-    return "\n".join(f"{number}. {' '.join(text[start:end].split())}"
-                     for number, (start, end) in enumerate(zip(starts[:count], ends, strict=True), 1))
+def _counted_advice_draft(raw, count: int) -> Draft:
+    items = raw.get("items") if isinstance(raw, dict) else None
+    if not isinstance(items, list):
+        raise DomainError("advice_list_shape", 502)
+    if len(items) < count:
+        raise DomainError("advice_list_count", 502)
+    try:
+        advice = CountedAdviceDraft.model_validate({**raw, "items": items[:count]})
+    except ValidationError:
+        raise DomainError("advice_list_shape", 502) from None
+    if advice.kind == "memory":
+        raise DomainError("advice_list_shape", 502)
 
-
-def _counted_advice_draft(raw, count: int, *, allow_extra: bool) -> Draft:
-    if allow_extra and isinstance(raw, dict):
-        if isinstance(raw.get("items"), list):
-            raw = {**raw, "items": raw["items"][:count]}
-        elif raw.keys() == {"kind", "text"}:
-            draft = Draft.model_validate(raw)
-            entries = list(_ADVICE_LINE_NUMBER.finditer(draft.text))
-            if (len(entries) >= count and entries[0].start() == 0
-                    and [int(entry[1]) for entry in entries] == list(range(1, len(entries) + 1))):
-                end = entries[count].start() if len(entries) > count else len(draft.text)
-                return draft.model_copy(update={"text": draft.text[:end].rstrip()})
-            if not entries and (prefix := _prose_advice_prefix(draft.text, count)) is not None:
-                return draft.model_copy(update={"text": prefix})
-    advice = CountedAdviceDraft.model_validate(raw)
-    if any(len(item.splitlines()) != 1 for item in advice.items):
-        raise DomainError("invalid_reply", 502)
-    text = "\n".join(f"{number}. {item}" for number, item in enumerate(advice.items, 1))
+    complete = []
+    for item in advice.items:
+        if len(item.splitlines()) != 1:
+            raise DomainError("advice_list_item", 502)
+        try:
+            item = _complete_text(item.strip(), task=True)
+        except DomainError:
+            raise DomainError("advice_list_item", 502) from None
+        if not _complete_list_item(item):
+            raise DomainError("advice_list_item", 502)
+        complete.append(item)
+    text = "\n".join(f"{number}. {item}" for number, item in enumerate(complete, 1))
     return Draft(kind=advice.kind, text=text)
 
 
@@ -538,6 +524,10 @@ class TurnTiming:
                                      "text_ready", "first_audio", "first_reply_audio"))
         self._lock = RLock()
         self._turn_id = None
+        self._draft_discards = []
+
+    def discard_draft(self, attempt: int, rule: str) -> None:
+        self._draft_discards.append({"attempt": attempt, "code": "invalid_reply", "rule": rule})
 
     @contextmanager
     def measure(self, stage):
@@ -552,7 +542,8 @@ class TurnTiming:
         with self._lock:
             self.values["text_ready"] = round((perf_counter() - self.started) * 1000, 1)
             record["timings_ms"] = dict(self.values)
-            self.audit.add(record)
+            audited = {**record, "draft_discards": self._draft_discards} if self._draft_discards else record
+            self.audit.add(audited)
             self._turn_id = record["id"]
 
     def heard(self, *, lead):
@@ -802,7 +793,7 @@ class Conversation:
         return self.model.draft(messages, schema, **{**options, "timeout_s": 6})
 
     def _draft(self, turn: Turn, sheet: dict, generation: int, timing: TurnTiming, *,
-               task: bool, allow_extra_advice: bool = False) -> Draft:
+               task: bool, attempt: int) -> Draft:
         self._check(generation)
         payload = {"request": turn.message, "intent": turn.intent, "lang": turn.lang, "traits": sheet["traits"]}
         normalized_request = _normalized_output(turn.message).strip("¿?¡!. ")
@@ -838,8 +829,9 @@ class Conversation:
             schema = CountedAdviceDraft
             instructions = SYSTEM + "\n\n" + TASK_DRAFT
             instructions += (
-                f"\nOutput kind and exactly {count} items. Each item is one distinct piece of advice on a single line. "
-                "Keep the requested example with its item. Hyde adds the numbering. Stop after the final item."
+                f"\nReturn a JSON object with kind and an items array of exactly {count} strings. "
+                "Put one complete, unnumbered piece of advice in each string on a single line. "
+                "Keep examples and supporting sentences inside their item. Do not return a text field."
             )
         elif task:
             instructions += "\n\n" + TASK_DRAFT
@@ -855,25 +847,35 @@ class Conversation:
         output_schema = schema.model_json_schema()
         if schema is CountedAdviceDraft:
             output_schema["properties"]["items"].update(minItems=count, maxItems=count)
-        with timing.measure("generation"):
-            raw = self._model_call(generation, [
-                {"role": "system", "content": instructions},
-                {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-            ], output_schema, **({"max_tokens": 700, "effort": "off"} if task else {}))
-        if isinstance(raw, dict) and raw.get("kind") == "memory" and (
+        try:
+            with timing.measure("generation"):
+                raw = self._model_call(generation, [
+                    {"role": "system", "content": instructions},
+                    {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+                ], output_schema, **({"max_tokens": 700, "effort": "off"} if task else {}))
+        except DomainError as exc:
+            if schema is CountedAdviceDraft and exc.code == "invalid_reply":
+                timing.discard_draft(attempt, "advice_model_output")
+            raise
+        if schema is CountedAdviceDraft:
+            try:
+                draft = _counted_advice_draft(raw, count)
+            except DomainError as exc:
+                timing.discard_draft(attempt, exc.code)
+                raise DomainError("invalid_reply", 502) from None
+        elif isinstance(raw, dict) and raw.get("kind") == "memory" and (
             turn.audience == "owner" or raw.get("text") == ""
         ):
             return Draft(kind="memory", text="")
-        try:
-            if schema is CountedAdviceDraft:
-                draft = _counted_advice_draft(raw, count, allow_extra=allow_extra_advice)
-            elif minutes is None:
-                draft = Draft.model_validate(raw)
-            else:
-                plan = TimedPlanDraft.model_validate(raw)
-                draft = Draft(kind=plan.kind, text=_timed_plan_text(plan, minutes, count, closing, fixed_blocks))
-        except ValidationError:
-            raise DomainError("invalid_reply", 502) from None
+        else:
+            try:
+                if minutes is None:
+                    draft = Draft.model_validate(raw)
+                else:
+                    plan = TimedPlanDraft.model_validate(raw)
+                    draft = Draft(kind=plan.kind, text=_timed_plan_text(plan, minutes, count, closing, fixed_blocks))
+            except ValidationError:
+                raise DomainError("invalid_reply", 502) from None
         if not draft.text:
             raise DomainError("invalid_reply", 502)
         normalized = _normalized_output(draft.text)
@@ -890,7 +892,7 @@ class Conversation:
                 lambda match: match["prefix"] + "propón" if match["prefix"] else match[0], text,
             )
         draft = draft.model_copy(update={"text": text})
-        if count is not None and draft.kind != "memory" and not _has_numbered_items(draft.text, count):
+        if count is not None and schema is not CountedAdviceDraft and not _has_numbered_items(draft.text, count):
             raise DomainError("invalid_reply", 502)
         assessment = self._assess_release(turn, {"request": turn.message, "draft": draft.text}, generation, timing)
         if draft.kind == "memory" or local_memory or assessment.autobiography == "present":
@@ -904,8 +906,8 @@ class Conversation:
         return draft
 
     def _generate_reply(self, turn: Turn, sheet: dict, generation: int, timing: TurnTiming, *,
-                        task: bool, allow_extra_advice: bool) -> Draft:
-        draft = self._draft(turn, sheet, generation, timing, task=task, allow_extra_advice=allow_extra_advice)
+                        task: bool, attempt: int) -> Draft:
+        draft = self._draft(turn, sheet, generation, timing, task=task, attempt=attempt)
         if task and draft.kind == "memory":
             raise DomainError("invalid_reply", 502)
         return draft
@@ -954,7 +956,7 @@ class Conversation:
         chosen = extracts[:3] if open_profile else _chosen_extracts(decision, extracts)
         if not chosen and decision.memory_request == "absent":
             candidate = _retry_rejected_reply(lambda retry: self._generate_reply(
-                turn, sheet, generation, timing, task=decision.task_request, allow_extra_advice=retry,
+                turn, sheet, generation, timing, task=decision.task_request, attempt=2 if retry else 1,
             ))
             if candidate is None:
                 if decision.task_request:
