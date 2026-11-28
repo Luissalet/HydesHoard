@@ -360,6 +360,50 @@ def test_timed_meeting_retries_when_no_time_remains_for_the_closing_block(rig):
     assert [review["draft"] for review in model.reviews] == [expected]
 
 
+def test_fixed_seven_minute_blocks_leave_one_minute_to_close(rig):
+    client, _, model, _ = rig
+    enable(client)
+    actions = (
+        "Aclara el objetivo.", "Presenta al equipo.", "Escucha al cliente.", "Anota sus restricciones.",
+        "Compara las opciones.", "Destaca los riesgos.", "Acordad las responsabilidades.", "Fija el siguiente paso.",
+    )
+    drafts = iter((actions[:-2] + actions[-1:], actions))
+    model.behavior = lambda _: {"kind": "answer", "blocks": [
+        {"minutes": 7, "action": action} for action in next(drafts)
+    ]}
+    request = ("Ayúdame a preparar una reunión de 50 minutos: haz bloques consecutivos de 7 minutos "
+               "y usa el minuto sobrante para acordar el siguiente paso.")
+
+    answer = turn(client, request).raise_for_status().json()
+
+    assert answer["text"].splitlines() == [
+        f"{start}–{min(start + 7, 50)} min · {action}" for start, action in zip(range(0, 50, 7), actions, strict=True)
+    ]
+    assert len(model.calls) == 2
+
+
+def test_fixed_blocks_keep_an_explicit_closing_in_a_revision(rig):
+    client, _, model, _ = rig
+    enable(client)
+    correction = "Corrijo lo anterior: hazla de 50 minutos en bloques de 7 minutos y deja 8 para el cierre."
+    previous = {"request": "Ayúdame a preparar una reunión de 20 minutos.", "answer": "Acuerda fechas con el cliente."}
+    actions = ("Aclara el objetivo.", "Presenta al equipo.", "Escucha al cliente.", "Anota sus restricciones.",
+               "Compara las opciones.", "Destaca los riesgos.", "Acuerda fechas con el cliente.")
+    model.behavior = lambda _: {"kind": "answer", "blocks": [
+        {"minutes": minutes, "action": action}
+        for minutes, action in zip((7, 7, 7, 7, 7, 7, 8), actions, strict=True)
+    ]}
+
+    answer = turn(client, correction, previous=previous).raise_for_status().json()
+
+    ranges = ("0–7", "7–14", "14–21", "21–28", "28–35", "35–42", "42–50")
+    assert answer["text"].splitlines() == [
+        f"{bounds} min · {action}" for bounds, action in zip(ranges, actions, strict=True)
+    ]
+    assert len(model.calls) == 1 and model.calls[0]["previous"] == previous
+    assert model.reviews[-1]["draft"] == answer["text"]
+
+
 def test_correction_revises_the_previous_agenda_and_keeps_five_minutes_for_closing(rig):
     client, _, model, _ = rig
     enable(client)

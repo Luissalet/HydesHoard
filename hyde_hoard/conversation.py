@@ -133,6 +133,10 @@ _REVISION_REQUEST = re.compile(
 )
 _REVISION_MINUTES = re.compile(r"\b(?:hazl[oa] de|make it) ([1-9][0-9]{0,2}) (?:minutos?|minutes?)\b")
 _CLOSING_MINUTES = re.compile(r"\b(?:deja|reserva) ([1-9][0-9]{0,2})(?: minutos?)? para el cierre\b")
+_FIXED_BLOCK_MINUTES = re.compile(
+    r"\bbloques(?: consecutivos)? de ([1-9][0-9]{0,2}) minutos?\b|"
+    r"\b([1-9][0-9]{0,2})[- ]minute blocks\b",
+)
 _VAGUE_PREPARATION = {
     "es": re.compile(r"(?:ayudame a preparar|preparame|prepara) (eso|esto)"
                      r"(?: para el (lunes|martes|miercoles|jueves|viernes|sabado|domingo))?"),
@@ -347,8 +351,23 @@ def _preparation_question(turn: Turn, normalized: str) -> str | None:
     return COPY[turn.lang]["clarify_preparation"].format(when=when, reference=reference)
 
 
-def _timed_plan_text(plan: TimedPlanDraft, minutes: int, count: int | None, closing: int | None) -> str:
+def _fixed_block_lengths(normalized: str, minutes: int, closing: int | None) -> tuple[int, ...]:
+    match = _FIXED_BLOCK_MINUTES.search(normalized)
+    if not match:
+        return ()
+    width = int(match[1] or match[2])
+    available = minutes - (closing or 0)
+    if available <= 0:
+        raise DomainError("invalid_reply", 502)
+    blocks = tuple(min(width, available - start) for start in range(0, available, width))
+    return blocks + (closing,) if closing is not None else blocks
+
+
+def _timed_plan_text(plan: TimedPlanDraft, minutes: int, count: int | None, closing: int | None,
+                     fixed_blocks: tuple[int, ...]) -> str:
     if count is not None and len(plan.blocks) != count:
+        raise DomainError("invalid_reply", 502)
+    if fixed_blocks and len(plan.blocks) != len(fixed_blocks):
         raise DomainError("invalid_reply", 502)
     start = 0
     lines = []
@@ -358,7 +377,9 @@ def _timed_plan_text(plan: TimedPlanDraft, minutes: int, count: int | None, clos
             raise DomainError("invalid_reply", 502)
         # The closing block occupies the remaining budget, so rounding cannot leave a gap.
         end = start + block.minutes
-        if index == len(plan.blocks):
+        if fixed_blocks:
+            end = start + fixed_blocks[index - 1]
+        elif index == len(plan.blocks):
             end = minutes
         elif closing is not None and index == len(plan.blocks) - 1:
             end = minutes - closing
@@ -734,9 +755,15 @@ class Conversation:
                 closing = int(closing_match[1]) if closing_match else None
         schema = Draft
         instructions = SYSTEM + "\n" + DRAFT_OUTPUT
+        fixed_blocks = ()
         if minutes is not None:
             schema = TimedPlanDraft
             instructions = SYSTEM + "\n\n" + TIMED_PLAN_DRAFT.format(minutes=minutes)
+            fixed_blocks = _fixed_block_lengths(normalized_request, minutes, closing)
+            if fixed_blocks:
+                durations = ", ".join(map(str, fixed_blocks))
+                instructions += (f"\nReturn exactly {len(fixed_blocks)} blocks with these durations, in order: "
+                                 f"{durations}. Use the last block for the closing action.")
             if count is not None:
                 instructions += f"\nReturn exactly {count} blocks. Hyde adds the numbering."
             if closing is not None:
@@ -766,7 +793,7 @@ class Conversation:
                 draft = Draft.model_validate(raw)
             else:
                 plan = TimedPlanDraft.model_validate(raw)
-                draft = Draft(kind=plan.kind, text=_timed_plan_text(plan, minutes, count, closing))
+                draft = Draft(kind=plan.kind, text=_timed_plan_text(plan, minutes, count, closing, fixed_blocks))
         except ValidationError:
             raise DomainError("invalid_reply", 502) from None
         if not draft.text:
