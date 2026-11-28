@@ -162,6 +162,65 @@ def test_known_memory_is_literal_and_audience_bound(rig):
     assert third["disclosed"] and not model.calls
 
 
+def _documented_preferences(dorian):
+    work = "Prefiero organizar el trabajo con objetivos claros y libertad para decidir."
+    rest = "Cuando necesito descansar, prefiero caminar por una ruta tranquila."
+    owner = sheet("owner", phrase=rest)
+    visitor = sheet("third_party")
+    criterion = {
+        "id": "work-criterion", "kind": "criterion", "text": work, "confidence": "moderate",
+        "evidence": [{"source_id": "shared-work", "card_id": "work-card", "origin": "owner_text"}],
+    }
+    owner["traits"].insert(0, deepcopy(criterion))
+    visitor["traits"] = [criterion]
+    dorian.sheets.update(owner=owner, third_party=visitor)
+    work_quote = {"kind": "owner_statement", "claim_id": "work-claim", "source_id": "shared-work", "quote": work}
+    rest_quote = {"kind": "owner_statement", "claim_id": "rest-claim", "source_id": "demo-source-owner", "quote": rest}
+    for audience in ("owner", "third_party"):
+        dorian.memories[(audience, "organizar objetivos prefiero")] = [
+            {**work_quote, "source_id": "different-source"}, work_quote,
+        ]
+    dorian.memories[("owner", "descansar tranquila necesito")] = [rest_quote]
+    return work, rest
+
+
+def test_recall_uses_only_relevant_archive_excerpts(rig):
+    client, dorian, model, _ = rig
+    enable(client)
+    work, rest = _documented_preferences(dorian)
+    model.classify_behavior = lambda _: {"memory_request": "uncertain", "relevant_extracts": [1, 99]}
+    result = turn(client, "¿Cómo afrontas un encargo nuevo?", audience="third_party").raise_for_status().json()
+    assert [item["source_id"] for item in result["evidence"]] == ["shared-work"]
+    assert result["disclosed"] and work in result["text"] and rest not in result["text"]
+    assert model.classifications == [{"request": "¿Cómo afrontas un encargo nuevo?", "extracts": {"1": work}}]
+    assert model.reviews == [{"audience": "third_party", "literal_quotes": [work]}]
+    assert ("recall_persona_memory", "third_party", {"query": "organizar objetivos prefiero"}) in dorian.calls
+
+    dorian.calls.clear()
+    model.classify_behavior = lambda _: {"memory_request": "present", "relevant_extracts": []}
+    absent = turn(client, "¿Cómo se llamaba tu compañera?").raise_for_status().json()
+    assert absent["text"] == "No lo recuerdo." and absent["evidence"] == []
+    assert all(tool != "recall_persona_memory" for tool, _, _ in dorian.calls)
+
+
+@pytest.mark.parametrize("request_text", [
+    "Háblame un poco de ti.",
+    "Acabamos de conocernos, ¿cómo te presentarías?",
+    "Preséntate en un par de frases, como si acabáramos de conocernos.",
+])
+def test_open_introduction_cites_documented_memories_by_audience(rig, request_text):
+    client, dorian, model, _ = rig
+    enable(client)
+    work, rest = _documented_preferences(dorian)
+    owner = turn(client, request_text).raise_for_status().json()
+    third = turn(client, request_text, audience="third_party").raise_for_status().json()
+    assert [item["quote"] for item in owner["evidence"]] == [work, rest]
+    assert [item["quote"] for item in third["evidence"]] == [work]
+    assert third["disclosed"] and rest not in third["text"]
+    assert not model.classifications and not model.calls
+    assert model.reviews == [{"audience": "third_party", "literal_quotes": [work]}]
+
+
 def test_revocation_between_turns_stops_future_use(rig):
     client, dorian, model, _ = rig
     enable(client)

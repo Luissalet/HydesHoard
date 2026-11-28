@@ -38,6 +38,7 @@ class InputCheck(StrictModel):
     recall_queries: list[Annotated[str, Field(min_length=3, max_length=100)]] = Field(
         default_factory=list, max_length=3,
     )
+    relevant_extracts: list[Annotated[int, Field(ge=1)]] = Field(default_factory=list, max_length=3)
 
 
 Finding = Literal["present", "absent", "uncertain"]
