@@ -733,6 +733,30 @@ def test_release_discard_records_reason_attempts_and_transport(rig, mode, expect
                 assert entry["verdict"] == release_check(autobiography="uncertain")
 
 
+@pytest.mark.parametrize("structured", [True, False])
+def test_release_http_503_keeps_retry_and_records_a_structured_timeout(rig, structured):
+    client, _, _, conversation = rig
+    enable(client)
+
+    def hub(request):
+        title = json.loads(request.content)["json"]["title"]
+        if title == "Draft":
+            return httpx.Response(200, json={"ok": True, "json": {"kind": "answer", "text": "Define un objetivo."}})
+        assert title == "ReleaseCheck"
+        return (httpx.Response(503, json={"ok": False, "error": "timeout"}) if structured
+                else httpx.Response(503, text="Malformed synthetic error body"))
+
+    conversation.model = HubModel("http://127.0.0.1:17942", None, httpx.MockTransport(hub))
+    response = turn(client, "Dame ideas para una reunión breve.")
+
+    assert response.status_code == 503 and response.json()["code"] == "model_unavailable"
+    _, attempt, code, rule, calls = _release_discards(conversation).pop()
+    assert (attempt, code, rule) == (1, "model_unavailable", "model_response")
+    assert len(calls) == 2
+    assert [(call["http_status"], call["timed_out"]) for call in calls] == [(503, structured)] * 2
+
+
+
 def test_release_discard_trace_does_not_store_request_draft_or_provider_text(rig, tmp_path):
     client, _, _, conversation = rig
     enable(client)

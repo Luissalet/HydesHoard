@@ -1,6 +1,6 @@
 """Local transports with separate credentials and no service autostart."""
 
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from ipaddress import ip_address
@@ -210,6 +210,9 @@ class HubModel:
             if call is not None:
                 call.http_status = response.status_code
                 call.timed_out = response.status_code in (408, 504)
+                if response.is_error:
+                    with suppress(ValueError):
+                        call.read_completion(response.json())
             if response.status_code == 401:
                 raise DomainError("hub_authorization_required", 503)
             response.raise_for_status()
