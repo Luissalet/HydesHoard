@@ -245,6 +245,7 @@ def test_task_classifier_takes_priority_over_a_topical_excerpt(rig):
 @pytest.mark.parametrize("tail", [
     " Define tu objetivo de la reunión en una frase (",
     " Al cerrar, pide a la otra parte que",
+    " ¿Quieres que prepare un guion de preguntas?",
 ])
 def test_meeting_draft_is_reviewed_and_published_only_through_its_last_complete_sentence(rig, tail):
     client, _, model, _ = rig

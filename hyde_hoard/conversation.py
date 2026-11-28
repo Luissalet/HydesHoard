@@ -120,6 +120,9 @@ _ITEM_REQUEST = re.compile(
 _ITEM_NUMBER = re.compile(r"(?<!\S)(?:\*\*)?([1-8])[.)](?:\*\*)?\s+")
 _SENTENCE_END = re.compile(r"(?<!\.)[.!?](?![.\w])(?:[»”\"')\]}]+)?(?=\s|$)")
 _OPEN_END = re.compile(r"(?:[,:;\-/–—]|\.{2,}|…)[\s»”\"']*$")
+_FOLLOW_UP_OFFER = re.compile(
+    r"(?<=\.)\s+(?:¿(?:quieres|te gustar[ií]a) que|would you like me to|do you want me to)\b[^?]*\?$", re.I,
+)
 _QUESTION_START = re.compile(
     r"^(?:¿|(?:(?:a|de|en) )?(?:qu[eé]|c[oó]mo|d[oó]nde|cu[aá]l|qui[eé]n|cu[aá]ndo|"
     r"what|how|where|which|who|when)\b)", re.I,
@@ -159,10 +162,11 @@ Carry out requests for practical help or a deliverable, for example ideas, an ex
 Use the samples for style only. Do not replace a requested deliverable with a remembered preference.
 If intent is explicitly opinion or inference, use that kind unless this is really a memory request.
 Output only the structured kind and text. The application handles disclosure, labels and sourced memories."""
-TASK_DRAFT = """Start with the requested deliverable. Skip the preamble and restatement.
-Cover all requested items and constraints before adding an optional detail. Prefer short, concrete sentences.
-For plans, give usable steps and a clear close when relevant. Normally use at most 140 words, unless the user
-asks for a different length or format. Finish each sentence and end the response cleanly."""
+TASK_DRAFT = """Give the requested deliverable immediately. Use short, concrete sentences and cover every
+requested part. For a timed plan, give the agenda with durations and a closing action. For a routine task,
+aim for 60 to 100 words in total unless the user asks for another length. Skip the preamble, restatement,
+process commentary and follow-up offers. Finish the final sentence with a period unless the requested
+format requires a different ending."""
 CLASSIFY_TASK = """Set task_request true when the user wants you to do something such as give ideas,
 explain a general topic, suggest options, write, plan, or organize. A practical request remains a task
 when its subject overlaps with an excerpt. Personal questions that only ask what the person normally
@@ -271,6 +275,8 @@ def _requested_items(normalized: str) -> int | None:
 
 
 def _complete_text(text: str, *, task: bool) -> str:
+    if task:
+        text = _FOLLOW_UP_OFFER.sub("", text)
     groups = ("()", "[]", "{}")
     open_group = any(text.count(left) > text.count(right) for left, right in groups)
     ends = list(_SENTENCE_END.finditer(text))
@@ -619,9 +625,9 @@ class Conversation:
         if task:
             instructions += "\n\n" + TASK_DRAFT
         if count is not None:
-            instructions += (f"\nDeliver exactly {count} numbered entries, starting each with its number "
-                             "and a period, on a separate line. Give each entry a concrete action or example "
-                             "and finish it with a sentence. Start immediately with entry 1.")
+            instructions += (f"\nDeliver exactly {count} numbered entries, each on a separate line and "
+                             "starting with its number and a period. Use one short, complete sentence with "
+                             "a concrete action or example per entry. Start with entry 1 and stop after the final entry.")
         with timing.measure("generation"):
             raw = self._model_call(generation, [
                 {"role": "system", "content": instructions},
