@@ -39,6 +39,11 @@ class InputCheck(StrictModel):
         default_factory=list, max_length=3,
     )
     relevant_extracts: list[Annotated[int, Field(ge=1)]] = Field(default_factory=list, max_length=3)
+    specific_fact: bool = False
+
+
+class FactCheck(StrictModel):
+    supported_quotes: list[Annotated[int, Field(ge=1)]] = Field(max_length=3)
 
 
 Finding = Literal["present", "absent", "uncertain"]
