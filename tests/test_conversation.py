@@ -885,6 +885,90 @@ def test_fixed_seven_minute_blocks_leave_one_minute_to_close(rig):
     assert len(model.calls) == 2
 
 
+def test_requested_timed_agenda_retries_extra_blocks_and_paints_the_closing(rig):
+    client, _, model, _ = rig
+    enable(client)
+    request = ("Ayúdame a preparar una reunión de 25 minutos. Haz 3 tramos consecutivos de 6 minutos "
+               "y un tramo separado del minuto 18 al 25 para cerrar. Empieza la última acción con «Cierre:».")
+    work = ("Define el objetivo.", "Compara las alternativas.", "Asigna responsabilidades.")
+    duplicate_close = "Minuto 18-25: Cierre: Acordad el siguiente paso."
+    drafts = iter((
+        [(6, action) for action in work] + [(1, "Resume lo tratado."), (6, duplicate_close)],
+        list(zip((1, 8, 3), work, strict=True)) + [(13, duplicate_close)],
+    ))
+    model.behavior = lambda _: {"kind": "answer", "blocks": [
+        {"minutes": minutes, "action": action} for minutes, action in next(drafts)
+    ]}
+
+    response = turn(client, request).raise_for_status().json()
+
+    expected = ("0–6 min · Define el objetivo.\n6–12 min · Compara las alternativas.\n"
+                "12–18 min · Asigna responsabilidades.\n18–25 min · Cierre: Acordad el siguiente paso.")
+    assert response["text"] == expected
+    assert len(model.calls) == 2
+    assert [review["draft"] for review in model.reviews] == [expected]
+
+
+def test_one_minute_work_block_is_rejected_before_release(rig):
+    client, _, model, _ = rig
+    enable(client)
+    model.behavior = lambda _: {"kind": "answer", "blocks": [
+        {"minutes": 1, "action": "Explica el objetivo."},
+        {"minutes": 19, "action": "Acuerda el siguiente paso."},
+    ]}
+
+    response = turn(client, "Ayúdame a preparar una reunión de 20 minutos.").raise_for_status().json()
+
+    assert response["text"] == COPY["es"]["incomplete_task"]
+    assert len(model.calls) == 2 and not model.reviews
+    assert client.get("/api/audit").json()["turns"][0]["draft_discards"] == [
+        {"attempt": attempt, "code": "invalid_reply", "rule": "draft_agenda"} for attempt in (1, 2)
+    ]
+
+
+@pytest.mark.parametrize(("lang", "request_text", "actions"), [
+    ("es", "Ayúdame a preparar una reunión de 20 minutos. Dedica el primer minuto a presentar el objetivo.",
+     ("Presenta el objetivo.", "Debate las propuestas.", "Acordad el siguiente paso.")),
+    ("en", "Help me prepare a 20-minute meeting. Spend the first minute on the objective.",
+     ("Present the objective.", "Discuss the proposals.", "Agree on the next step.")),
+])
+def test_timed_agenda_keeps_an_explicit_first_minute(rig, lang, request_text, actions):
+    client, _, model, _ = rig
+    enable(client)
+    model.behavior = lambda _: {"kind": "answer", "blocks": [
+        {"minutes": minutes, "action": action}
+        for minutes, action in zip((1, 18, 1), actions, strict=True)
+    ]}
+
+    response = turn(client, request_text, lang=lang).raise_for_status().json()
+
+    expected = "\n".join(f"{bounds} min · {action}"
+                         for bounds, action in zip(("0–1", "1–19", "19–20"), actions, strict=True))
+    assert response["text"] == expected
+    assert len(model.calls) == 1
+    assert [review["draft"] for review in model.reviews] == [expected]
+
+
+def test_timed_agenda_closing_removes_the_interval_with_a_period(rig):
+    client, _, model, _ = rig
+    enable(client)
+    request_text = ("Ayúdame a preparar una reunión de 50 minutos. Haz 6 tramos consecutivos de 7 minutos "
+                    "y un tramo separado del minuto 42 al 50 para cerrar. "
+                    "Empieza la última acción con «Cierre:».")
+    actions = ("Aclara el objetivo.", "Presenta al equipo.", "Escucha las propuestas.", "Anota las dudas.",
+               "Compara las opciones.", "Reparte las tareas.")
+    model.behavior = lambda _: {"kind": "answer", "blocks": [
+        *({"minutes": 7, "action": action} for action in actions),
+        {"minutes": 8, "action": "Cierre: 42–50 min. Acordar el siguiente paso y su responsable."},
+    ]}
+
+    response = turn(client, request_text).raise_for_status().json()
+
+    assert response["text"].splitlines()[-1] == "42–50 min · Cierre: Acordar el siguiente paso y su responsable."
+    assert len(model.calls) == 1
+    assert [review["draft"] for review in model.reviews] == [response["text"]]
+
+
 def test_fixed_blocks_keep_an_explicit_closing_in_a_revision(rig):
     client, _, model, _ = rig
     enable(client)
