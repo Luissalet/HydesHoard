@@ -40,6 +40,7 @@ class InputCheck(StrictModel):
     )
     relevant_extracts: list[Annotated[int, Field(ge=1)]] = Field(default_factory=list, max_length=3)
     specific_fact: bool = False
+    task_request: bool = False
 
 
 class FactCheck(StrictModel):
