@@ -9,10 +9,11 @@ import uvicorn
 from . import DEFAULT_PORT
 from .api import create_app
 from .clients import production_clients
+from .voice import Voice
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Start the local written double.")
+    parser = argparse.ArgumentParser(description="Start the local digital double.")
     parser.add_argument("--port", type=int, default=int(os.environ.get("HYDE_PORT", str(DEFAULT_PORT))))
     parser.add_argument("--data-dir", type=Path, default=Path(os.environ.get(
         "HYDE_DATA_DIR", str(Path(__file__).resolve().parent.parent / "data"),
@@ -22,7 +23,8 @@ def main() -> int:
     dorian, model = production_clients()
     configured_token = os.environ.get("HYDE_TOKEN_FILE")
     app = create_app(args.data_dir, port=args.port, dorian=dorian, model=model,
-                     token_file=Path(configured_token) if configured_token else None)
+                     token_file=Path(configured_token) if configured_token else None,
+                     voice=Voice.from_env(args.data_dir))
     uvicorn.run(app, host="127.0.0.1", port=args.port)
     return 0
 

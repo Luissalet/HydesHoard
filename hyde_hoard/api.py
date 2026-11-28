@@ -6,8 +6,9 @@ from secrets import token_urlsafe
 from typing import Any
 
 from fastapi import Depends, FastAPI, Query, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import Field, ValidationError
 
@@ -20,6 +21,7 @@ from .hoard_link.guard import install_guard
 from .hoard_link.tokens import read_or_create_token
 from .models import Language, StrictModel, Switch, TrialInput, TrialReview, Turn, UndoTrial
 from .trials import Trials
+from .voice import MAX_RECORDING_BYTES, RECORDING_SUFFIXES, Voice, VoiceSettings
 
 PACKAGE = Path(__file__).resolve().parent
 
@@ -38,6 +40,10 @@ class TrialRef(StrictModel):
     id: str = Field(pattern="^[a-f0-9]{32}$")
 
 
+class VoiceCancel(StrictModel):
+    undo_token: str = Field(pattern="^[a-f0-9]{32}$")
+
+
 class NoArguments(StrictModel):
     pass
 
@@ -47,12 +53,13 @@ class DemoTrial(StrictModel):
 
 
 def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=None, token: str | None = None,
-               token_file: Path | None = None) -> FastAPI:
+               token_file: Path | None = None, voice: Voice | None = None) -> FastAPI:
     app = FastAPI(title=display_name(), version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
     install_guard(app, port_getter=lambda: port, strict_ports=True)
     owner_session = token_urlsafe(32)
     agent_token = token or read_or_create_token(token_file or data_dir / "mcp-token")
     conversation = Conversation(dorian or DorianTools(None), model, Audit(data_dir / "audit.sqlite3"))
+    voice = voice if voice is not None else Voice(data_dir / "voice-settings.json")
     trials = Trials()
     app.state.conversation = conversation
 
@@ -89,6 +96,13 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
         if not given.isascii() or not compare_digest(given, expected):
             raise DomainError("agent_unauthorized", 401)
 
+    def voice_channel(request: Request) -> str:
+        if request.headers.get("Authorization"):
+            agent(request)
+            return "agent"
+        owner(request)
+        return "browser"
+
     @app.get("/")
     def index():
         return FileResponse(PACKAGE / "static" / "index.html", headers={"Cache-Control": "no-store"})
@@ -108,7 +122,7 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
         return {"service": SERVICE, "version": __version__, "name": display_name()}
 
     def status() -> dict:
-        return {"name": display_name(), **conversation.status()}
+        return {"name": display_name(), **conversation.status(), "voice": voice.status()}
 
     @app.get("/api/session")
     def session():
@@ -120,9 +134,47 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
     def switch(data: Switch):
         return conversation.enable(data.enabled)
 
+    def deliver(data: Turn, channel: str) -> dict:
+        result = conversation.reply(data)
+        if data.speak:
+            result["voice"] = voice.queue(data, result, channel)
+            if channel == "agent" and "job_id" in result["voice"]:
+                for key in ("stream_url", "cancel_url"):
+                    result["voice"][key] = f"http://127.0.0.1:{port}" + result["voice"][key]
+        return result
+
     @app.post("/api/reply", dependencies=[Depends(owner)])
     def reply(data: Turn):
-        return conversation.reply(data)
+        return deliver(data, "browser")
+
+    @app.put("/api/voice/settings", dependencies=[Depends(owner)])
+    def voice_settings(data: VoiceSettings):
+        return voice.save(data)
+
+    @app.post("/api/voice/transcribe", dependencies=[Depends(owner)])
+    async def voice_transcribe(request: Request, lang: Language = Query("es")):
+        if not conversation.status()["enabled"]:
+            raise DomainError("disabled", 409)
+        mime = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+        if mime not in RECORDING_SUFFIXES:
+            raise DomainError("invalid_recording", 415)
+        recording = bytearray()
+        async for chunk in request.stream():
+            if len(recording) + len(chunk) > MAX_RECORDING_BYTES:
+                raise DomainError("recording_too_large", 413)
+            recording.extend(chunk)
+        if not recording:
+            raise DomainError("invalid_recording", 422)
+        text = await run_in_threadpool(voice.transcribe, bytes(recording), mime, lang)
+        return {"text": text}
+
+    @app.get("/api/voice/jobs/{job_id}/stream")
+    def voice_stream(job_id: str, channel: str = Depends(voice_channel)):
+        return StreamingResponse(voice.stream(voice.job(job_id, channel)), media_type="application/x-ndjson")
+
+    @app.delete("/api/voice/jobs/{job_id}")
+    def voice_cancel(job_id: str, channel: str = Depends(voice_channel)):
+        return voice.cancel(job_id, channel)
 
     @app.get("/api/audit", dependencies=[Depends(owner)])
     def audit(limit: int = Query(25, ge=1, le=100)):
@@ -149,9 +201,11 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
         return trials.undo(data.undo_token)
 
     tools = {
-        "hyde_status": (NoArguments, lambda _: status(), True, "Read the written double's local switch and demo scope."),
-        "hyde_reply": (Turn, conversation.reply, False,
-                       "Return a written reply, its evidence and synthetic audio policy. Records the delivered text locally."),
+        "hyde_status": (NoArguments, lambda _: status(), True, "Read the owner switch, demo scope and voice availability."),
+        "hyde_reply": (Turn, lambda value: deliver(value, "agent"), False,
+                       "Return the written reply and evidence. With speak, return a live voice link and undo token when available."),
+        "hyde_voice_cancel": (VoiceCancel, lambda value: voice.cancel(value.undo_token, "agent"), False,
+                              "Cancel a voice job with its undo token."),
         "hyde_trial_demo": (DemoTrial, trial_demo, False, "Open a blind style comparison with synthetic pairs."),
         "hyde_trial_create": (TrialInput, trials.create, False, "Open a blind comparison using synthetic pairs. Returns an undo token."),
         "hyde_trial_read": (TrialRef, lambda value: trials.read(value.id), True, "Read a blind comparison or its owner-approved reveal."),

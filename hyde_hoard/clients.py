@@ -45,6 +45,8 @@ class DorianTools:
                 raise ValueError("invalid credential")
         except (OSError, ValueError, TypeError, KeyError):
             raise DomainError("persona_unconfigured", 503) from None
+        if urlsplit(root).port == 8741:
+            raise DomainError("persona_denied", 403)
         with httpx.Client(timeout=10, trust_env=False, follow_redirects=False, transport=self.transport) as client:
             def invoke(name: str, request: dict) -> dict:
                 try:
