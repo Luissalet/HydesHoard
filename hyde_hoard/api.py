@@ -1,6 +1,8 @@
 """Local owner UI and token-authenticated agent tools."""
 
+import asyncio
 from hmac import compare_digest
+import json
 from pathlib import Path
 from secrets import token_urlsafe
 from typing import Any
@@ -14,7 +16,7 @@ from pydantic import Field, ValidationError
 
 from . import DEFAULT_PORT, SERVICE, __version__, display_name, manifest_path
 from .clients import DorianTools
-from .conversation import Audit, Conversation
+from .conversation import Audit, Conversation, TurnTiming
 from .demo import style_demo
 from .errors import DomainError
 from .hoard_link.guard import install_guard
@@ -134,18 +136,81 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
     def switch(data: Switch):
         return conversation.enable(data.enabled)
 
+    def voice_links(receipt: dict, channel: str) -> dict:
+        if channel == "agent" and "job_id" in receipt:
+            for key in ("stream_url", "cancel_url"):
+                receipt[key] = f"http://127.0.0.1:{port}" + receipt[key]
+        return receipt
+
     def deliver(data: Turn, channel: str) -> dict:
-        result = conversation.reply(data)
+        timing = TurnTiming(conversation.audit)
+        result = conversation.reply(data, timing)
         if data.speak:
-            result["voice"] = voice.queue(data, result, channel)
-            if channel == "agent" and "job_id" in result["voice"]:
-                for key in ("stream_url", "cancel_url"):
-                    result["voice"][key] = f"http://127.0.0.1:{port}" + result["voice"][key]
+            result["voice"] = voice_links(voice.queue(data, result, channel, timing=timing), channel)
         return result
 
     @app.post("/api/reply", dependencies=[Depends(owner)])
     def reply(data: Turn):
         return deliver(data, "browser")
+
+    @app.post("/api/reply/live")
+    async def live_reply(data: Turn, channel: str = Depends(voice_channel)):
+        timing = TurnTiming(conversation.audit)
+        events = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+
+        def notify(kind):
+            loop.call_soon_threadsafe(events.put_nowait, ("lead", kind))
+
+        async def prepare():
+            try:
+                result = await run_in_threadpool(conversation.reply, data, timing, notify if data.speak else None)
+                await events.put(("reply", result))
+            except DomainError as error:
+                await events.put(("error", {"code": error.code, "status": error.status}))
+            except Exception:
+                await events.put(("error", {"code": "network", "status": 500}))
+                raise
+
+        def line(event_type, **payload):
+            return json.dumps({"type": event_type, **payload}, ensure_ascii=False) + "\n"
+
+        async def records():
+            worker = asyncio.create_task(prepare())
+            disclosure = None
+            try:
+                while True:
+                    kind, data_out = await events.get()
+                    if kind == "error":
+                        yield line(kind, **data_out)
+                        return
+                    if kind == "lead":
+                        receipt = await run_in_threadpool(voice.queue_lead, data, channel, data_out, timing)
+                        if receipt.get("job_id"):
+                            if data_out == "disclosure":
+                                disclosure = voice.job(receipt["job_id"], channel)
+                            yield line(kind, kind=data_out, voice=voice_links(receipt, channel))
+                        continue
+                    yield line("reply", reply=data_out)
+                    if data.speak:
+                        if disclosure is not None:
+                            try:
+                                await asyncio.wait_for(disclosure.ended.wait(), timeout=5)
+                            except TimeoutError:
+                                pass
+                        receipt = await run_in_threadpool(
+                            voice.queue, data, data_out, channel, timing=timing,
+                            disclosed=disclosure is not None and disclosure.delivered,
+                        )
+                        yield line("voice", voice=voice_links(receipt, channel), timings_ms=timing.audio_times())
+                    return
+            finally:
+                if not worker.done():
+                    worker.cancel()
+                # Retrieve an unexpected worker exception after reporting it to the client.
+                await asyncio.gather(worker, return_exceptions=True)
+
+        return StreamingResponse(records(), media_type="application/x-ndjson")
 
     @app.put("/api/voice/settings", dependencies=[Depends(owner)])
     def voice_settings(data: VoiceSettings):

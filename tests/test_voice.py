@@ -19,7 +19,7 @@ GRANT = {"profile_id": PROFILE, "app_id": "hyde", "key": "x" * 43}
 @pytest.fixture
 def voice_rig(tmp_path):
     requests = []
-    flags = {"fail_voice": False, "transcriptions": 0, "truncated": False}
+    flags = {"fail_voice": False, "fail_lead": False, "transcriptions": 0, "truncated": False, "audible": False}
 
     def boltagon(request):
         requests.append(request)
@@ -27,12 +27,14 @@ def voice_rig(tmp_path):
             case "GET", "/api/voice/status":
                 return httpx.Response(200, json={"state": "ready", "active_job_id": UPSTREAM_JOB})
             case "POST", "/api/voice/speak":
-                return (httpx.Response(503, json={"error": "voice_worker_unavailable"}) if flags["fail_voice"]
+                fail = flags["fail_voice"] or (flags["fail_lead"] and json.loads(request.content)["text"] == "Soy un doble digital.")
+                return (httpx.Response(503, json={"error": "voice_worker_unavailable"}) if fail
                         else httpx.Response(200, json={"state": "queued", "job_id": UPSTREAM_JOB}))
             case "GET", path if path.endswith(f"/{UPSTREAM_JOB}/stream"):
                 events = [
                     {"type": "start", "encoding": "pcm_s16le", "channels": 1, "sample_rate": 24000},
-                    {"type": "audio", "offset_frames": 0, "frames": 1, "data_base64": "AAA="},
+                    {"type": "audio", "offset_frames": 0, "frames": 1,
+                     "data_base64": "AAQ=" if flags["audible"] else "AAA="},
                     {"type": "end", "state": "succeeded", "path": "/private/voice-cache/test.wav",
                      "truncated": flags["truncated"]},
                 ]
@@ -154,6 +156,91 @@ def test_voice_failure_preserves_reply_and_audit(voice_rig):
     assert reply.pop("voice") == {"state": "unavailable", "reason": "voice_unavailable"}
     assert reply["text"] and client.get("/api/audit").json()["turns"] == [reply]
     assert turn(client, speak=False).is_success
+
+
+def live(client, **arguments):
+    response = client.post("/api/reply/live", headers=HEADERS, json={"message": "¿Qué opción elegirías?", **arguments})
+    return [json.loads(line) for line in response.raise_for_status().iter_lines()]
+
+
+def spoken(requests):
+    return [json.loads(request.content)["text"] for request in requests if request.url.path == "/api/voice/speak"]
+
+
+def test_acknowledgement_is_fixed_and_only_for_owner_free_text(voice_rig):
+    client, requests, _, _ = voice_rig
+    assert settings(client).raise_for_status().json()["acknowledge"] is True
+    events = live(client, speak=True)
+    assert [event["type"] for event in events] == ["lead", "reply", "voice"]
+    assert events[0]["kind"] == "acknowledgement"
+    assert spoken(requests) == ["Un momento.", events[1]["reply"]["text"]]
+
+    requests.clear()
+    memory = live(client, speak=True, intent="memory")
+    assert [event["type"] for event in memory] == ["reply", "voice"]
+    assert memory[0]["reply"]["timings_ms"]["generation"] is None
+    assert spoken(requests) == ["No lo recuerdo."]
+
+    requests.clear()
+    client.put("/api/voice/settings", headers=HEADERS, json={"acknowledge": False}).raise_for_status()
+    assert settings(client).raise_for_status().json()["acknowledge"] is False
+    events = live(client, speak=True, lang="en")
+    assert [event["type"] for event in events] == ["reply", "voice"]
+    assert len(spoken(requests)) == 1
+
+
+def test_rejected_candidate_never_reaches_voice_or_audit(voice_rig):
+    client, requests, _, _ = voice_rig
+    client.app.state.conversation.model.review_behavior = lambda _: {
+        "autobiography": "absent", "identity_conflict": "uncertain", "source_attribution": "absent",
+    }
+    settings(client).raise_for_status()
+    events = live(client, speak=True, audience="third_party", lang="en")
+    assert [event["type"] for event in events] == ["lead", "error"]
+    assert events[1]["code"] == "invalid_reply"
+    assert spoken(requests) == ["I am a digital double."]
+    assert client.get("/api/audit").json()["turns"] == []
+
+
+def test_third_party_reply_keeps_disclosure_when_lead_fails_and_clone_remains_blocked(voice_rig):
+    client, requests, flags, _ = voice_rig
+    flags["fail_lead"] = True
+    settings(client).raise_for_status()
+    events = live(client, speak=True, audience="third_party")
+    assert [event["type"] for event in events] == ["reply", "voice"]
+    assert spoken(requests) == ["Soy un doble digital.", events[0]["reply"]["text"]]
+    assert events[1]["voice"]["job_id"]
+    requests.clear()
+    settings(client, voice_profile=PROFILE).raise_for_status()
+    events = live(client, speak=True, audience="third_party")
+    assert [event["type"] for event in events] == ["reply", "voice"]
+    assert events[1]["voice"]["reason"] == "voice_profile_third_party_blocked"
+    assert spoken(requests) == []
+
+
+def test_memory_citations_stay_in_audit_but_out_of_display_and_speech(voice_rig):
+    client, requests, _, _ = voice_rig
+    settings(client).raise_for_status()
+    reply = turn(client, "¿Qué recuerdas del canal?", memory_query="canal", speak=True).raise_for_status().json()
+    assert reply["text"].endswith("[demo-canal-1 · demo-mem-1]")
+    assert reply["display_text"] == "Recuerdo documentado\n\n“La compuerta se abrió al amanecer.”"
+    assert spoken(requests) == [reply["display_text"]]
+    audited = client.get("/api/audit").json()["turns"][0]
+    assert audited["text"] == reply["text"] and audited["evidence"] == reply["evidence"]
+
+
+def test_stage_times_and_late_first_audio_are_available_to_agents_and_audit(voice_rig):
+    client, _, flags, _ = voice_rig
+    flags["audible"] = True
+    settings(client).raise_for_status()
+    reply = agent(client, "hyde_reply", message="¿Qué opción elegirías?", speak=True).raise_for_status().json()
+    timings = reply["timings_ms"]
+    assert all(timings[key] >= 0 for key in ("classifier", "generation", "verification", "publication", "text_ready"))
+    assert timings["first_audio"] is None and timings["first_reply_audio"] is None
+    stream = client.get(reply["voice"]["stream_url"], headers=AGENT).raise_for_status()
+    first = next(json.loads(line)["timings_ms"] for line in stream.iter_lines() if '"type":"audio"' in line)
+    assert first["first_audio"] == first["first_reply_audio"] >= timings["text_ready"]
+    assert client.get("/api/audit").json()["turns"][0]["timings_ms"] == {**timings, **first}
 
 
 def test_transcription_forwards_binary_multipart_and_marks_one_retry(voice_rig):

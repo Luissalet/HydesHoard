@@ -10,8 +10,9 @@ Hyde es una aplicación local de navegador para probar un doble digital por escr
 
 - **Conversación.** La persona titular activa las respuestas en el navegador y elige entre **Solo para mí** y **Terceros**. Hyde lee la ficha autorizada para ese público y la comprueba de nuevo antes de entregar la respuesta. Identifica las opiniones y las inferencias e incluye un aviso de doble digital en las respuestas para terceros.
 - **Dictado y lectura en voz alta.** Escribe o pulsa **Dictar con el micrófono** y termina la grabación para transcribirla en la caja del mensaje. Si la caja estaba vacía, se envía automáticamente. Activa **Leer respuestas en voz alta** para oír las respuestas a medida que se genera el audio. **Parar voz** corta la reproducción. Hyde recuerda el ajuste y el perfil elegido.
-- **Recuerdos con citas.** Las respuestas sobre recuerdos citan literalmente las pruebas autorizadas para ese público e incluyen sus referencias. Si faltan pruebas, Hyde dice que no lo recuerda.
-- **Registro de actividad.** La persona titular puede consultar las respuestas entregadas, el público al que iban dirigidas, la revisión de la ficha y las referencias. El registro guarda la respuesta sin copiar la petición escrita ni la ficha completa.
+- **Aviso y acuse.** La voz de serie se presenta a terceros mientras Hyde prepara la respuesta. En **Solo para mí**, Hyde dice «Un momento» en las consultas de texto libre. Puedes desactivar ese acuse en **Configurar perfil de voz**.
+- **Recuerdos con citas.** Las respuestas sobre recuerdos citan literalmente las pruebas autorizadas para ese público. Las referencias se consultan en **Citas de recuerdos**. Si faltan pruebas, Hyde dice que no lo recuerda.
+- **Registro de actividad.** La persona titular puede consultar las respuestas entregadas, el público al que iban dirigidas, la revisión de la ficha, las referencias y los tiempos por etapa. El registro guarda la respuesta sin copiar la petición escrita ni la ficha completa.
 - **Evaluación de estilo a ciegas.** Compara pares sintéticos A/B y puntúa muletillas, giros, ritmo, humor y registro. Puedes abstenerte en cada criterio. Al enviar la evaluación se revela qué texto era la referencia y cuál el del doble, con el recuento de puntuaciones y abstenciones de cada criterio.
 
 ## Límites

@@ -1,19 +1,24 @@
 """Connect Hyde's optional speech features to the local voice service."""
 
+from asyncio import Event
+from base64 import b64decode
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import os
 from pathlib import Path
 import re
+from struct import iter_unpack
 from threading import RLock
 from time import monotonic
 from uuid import uuid4
 
 import httpx
 from pydantic import Field, ValidationError
+from starlette.concurrency import run_in_threadpool
 
 from .clients import local_url
+from .conversation import AUDIO_POLICY, COPY, TurnTiming
 from .errors import DomainError
 from .hoard_link.atomic import read_json, write_bytes_atomic, write_json_atomic
 from .models import Language, StrictModel, Turn, VoiceProfileId
@@ -24,6 +29,10 @@ RECORDING_SUFFIXES = {
 }
 _JOB_TTL = 1800
 _JOB_ID = re.compile(r"^[0-9a-f]{32}$")
+_SPOKEN_IDS = re.compile(r"\b(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{32})\b", re.I)
+_BRACKETS = str.maketrans("", "", "[]［］")
+_ACKNOWLEDGEMENT = {"es": "Un momento.", "en": "One moment."}
+_AUDIBLE_RMS = 104  # About -50 dBFS in signed PCM16.
 _STREAM_FIELDS = {
     "start": ("encoding", "sample_rate", "channels", "buffer_target_ms"),
     "audio": ("offset_frames", "frames", "data_base64"),
@@ -34,6 +43,7 @@ _STREAM_FIELDS = {
 class VoiceSettings(StrictModel):
     enabled: bool = False
     voice_profile: VoiceProfileId = "default"
+    acknowledge: bool = True
 
 
 class VoiceGrant(StrictModel):
@@ -45,12 +55,16 @@ class VoiceGrant(StrictModel):
         return {"X-Voice-App": self.app_id, "X-Voice-Key": self.key}
 
 
-@dataclass(frozen=True)
+@dataclass
 class VoiceJob:
     upstream_id: str
     grant: VoiceGrant | None
     channel: str
     expires: float
+    timing: TurnTiming | None
+    lead: bool
+    ended: Event = field(default_factory=Event)
+    delivered: bool = False
 
     @property
     def path(self) -> str:
@@ -105,7 +119,9 @@ class Voice:
             if settings.voice_profile not in current["profiles"] and settings.voice_profile != current["voice_profile"]:
                 raise DomainError("voice_profile_unavailable", 422)
             try:
-                write_json_atomic(self.settings_file, settings.model_dump())
+                values = settings.model_dump(exclude_unset=True)
+                write_json_atomic(self.settings_file, {**{key: current[key] for key in VoiceSettings.model_fields},
+                                                       **values})
             except OSError:
                 raise DomainError("voice_settings_failed", 503) from None
             return self.settings()
@@ -142,27 +158,40 @@ class Voice:
         return {**settings, "available": state in ("ready", "cold", "loading", "busy")
                 and settings["voice_profile"] in settings["profiles"], "state": state}
 
-    def queue(self, turn: Turn, reply: dict, channel: str) -> dict:
+    def queue(self, turn: Turn, reply: dict, channel: str, *, timing=None, disclosed=False) -> dict:
+        text = reply.get("display_text", reply["text"])
+        if disclosed:
+            text = text.removeprefix(COPY[turn.lang]["double"] + "\n\n")
+        # Evidence labels and presentation delimiters have no spoken form.
+        text = _SPOKEN_IDS.sub("", text.translate(_BRACKETS))
+        return self._queue(turn, channel, text, reply["id"], timing)
+
+    def queue_lead(self, turn: Turn, channel: str, kind: str, timing: TurnTiming) -> dict:
+        if kind == "acknowledgement" and not self.settings()["acknowledge"]:
+            return {}
+        text = COPY[turn.lang]["double"] if kind == "disclosure" else _ACKNOWLEDGEMENT[turn.lang]
+        return self._queue(turn, channel, text, uuid4().hex, timing, lead=True)
+
+    def _queue(self, turn: Turn, channel: str, text: str, turn_id: str,
+               timing: TurnTiming | None, *, lead=False) -> dict:
         settings = self.settings()
         if not settings["enabled"]:
             return {"state": "skipped", "reason": "voice_disabled"}
         profile = turn.voice_profile or settings["voice_profile"]
         grant = None
         if profile != "default":
-            policy = reply["audio_policy"]
-            if reply["audience"] == "third_party" and (
-                policy["watermark_required"] or policy["metadata_required"]
+            if turn.audience == "third_party" and (
+                AUDIO_POLICY["watermark_required"] or AUDIO_POLICY["metadata_required"]
             ):
                 return {"state": "blocked", "reason": "voice_profile_third_party_blocked"}
             grant = self._grant()
             if not grant or grant.profile_id != profile:
                 return {"state": "unavailable", "reason": "voice_profile_unavailable"}
 
-        # Only the published text reaches synthesis, including its third-party disclosure.
-        body = {"version": "cyrano.voice/v0", "text": reply["text"], "voice": "default",
+        body = {"version": "cyrano.voice/v0", "text": text, "voice": "default",
                 "lang": "es-ES" if turn.lang == "es" else "en", "wait": False}
         if grant:
-            body.update(profile=grant.model_dump(), conversation_id=reply["id"])
+            body.update(profile=grant.model_dump(), conversation_id=turn_id)
         try:
             response = self._request("POST", "/api/voice/speak", json=body)
             response.raise_for_status()
@@ -177,7 +206,7 @@ class Voice:
         now = monotonic()
         with self._lock:
             self._jobs = {key: job for key, job in self._jobs.items() if job.expires > now}
-            self._jobs[job_id] = VoiceJob(upstream_id, grant, channel, now + _JOB_TTL)
+            self._jobs[job_id] = VoiceJob(upstream_id, grant, channel, now + _JOB_TTL, timing, lead)
         return {"state": state, "job_id": job_id, "stream_url": f"/api/voice/jobs/{job_id}/stream",
                 "cancel_url": f"/api/voice/jobs/{job_id}", "undo_token": job_id}
 
@@ -200,6 +229,7 @@ class Voice:
         return {"state": "cancel_requested"}
 
     async def stream(self, job: VoiceJob) -> AsyncIterator[bytes]:
+        heard = False
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(130, connect=3), trust_env=False,
                                          transport=self.transport) as client:
@@ -212,12 +242,24 @@ class Voice:
                         event = json.loads(line)
                         kind = event["type"]
                         if kind in _STREAM_FIELDS:
-                            yield _json_line({"type": kind, **{key: event[key] for key in _STREAM_FIELDS[kind]
-                                                               if key in event}})
+                            forwarded = {"type": kind, **{key: event[key] for key in _STREAM_FIELDS[kind]
+                                                         if key in event}}
+                            if kind == "audio" and not heard:
+                                pcm = b64decode(event["data_base64"])
+                                heard = bool(pcm) and len(pcm) % 2 == 0 and sum(n * n for (n,) in iter_unpack("<h", pcm)) >= (
+                                    len(pcm) // 2 * _AUDIBLE_RMS ** 2
+                                )
+                                if heard and job.timing:
+                                    forwarded["timings_ms"] = await run_in_threadpool(job.timing.heard, lead=job.lead)
+                            if kind == "end":
+                                job.delivered = heard and event.get("state") == "succeeded" and not event.get("truncated")
+                            yield _json_line(forwarded)
                             if kind == "end":
                                 return
         except (httpx.HTTPError, ValueError, KeyError, TypeError):
             pass
+        finally:
+            job.ended.set()
         yield _json_line({"type": "end", "state": "error", "reason": "voice_unavailable"})
 
     def transcribe(self, recording: bytes, mime: str, lang: Language) -> str:

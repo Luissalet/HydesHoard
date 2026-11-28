@@ -166,7 +166,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .voice-switch input { margin: 0; accent-color: var(--hoard-accent); inline-size: 1.1rem; block-size: 1.1rem; }
 .voice-setup { margin-block-end: .75rem; color: var(--hoard-text-muted); font-size: .9rem; }
 .voice-setup summary { cursor: pointer; }
-.voice-setup label { display: block; margin-block: .6rem .35rem; }
+.voice-setup label[for] { display: block; margin-block: .6rem .35rem; }
+.voice-setup .voice-switch { margin-block-start: .35rem; }
 .voice-grant-entry { display: flex; flex-wrap: wrap; gap: .55rem; }
 .voice-grant-entry input {
   flex: 1 1 14rem;

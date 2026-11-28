@@ -1,4 +1,4 @@
-import { playSpeech } from "./voice.js";
+import { playSpeech, readEvents } from "./voice.js";
 
 const $ = (id) => document.getElementById(id);
 const COPY = {
@@ -33,6 +33,12 @@ const COPY = {
     voice: "Leer respuestas en voz alta", voiceProfile: "Perfil de voz", voiceDefault: "Voz de serie",
     voiceGranted: "Perfil autorizado", voiceMissing: "Perfil no disponible", voiceStop: "Parar voz",
     voiceSetup: "Configurar perfil de voz", voiceSaveGrant: "Guardar perfil",
+    voiceAck: "Avisarme mientras prepara una respuesta", voice_disclosure: "Soy un doble digital.",
+    voice_acknowledgement: "Un momento.", turnTimings: "Tiempos del turno",
+    timing_persona: "Lectura de la ficha",
+    timing_classifier: "Clasificación", timing_generation: "Generación", timing_verification: "Comprobación",
+    timing_recall: "Consulta de recuerdos", timing_publication: "Publicación", timing_text_ready: "Hasta el texto",
+    timing_first_audio: "Hasta el primer audio", timing_first_reply_audio: "Hasta el audio de la respuesta",
     voiceGrant: "Pega las credenciales del perfil de Boltagon. Hyde usará la concesión para «hyde».",
     voice_grant_invalid: "Pega una concesión de Boltagon que incluya el permiso para Hyde.",
     voice_grant_saved: "Perfil guardado. Puedes elegirlo en el selector de voz.",
@@ -82,6 +88,12 @@ const COPY = {
     voice: "Read replies aloud", voiceProfile: "Voice profile", voiceDefault: "Default voice",
     voiceGranted: "Authorised profile", voiceMissing: "Profile unavailable", voiceStop: "Stop voice",
     voiceSetup: "Configure voice profile", voiceSaveGrant: "Save profile",
+    voiceAck: "Acknowledge while preparing a reply", voice_disclosure: "I am a digital double.",
+    voice_acknowledgement: "One moment.", turnTimings: "Turn timings",
+    timing_persona: "Persona sheet lookup",
+    timing_classifier: "Classification", timing_generation: "Generation", timing_verification: "Verification",
+    timing_recall: "Memory lookup", timing_publication: "Publication", timing_text_ready: "Time to text",
+    timing_first_audio: "Time to first audio", timing_first_reply_audio: "Time to reply audio",
     voiceGrant: "Paste the Boltagon profile credentials. Hyde will use the grant for “hyde”.",
     voice_grant_invalid: "Paste a Boltagon grant that includes permission for Hyde.",
     voice_grant_saved: "Profile saved. You can select it in the voice profile list.",
@@ -146,7 +158,11 @@ function references(label, rows, format) {
 function replyNode(reply, prompt) {
   const item = node("article", undefined, "turn");
   if (prompt) item.append(node("p", `${tr("you")} · ${prompt}`, "prompt"));
-  item.append(node("strong", tr("double")), node("p", reply.text));
+  let shown = reply.display_text ?? reply.text;
+  if (!reply.display_text) {
+    for (const ref of reply.evidence) shown = shown.replace(` [${ref.claim_id || ref.card_id} · ${ref.source_id}]`, "");
+  }
+  item.append(node("strong", tr("double")), node("p", shown));
   if (reply.evidence.length) {
     item.append(references("evidence", reply.evidence, (ref) => `${ref.claim_id || ref.card_id} · ${ref.source_id}`));
   }
@@ -166,6 +182,7 @@ function refreshSwitch() {
   $("send").textContent = tr(state.sending ? "sending" : "send");
   $("composer-note").textContent = tr($("audience").value === "third_party" ? "thirdNote" : "ownerNote");
   $("voice-enabled").disabled = $("voice-profile").disabled = !state.voice || state.savingVoice;
+  $("voice-ack").disabled = !state.voice || state.savingVoice;
   $("voice-grant").disabled = $("save-voice-grant").disabled = !state.voice || state.savingVoice;
   $("voice-stop").hidden = !state.playback;
   $("microphone").disabled = !state.enabled || state.sending || (state.dictating && !state.microphone);
@@ -177,6 +194,7 @@ function renderVoiceSettings() {
   if (!state.voice) return;
   const select = $("voice-profile");
   $("voice-enabled").checked = state.voice.enabled;
+  $("voice-ack").checked = state.voice.acknowledge;
   const profiles = new Set([...state.voice.profiles, state.voice.voice_profile]);
   select.replaceChildren(...Array.from(profiles, (id) => {
     const key = id === "default" ? "voiceDefault"
@@ -204,12 +222,20 @@ function stopVoice(showNotice = false) {
   if (!playback) return;
   state.playback = null;
   playback.controller.abort();
+  cancelJob(playback.lead);
   cancelJob(playback.voice);
   notice("voice-status", showNotice ? "voice_stopped" : "");
   refreshSwitch();
 }
 
-async function speakReply(playback, voice) {
+function addAudioTimings(reply, timings) {
+  if (!reply) return;
+  for (const [key, value] of Object.entries(timings)) {
+    if (value !== null) reply.timings_ms[key] = value;
+  }
+}
+
+async function speakReply(playback, voice, reply) {
   if (!playback) return;
   if (state.playback !== playback) {
     cancelJob(voice);
@@ -221,7 +247,8 @@ async function speakReply(playback, voice) {
       throw new Error(voice?.reason || "voice_unavailable");
     }
     notice("voice-status");
-    await playSpeech(voice.stream_url, audioContext, playback.controller.signal);
+    await playSpeech(voice.stream_url, audioContext, playback.controller.signal,
+      (timings) => addAudioTimings(reply, timings));
   } catch (error) {
     if (!playback.controller.signal.aborted) {
       if (error.message !== "voice_truncated") cancelJob(voice);
@@ -235,6 +262,41 @@ async function speakReply(playback, voice) {
   }
 }
 
+async function liveReply(data, playback, showReply) {
+  const response = await fetch("/api/reply/live", {
+    method: "POST", headers: { "Content-Type": "application/json", "X-Hoard-Request": "1" },
+    body: JSON.stringify(data),
+  });
+  if (!response.ok) throw new Error((await response.json().catch(() => ({}))).code || "network");
+  let lead = Promise.resolve();
+  let reply;
+  for await (const event of readEvents(response)) {
+    if (event.type === "error") throw new Error(event.code);
+    if (event.type === "lead") {
+      playback.lead = event.voice;
+      if (state.playback === playback && audioContext?.state === "running") {
+        notice("voice-status", `voice_${event.kind}`);
+        lead = playSpeech(event.voice.stream_url, audioContext, playback.controller.signal,
+          (timings) => addAudioTimings(reply, timings))
+          .catch(() => cancelJob(event.voice));
+      } else {
+        cancelJob(event.voice);
+      }
+    }
+    if (event.type === "reply") {
+      reply = event.reply;
+      showReply(reply);
+    }
+    if (event.type === "voice") {
+      addAudioTimings(reply, event.timings_ms);
+      playback.voice = event.voice;
+      if (state.playback !== playback) cancelJob(event.voice);
+      else void lead.then(() => speakReply(playback, event.voice, reply));
+    }
+  }
+  if (!reply) throw new Error("network");
+}
+
 async function saveVoiceSettings() {
   if (!state.voice || state.savingVoice) return;
   const enabled = $("voice-enabled").checked;
@@ -242,7 +304,9 @@ async function saveVoiceSettings() {
   state.savingVoice = true;
   refreshSwitch();
   try {
-    const saved = await api("/api/voice/settings", "PUT", { enabled, voice_profile: $("voice-profile").value });
+    const saved = await api("/api/voice/settings", "PUT", {
+      enabled, voice_profile: $("voice-profile").value, acknowledge: $("voice-ack").checked,
+    });
     state.voice = { ...state.voice, ...saved };
     notice("voice-status");
   } catch (error) { notice("voice-status", error.message, true); }
@@ -383,6 +447,11 @@ function renderAudit() {
     const item = replyNode(reply);
     const date = new Date(reply.at).toLocaleString(state.lang === "en" ? "en-GB" : "es-ES");
     item.prepend(node("p", `${date} · ${tr(reply.audience === "third_party" ? "thirdParty" : "owner")} · ${tr(reply.kind)}`, "muted"));
+    const timings = Object.entries(reply.timings_ms ?? {}).filter(([, ms]) => ms !== null);
+    if (timings.length) {
+      item.append(references("turnTimings", timings,
+        ([key, ms]) => `${tr(`timing_${key}`)} · ${ms.toLocaleString(state.lang)} ms`));
+    }
     return item;
   });
   $("audit-body").replaceChildren(...(items.length ? items : [node("p", tr("auditEmpty"), "muted")]));
@@ -553,6 +622,7 @@ $("nav-audit").setAttribute("aria-pressed", "false");
 $("audience").addEventListener("change", () => { stopVoice(); renderChat(); });
 $("voice-enabled").addEventListener("change", saveVoiceSettings);
 $("voice-profile").addEventListener("change", saveVoiceSettings);
+$("voice-ack").addEventListener("change", saveVoiceSettings);
 $("save-voice-grant").addEventListener("click", saveVoiceGrant);
 $("voice-grant").addEventListener("keydown", (event) => {
   if (event.key === "Enter") {
@@ -590,19 +660,21 @@ $("composer").addEventListener("submit", async (event) => {
   refreshSwitch();
   notice("chat-status", "sending");
   notice("voice-status", speak ? "voice_waiting" : "");
-  let voice;
-  try {
-    const reply = await api("/api/reply", "POST", { message, audience, intent: $("intent").value, lang: state.lang, speak });
+  const data = { message, audience, intent: $("intent").value, lang: state.lang, speak };
+  const showReply = (reply) => {
     state.messages[audience].push({ prompt: message, reply });
     if ($("message").value.trim() === message) $("message").value = "";
-    voice = reply.voice;
     notice("chat-status");
+    renderChat();
+  };
+  try {
+    if (speak) await liveReply(data, playback, showReply);
+    else showReply(await api("/api/reply", "POST", data));
   } catch (error) {
     if (error.message === "disabled") state.enabled = false;
     if (playback && state.playback === playback) stopVoice();
     notice("chat-status", error.message, true);
   } finally { state.sending = false; renderChat(); }
-  if (voice) void speakReply(playback, voice);
 });
 $("trial-start").addEventListener("click", async () => {
   if (state.trialBusy) return;
