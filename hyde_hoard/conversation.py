@@ -133,6 +133,10 @@ _QUESTION_JOIN = re.compile(
     r"(?:,?\s+(?:y|and)\s+¿?\s*)(?=(?:qu[eé]|c[oó]mo|d[oó]nde|cu[aá]l|qui[eé]n|cu[aá]ndo|"
     r"what|how|where|which|who|when)\b)", re.I,
 )
+_COMPOUND_PREFERENCE = re.compile(
+    r"^(?:que (?:te gusta|prefieres) hacer|como (?:te gusta|prefieres|sueles)|"
+    r"what do you (?:like|prefer) (?:to do|doing)|how do you (?:like|prefer))\b",
+)
 _QUERY_WORD = re.compile(r"\b[^\W\d_]{4,}\b")
 _QUERY_FILLER = {
     "about", "algo", "aquella", "aquel", "como", "cuando", "during", "donde", "esta", "este", "hacer", "have",
@@ -543,7 +547,7 @@ class Conversation:
         preference = _PREFERENCE_ACTION.fullmatch(normalized)
         explicit_recall = (turn.intent == "memory" or _MEMORY_QUESTION.search(turn.message)
                            or _PERSONAL_HISTORY_QUESTION.search(normalized) or _OCCUPATION_QUESTION.search(normalized)
-                           or preference
+                           or preference or _COMPOUND_PREFERENCE.match(normalized)
                            or (extracts and _SPECIFIC_PAST_EVENT.search(normalized)))
         if not extracts and explicit_recall:
             if preference:
@@ -694,17 +698,23 @@ class Conversation:
                 for part, question in zip(parts, normalized, strict=True)
             ]
         if any(decision.task_request for decision in decisions) or not any(
-            decision.memory_request == "present" or decision.relevant_extracts for decision in decisions
+            decision.memory_request == "present" or decision.relevant_extracts or _COMPOUND_PREFERENCE.match(question)
+            for question, decision in zip(normalized, decisions, strict=True)
         ):
             return None
         evidence = []
         missing = []
         for part, question, decision in zip(parts, normalized, decisions, strict=True):
+            selected = _chosen_extracts(decision, extracts)
+            preference_lookup = (not selected and bool(_COMPOUND_PREFERENCE.match(question))
+                                 and not _SPECIFIC_PAST_EVENT.search(question)
+                                 and not _PERSONAL_HISTORY_QUESTION.search(question))
             with timing.measure("recall"):
-                matches = self._recall_extracts(part, generation, _chosen_extracts(decision, extracts))
+                matches = self._recall_extracts(part, generation, extracts[:3] if preference_lookup else selected)
             specific = _specific_question(question, decision)
-            if matches and (specific or part.audience == "third_party"):
-                matches = self._verify_facts(part, matches, generation, timing, preference=not specific)
+            if matches and (specific or preference_lookup or part.audience == "third_party"):
+                matches = self._verify_facts(part, matches, generation, timing,
+                                             preference=preference_lookup or not specific)
             if not matches:
                 missing.append("occupation_unknown" if _OCCUPATION_QUESTION.search(question) else "partial")
             elif matches[0] not in evidence:
