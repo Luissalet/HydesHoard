@@ -145,10 +145,12 @@ _EXTRACT_FILLER = _QUERY_FILLER | {
 _EXTRACT_WORD = re.compile(r"\b[^\W\d_]{3,}\b")
 COPY = {
     "es": {"double": "Soy un doble digital.", "memory": "Recuerdo documentado", "unknown": "No lo recuerdo.",
+           "incomplete_task": "No he podido completar la respuesta. Puedes volver a pedírmela.",
            "partial": "Del resto de la pregunta no tengo un recuerdo documentado.",
            "occupation_unknown": "El archivo no documenta mi profesión.",
            "opinion": "Opinión", "inference": "Inferencia"},
     "en": {"double": "You are speaking with a digital replica.", "memory": "Documented memory", "unknown": "I don't remember.",
+           "incomplete_task": "I couldn't complete the response. You can ask me again.",
            "partial": "I have no documented memory for the rest of the question.",
            "occupation_unknown": "The archive does not document my occupation.",
            "opinion": "Opinion", "inference": "Inference"},
@@ -290,6 +292,8 @@ def _complete_text(text: str, *, task: bool) -> str:
     trailing_fragment = task and ends and ends[-1].end() != len(text) and not text.endswith("```")
     if not (_OPEN_END.search(text) or open_group or trailing_fragment):
         return text
+    if task:
+        raise DomainError("invalid_reply", 502)
     for end in reversed(ends):
         prefix = text[:end.end()]
         if re.search(r"(?m)^\s*\d+\.$", prefix):
@@ -719,6 +723,8 @@ class Conversation:
                 turn, sheet, generation, timing, task=decision.task_request,
             ))
             if candidate is None:
+                if decision.task_request:
+                    return Draft(kind="answer", text=COPY[turn.lang]["incomplete_task"]), []
                 return Draft(kind="memory", text=""), []
             if candidate.kind != "memory":
                 return candidate, []

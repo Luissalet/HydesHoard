@@ -244,19 +244,56 @@ def test_task_classifier_takes_priority_over_a_topical_excerpt(rig):
 
 @pytest.mark.parametrize("tail", [
     " Define tu objetivo de la reunión en una frase (",
-    " Al cerrar, pide a la otra parte que",
-    " ¿Quieres que prepare un guion de preguntas?",
+    " Tercer bloque (10 minutos): cierra con responsables y",
 ])
-def test_meeting_draft_is_reviewed_and_published_only_through_its_last_complete_sentence(rig, tail):
+def test_truncated_meeting_retries_and_publishes_the_complete_plan(rig, tail):
     client, _, model, _ = rig
     enable(client)
-    complete = "Divide los treinta minutos en presentación, necesidades y próximos pasos."
-    model.behavior = lambda _: {"kind": "answer", "text": complete + tail}
+    prefix = ("Primer bloque (10 minutos): presenta el equipo y acuerda el objetivo. "
+              "Segundo bloque (10 minutos): recoge las necesidades del cliente.")
+    complete = prefix + " Tercer bloque (10 minutos): fija responsables, fechas y siguiente paso."
+    drafts = iter((prefix + tail, complete))
+    model.behavior = lambda _: {"kind": "answer", "text": next(drafts)}
     request = "Ayúdame a preparar una reunión de trabajo de media hora con un cliente nuevo."
     response = turn(client, request).raise_for_status().json()
     assert response["text"] == complete and response["evidence"] == []
+    assert len(model.calls) == 2
     assert model.reviews == [{"request": request, "draft": complete, "audience": "owner"}]
     assert client.get("/api/audit").json()["turns"] == [response]
+
+
+def test_incomplete_task_after_both_attempts_reports_that_status(rig):
+    client, _, model, _ = rig
+    enable(client)
+    incomplete = "Empieza por confirmar el objetivo. Después acuerda el siguiente paso con"
+    model.behavior = lambda _: {"kind": "answer", "text": incomplete}
+    request = "Ayúdame a preparar una reunión de trabajo de media hora con un cliente nuevo."
+    response = turn(client, request).raise_for_status().json()
+    assert response["text"] == "No he podido completar la respuesta. Puedes volver a pedírmela."
+    assert response["kind"] == "answer" and not response["evidence"]
+    assert len(model.calls) == 2 and not model.reviews
+    assert client.get("/api/audit").json()["turns"] == [response]
+
+
+def test_complete_meeting_keeps_its_text_without_an_optional_offer(rig):
+    client, _, model, _ = rig
+    enable(client)
+    complete = "Divide los treinta minutos en presentación, necesidades y próximos pasos."
+    model.behavior = lambda _: {"kind": "answer", "text": complete + " ¿Quieres que prepare un guion de preguntas?"}
+    request = "Ayúdame a preparar una reunión de trabajo de media hora con un cliente nuevo."
+    response = turn(client, request).raise_for_status().json()
+    assert response["text"] == complete and len(model.calls) == 1
+    assert model.reviews == [{"request": request, "draft": complete, "audience": "owner"}]
+
+
+def test_non_task_fragment_can_end_at_the_last_complete_sentence(rig):
+    client, _, model, _ = rig
+    enable(client)
+    complete = "Un pliegue divide el papel en dos zonas."
+    model.behavior = lambda _: {"kind": "answer", "text": complete + " Puedes marcarlo con ("}
+    response = turn(client, "¿Cómo funciona un pliegue neutro?").raise_for_status().json()
+    assert response["text"] == complete and len(model.calls) == 1
+    assert model.reviews[0]["draft"] == complete
 
 
 def test_help_request_cannot_be_replaced_by_a_cited_preference(rig):
