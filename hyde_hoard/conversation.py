@@ -306,21 +306,22 @@ def _requested_agenda_minutes(normalized: str) -> int | None:
     return None
 
 
-def _timed_plan_text(plan: TimedPlanDraft, minutes: int) -> str:
-    for block in plan.blocks:
+def _timed_plan_text(plan: TimedPlanDraft, minutes: int, count: int | None) -> str:
+    if count is not None and len(plan.blocks) != count:
+        raise DomainError("invalid_reply", 502)
+    start = 0
+    lines = []
+    for index, block in enumerate(plan.blocks, 1):
         action = block.action
         if action.splitlines() != [action] or not any(end.end() == len(action) for end in _SENTENCE_END.finditer(action)):
             raise DomainError("invalid_reply", 502)
-    start = 0
-    lines = []
-    for block in plan.blocks[:-1]:
-        end = start + block.minutes
-        if end >= minutes:
+        # The closing block occupies the remaining budget, so rounding cannot leave a gap.
+        end = minutes if index == len(plan.blocks) else start + block.minutes
+        if not start < end <= minutes:
             raise DomainError("invalid_reply", 502)
-        lines.append(f"{start}–{end} min · {block.action}")
+        prefix = f"{index}. " if count is not None else ""
+        lines.append(f"{prefix}{start}–{end} min · {action}")
         start = end
-    # The closing block occupies the remaining budget, so rounding cannot leave a gap.
-    lines.append(f"{start}–{minutes} min · {plan.blocks[-1].action}")
     return "\n".join(lines)
 
 
@@ -674,18 +675,20 @@ class Conversation:
         payload = {"request": turn.message, "intent": turn.intent, "lang": turn.lang, "traits": sheet["traits"]}
         normalized_request = _normalized_output(turn.message).strip("¿?¡!. ")
         count = _requested_items(normalized_request) if task else None
-        minutes = _requested_agenda_minutes(normalized_request) if task and count is None else None
+        minutes = _requested_agenda_minutes(normalized_request) if task else None
         schema = Draft
         instructions = SYSTEM + "\n" + DRAFT_OUTPUT
         if minutes is not None:
             schema = TimedPlanDraft
             instructions = SYSTEM + "\n\n" + TIMED_PLAN_DRAFT.format(minutes=minutes)
+            if count is not None:
+                instructions += f"\nReturn exactly {count} blocks. Hyde adds the numbering."
         elif task:
             instructions += "\n\n" + TASK_DRAFT
             if _HELP_REQUEST.match(normalized_request):
                 instructions += ("\nGive concrete examples of useful work you can do in chat. End by saying what "
                                  "information the user can share to get started, such as their goal or constraints.")
-        if count is not None:
+        if count is not None and minutes is None:
             instructions += (f"\nDeliver exactly {count} numbered entries, each on a separate line and "
                              "starting with its number and a period. Use one short, complete sentence with "
                              "a concrete action or example per entry. Start with entry 1 and stop after the final entry.")
@@ -703,7 +706,7 @@ class Conversation:
                 draft = Draft.model_validate(raw)
             else:
                 plan = TimedPlanDraft.model_validate(raw)
-                draft = Draft(kind=plan.kind, text=_timed_plan_text(plan, minutes))
+                draft = Draft(kind=plan.kind, text=_timed_plan_text(plan, minutes, count))
         except ValidationError:
             raise DomainError("invalid_reply", 502) from None
         if not draft.text:

@@ -286,13 +286,14 @@ def test_complete_meeting_keeps_its_text_without_an_optional_offer(rig):
     assert model.reviews == [{"request": request, "draft": complete, "audience": "owner"}]
 
 
-@pytest.mark.parametrize(("request_text", "lang", "expected_end"), [
-    ("Ayudame a preparar una reunion de trabajo de media hora con un cliente nuevo.", "es", 30),
-    ("Ayúdame a preparar una reunión de 25 minutos con un cliente nuevo.", "es", 25),
-    ("Help me prepare a 30-minute meeting with a new customer.", "en", 30),
-    ("Help me plan a meeting lasting half an hour.", "en", 30),
+@pytest.mark.parametrize(("request_text", "lang", "expected_end", "numbered"), [
+    ("Ayudame a preparar una reunion de trabajo de media hora con un cliente nuevo.", "es", 30, False),
+    ("Ayúdame a preparar una reunión de 25 minutos con un cliente nuevo.", "es", 25, False),
+    ("Help me prepare a 30-minute meeting with a new customer.", "en", 30, False),
+    ("Help me plan a meeting lasting half an hour.", "en", 30, False),
+    ("Ayúdame a preparar una reunión de trabajo de media hora con un cliente nuevo en tres pasos.", "es", 30, True),
 ])
-def test_timed_meeting_covers_the_requested_duration(rig, request_text, lang, expected_end):
+def test_timed_meeting_covers_the_requested_duration(rig, request_text, lang, expected_end, numbered):
     client, _, model, _ = rig
     enable(client)
     actions = (("Presenta el objetivo.", "Aclara las necesidades.", "Acuerda el siguiente paso.") if lang == "es"
@@ -308,10 +309,15 @@ def test_timed_meeting_covers_the_requested_duration(rig, request_text, lang, ex
             ]}
         return finish(messages, schema, **options)
 
-    legacy_text = f"0–5 min · {actions[0]}\n5–20 min · {actions[1]}\n20–{supplied_end} min · {actions[2]}"
-    model.behavior = lambda _: {"kind": "answer", "text": legacy_text}
+    def agenda(end):
+        ranges = ("0–5", "5–20", f"20–{end}")
+        prefixes = ("1. ", "2. ", "3. ") if numbered else ("", "", "")
+        return "\n".join(f"{prefix}{bounds} min · {action}"
+                         for prefix, bounds, action in zip(prefixes, ranges, actions, strict=True))
+
+    model.behavior = lambda _: {"kind": "answer", "text": agenda(supplied_end)}
     model.draft = draft
-    expected = f"0–5 min · {actions[0]}\n5–20 min · {actions[1]}\n20–{expected_end} min · {actions[2]}"
+    expected = agenda(expected_end)
     response = turn(client, request_text, lang=lang).raise_for_status().json()
     assert response["text"] == expected
     assert model.reviews == [{"request": request_text, "draft": expected, "audience": "owner"}]
