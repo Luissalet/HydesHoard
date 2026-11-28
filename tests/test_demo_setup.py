@@ -32,6 +32,7 @@ class Archive:
         self.seed_calls = 0
         self.calls = 0
         self.reject = None
+        self.fail_permission = None
         self.transport = httpx.MockTransport(self.handle)
 
     def seed(self):
@@ -104,6 +105,8 @@ class Archive:
                           for key, value in self.permissions[audience].items()]
                 return httpx.Response(200, json={"sources": values, "events": self.events[audience]})
             if method == "PUT":
+                if (audience, source[0]) == self.fail_permission:
+                    return httpx.Response(503, json={"error": "fixture_unavailable"})
                 self.permit(audience, source[0], body)
             else:
                 del self.permissions[audience][source[0]]
@@ -200,6 +203,27 @@ def test_undo_reverses_new_permissions_consent_and_switch(setup):
     assert not archive.reflection["profile"]["consent"] and not archive.agents["enabled"]
     assert archive.permissions == {"owner": {}, "third_party": {}}
     assert archive.agents["grants"][0]["revoked"]
+
+
+def test_undo_preserves_a_permission_the_owner_added_after_a_failed_put(setup, tmp_path):
+    manager, archive = setup
+    source = identifier(2)
+    archive.fail_permission = ("owner", source)
+    owner_permission = {"origin": "owner_text", "owner_authored": True, "spans": [{"start": 0, "end": len(_REST)}]}
+    headers = {"X-Hoard-Request": "1"}
+    with TestClient(create_app(tmp_path, token="qa-agent", demo_setup=manager), base_url="http://127.0.0.1:5254",
+                    client=("127.0.0.1", 43001)) as client:
+        client.get("/api/session").raise_for_status()
+        assert client.post("/api/demo-setup", headers=headers).json()["code"] == "demo_setup_failed"
+        assert list(archive.permissions["owner"]) == [identifier(1)]
+        archive.permit("owner", source, owner_permission)
+
+        result = client.delete("/api/demo-setup", headers=headers).raise_for_status().json()
+
+    assert archive.permissions == {"owner": {source: owner_permission}, "third_party": {}}
+    assert ("DELETE", f"/api/persona/sources/owner/{source}") not in archive.writes
+    assert result == {"state": "not_prepared", "permissions_preserved": 1}
+    assert not manager.state_file.exists()
 
 
 @pytest.mark.parametrize("origin", ["http://localhost:8741", "http://127.0.0.1:8741", "http://192.0.2.7:18743"])

@@ -30,6 +30,7 @@ The audit of a delivered reply is append-only. Trial data and reveal keys live i
 - Owner-only `POST /api/demo-setup` and `DELETE /api/demo-setup` prepare and undo demo access. Both require the owner cookie and `X-Hoard-Request: 1`. Hyde works with Dorian's `demo` space over loopback, forbids port 8741 and verifies that the archive is empty or contains the exact built-in synthetic examples before it changes owner settings.
 - Preparation issues a 365-day `Hyde demo` grant for the two persona read scopes. Hyde writes the credential and an undo journal to its local data directory. Repeating setup reuses a valid grant. After owner preparation, an approaching expiry or an HTTP 401/403 can trigger one replacement of Hyde's own grant while consent, agent access and the expected audience permissions remain in effect. Undo revokes the managed grant and removes the access Hyde enabled. The synthetic seed and pre-existing permissions are retained.
 - `GET /api/session` and `hyde_status` expose `demo_setup.state` as `ready`, `not_prepared`, `archive_stopped`, `archive_not_demo` or `expired`, with a managed `expires` timestamp when known. A credential configured by `HYDE_DORIAN_CREDENTIAL_FILE` takes priority. Hyde neither renews it nor manages its owner settings.
+- When undo finds journaled permissions whose latest authorization it cannot confirm as its own, it preserves them and reports their count as `permissions_preserved` in the DELETE response.
 - On Windows the managed credential inherits the access permissions of the app's data directory.
 
 ## Voice

@@ -40,6 +40,7 @@ ID_ADAPTER = TypeAdapter(Id)
 class PermissionChange(StrictModel):
     audience: Audience
     source_id: Id
+    # A missing timestamp records an attempt whose ownership was never confirmed.
     authorized_at: str | None = None
 
 
@@ -398,14 +399,16 @@ class DemoSetup:
                         if not change:
                             change = PermissionChange(audience=audience, source_id=source)
                             state.permissions.append(change)
+                        change.authorized_at = None
                         self._save(state)
                         start = len(_PREFIX) if index == 0 else 0
                         self._request(client, "PUT", f"/api/persona/sources/{audience}/{source}", json={
                             "origin": "owner_text", "owner_authored": True,
                             "spans": [{"start": start, "end": len(_SOURCES[index][1])}],
                         })
-                        after = self._permissions(client, audience)
-                        change.authorized_at = self._permission_event(after, source).get("created_at")
+                        event = self._permission_event(self._permissions(client, audience), source)
+                        if event.get("action") == "authorized" and event != self._permission_event(current, source):
+                            change.authorized_at = event.get("created_at")
                         self._save(state)
                 if not agents["enabled"]:
                     state.agents = True
@@ -460,15 +463,20 @@ class DemoSetup:
                 self._recover_grant(state, agents)
                 if state.grant_id:
                     self._revoke(client, state.grant_id)
+                permissions_preserved = 0
                 for change in reversed(state.permissions):
                     if change.source_id not in sources.values():
                         continue
                     current = self._permissions(client, change.audience)
                     present = {item["source_id"] for item in current["sources"]}
+                    if change.source_id not in present:
+                        continue
                     event = self._permission_event(current, change.source_id)
-                    if change.source_id in present and (not change.authorized_at or
-                                                        event.get("created_at") == change.authorized_at):
-                        self._request(client, "DELETE", f"/api/persona/sources/{change.audience}/{change.source_id}")
+                    if (not change.authorized_at or event.get("action") != "authorized"
+                            or event.get("created_at") != change.authorized_at):
+                        permissions_preserved += 1
+                        continue
+                    self._request(client, "DELETE", f"/api/persona/sources/{change.audience}/{change.source_id}")
                 if state.consent and reflection["profile"]["consent"] and (
                     state.consent_revision is None or state.consent_revision == reflection["revision"]
                 ):
@@ -481,4 +489,6 @@ class DemoSetup:
                     self.state_file.unlink(missing_ok=True)
                 except OSError:
                     raise DomainError("demo_setup_save_failed", 503) from None
+                if permissions_preserved:
+                    return {"state": "not_prepared", "permissions_preserved": permissions_preserved}
                 return {"state": "not_prepared"}
