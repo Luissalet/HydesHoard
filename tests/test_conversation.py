@@ -304,6 +304,56 @@ def test_counted_advice_checks_cardinality_and_separate_entries(rig, invalid_ite
 
 
 
+@pytest.mark.parametrize(("prompt", "lang", "as_text"), [
+    ("Dame 2 consejos para preparar una reunión.", "es", False),
+    ("Give me 2 tips for remembering a name.", "en", False),
+    ("Dame dos buenos consejos para preparar una reunión.", "es", True),
+    ("Dame dos consejos rápidos para preparar una reunión.", "es", False),
+    ("Give me two quick tips for remembering a name.", "en", False),
+    ("Dame dos muy buenos consejos para preparar una reunión.", "es", False),
+    ("Give me two of your best tips for remembering a name.", "en", False),
+])
+def test_advice_count_after_repeated_overflow(rig, prompt, lang, as_text):
+    client, _, model, _ = rig
+    enable(client)
+    items = (["Confirma el objetivo. Por ejemplo, elige un resultado claro.",
+              "Anota el siguiente paso.", "Añade otro documento."] if lang == "es" else
+             ["Repeat the name. For example, say: Nice to meet you, Sam.",
+              "Associate the name with an image.", "Write the name on a note."])
+    original = "\n".join(f"{number}. {item}" for number, item in enumerate(items, 1))
+    expected = "\n".join(original.splitlines()[:2])
+    model.behavior = lambda _: ({"kind": "answer", "text": original} if as_text
+                                else {"kind": "answer", "items": items})
+
+    response = turn(client, prompt, lang=lang).raise_for_status().json()
+
+    assert response["text"] == expected and not response["evidence"]
+    assert len(model.calls) == 2
+    assert model.reviews == [{"audience": "owner", "request": prompt, "draft": expected}]
+
+
+@pytest.mark.parametrize(("prompt", "lang"), [
+    ("Dame consejos rápidos para organizar 2 reuniones.", "es"),
+    ("Dame dos o tres consejos para preparar una reunión.", "es"),
+    ("Give me quick tips for planning two meetings.", "en"),
+    ("Give me two or three tips for remembering a name.", "en"),
+    ("Dame dos reuniones sin consejos adicionales.", "es"),
+    ("Give me two plans without quick tips.", "en"),
+])
+def test_advice_count_leaves_requests_without_an_exact_count_whole(rig, prompt, lang):
+    client, _, model, _ = rig
+    enable(client)
+    original = ("1. Elige una meta.\n2. Reserva un lugar.\n3. Confirma la hora." if lang == "es" else
+                "1. Decide on a goal.\n2. Reserve a room.\n3. Confirm the time.")
+    model.behavior = lambda _: {"kind": "answer", "text": original}
+
+    response = turn(client, prompt, lang=lang).raise_for_status().json()
+
+    assert response["text"] == original
+    assert len(model.calls) == 1 and model.reviews[-1]["draft"] == original
+
+
+
 def test_spanish_advice_keeps_the_imperative_and_leaves_quoted_words_intact(rig):
     client, _, model, _ = rig
     enable(client)

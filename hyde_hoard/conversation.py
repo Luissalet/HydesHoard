@@ -128,7 +128,9 @@ _COUNTED_ADVICE = re.compile(
     r"(?:dame|danos|enumera|sugiere(?:me)?|propon(?:me)?|give (?:me|us)|list|suggest|propose) "
     r"(?:exactamente |exactly )?([2-8]|dos|tres|cuatro|cinco|seis|siete|ocho|"
     r"two|three|four|five|six|seven|eight) "
-    r"(?:(?:practical|simple|concrete|reliable|useful|quick) ){0,2}"
+    r"(?:(?:de (?:tus|sus)|of (?:your|the)) )?"
+    r"(?:(?!(?:y|o|a|para|con|sin|de|sobre|que|durante|and|or|to|for|of|with|without|about|that|during)\b)"
+    r"(?:[^\W\d_]+-)*[^\W\d_]+ ){0,4}"
     r"(?:consejos|formas|maneras|tecnicas|metodos|ways|tips|techniques|methods)\b",
 )
 _AGENDA_MINUTES = re.compile(
@@ -154,6 +156,7 @@ _VAGUE_PREPARATION = {
                      r"(?: for (monday|tuesday|wednesday|thursday|friday|saturday|sunday))?"),
 }
 _ITEM_NUMBER = re.compile(r"(?<!\S)(?:\*\*)?([1-8])[.)](?:\*\*)?\s+")
+_ADVICE_LINE_NUMBER = re.compile(r"(?m)^(?:\*\*)?([1-9]\d*)[.)](?:\*\*)?[ \t]+")
 _SENTENCE_END = re.compile(r"(?<!\.)[.!?](?![.\w])(?:[»”\"')\]}]+)?(?=\s|$)")
 _OPEN_END = re.compile(r"(?:[,:;\-/–—]|\.{2,}|…)[\s»”\"']*$")
 _FOLLOW_UP_OFFER = re.compile(
@@ -436,10 +439,28 @@ def _has_numbered_items(text: str, count: int) -> bool:
                for entry, end in zip(entries, ends, strict=True))
 
 
+def _counted_advice_draft(raw, count: int, *, allow_extra: bool) -> Draft:
+    if allow_extra and isinstance(raw, dict):
+        if isinstance(raw.get("items"), list):
+            raw = {**raw, "items": raw["items"][:count]}
+        elif raw.keys() == {"kind", "text"}:
+            draft = Draft.model_validate(raw)
+            entries = list(_ADVICE_LINE_NUMBER.finditer(draft.text))
+            if (len(entries) >= count and entries[0].start() == 0
+                    and [int(entry[1]) for entry in entries] == list(range(1, len(entries) + 1))):
+                end = entries[count].start() if len(entries) > count else len(draft.text)
+                return draft.model_copy(update={"text": draft.text[:end].rstrip()})
+    advice = CountedAdviceDraft.model_validate(raw)
+    if any(len(item.splitlines()) != 1 for item in advice.items):
+        raise DomainError("invalid_reply", 502)
+    text = "\n".join(f"{number}. {item}" for number, item in enumerate(advice.items, 1))
+    return Draft(kind=advice.kind, text=text)
+
+
 def _retry_rejected_reply(attempt):
-    for _ in range(2):
+    for retry in (False, True):
         try:
-            return attempt()
+            return attempt(retry)
         except DomainError as exc:
             if exc.code not in {"invalid_reply", "unsupported_citation"}:
                 raise
@@ -754,7 +775,8 @@ class Conversation:
         self._check(generation)
         return self.model.draft(messages, schema, **{**options, "timeout_s": 6})
 
-    def _draft(self, turn: Turn, sheet: dict, generation: int, timing: TurnTiming, *, task: bool) -> Draft:
+    def _draft(self, turn: Turn, sheet: dict, generation: int, timing: TurnTiming, *,
+               task: bool, allow_extra_advice: bool = False) -> Draft:
         self._check(generation)
         payload = {"request": turn.message, "intent": turn.intent, "lang": turn.lang, "traits": sheet["traits"]}
         normalized_request = _normalized_output(turn.message).strip("¿?¡!. ")
@@ -818,11 +840,7 @@ class Conversation:
             return Draft(kind="memory", text="")
         try:
             if schema is CountedAdviceDraft:
-                advice_draft = CountedAdviceDraft.model_validate(raw)
-                if any(len(item.splitlines()) != 1 for item in advice_draft.items):
-                    raise DomainError("invalid_reply", 502)
-                text = "\n".join(f"{number}. {item}" for number, item in enumerate(advice_draft.items, 1))
-                draft = Draft(kind=advice_draft.kind, text=text)
+                draft = _counted_advice_draft(raw, count, allow_extra=allow_extra_advice)
             elif minutes is None:
                 draft = Draft.model_validate(raw)
             else:
@@ -859,8 +877,9 @@ class Conversation:
             draft = draft.model_copy(update={"kind": turn.intent})
         return draft
 
-    def _generate_reply(self, turn: Turn, sheet: dict, generation: int, timing: TurnTiming, *, task: bool) -> Draft:
-        draft = self._draft(turn, sheet, generation, timing, task=task)
+    def _generate_reply(self, turn: Turn, sheet: dict, generation: int, timing: TurnTiming, *,
+                        task: bool, allow_extra_advice: bool) -> Draft:
+        draft = self._draft(turn, sheet, generation, timing, task=task, allow_extra_advice=allow_extra_advice)
         if task and draft.kind == "memory":
             raise DomainError("invalid_reply", 502)
         return draft
@@ -908,8 +927,8 @@ class Conversation:
             )
         chosen = extracts[:3] if open_profile else _chosen_extracts(decision, extracts)
         if not chosen and decision.memory_request == "absent":
-            candidate = _retry_rejected_reply(lambda: self._generate_reply(
-                turn, sheet, generation, timing, task=decision.task_request,
+            candidate = _retry_rejected_reply(lambda retry: self._generate_reply(
+                turn, sheet, generation, timing, task=decision.task_request, allow_extra_advice=retry,
             ))
             if candidate is None:
                 if decision.task_request:
@@ -954,7 +973,7 @@ class Conversation:
                 evidence, missing = partial
                 draft = Draft(kind="memory", text="")
             if evidence and turn.audience == "third_party":
-                checked = _retry_rejected_reply(lambda: self._assess_release(
+                checked = _retry_rejected_reply(lambda _: self._assess_release(
                     turn, {"literal_quotes": [item.quote for item in evidence]}, generation, timing,
                 ))
                 if checked is None:
