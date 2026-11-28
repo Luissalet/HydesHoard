@@ -4,6 +4,7 @@ import argparse
 import os
 from pathlib import Path
 
+import httpx
 import uvicorn
 
 from . import DEFAULT_PORT
@@ -22,12 +23,13 @@ def main() -> int:
     parser.add_argument("--no-browser", action="store_true", help="Compatible launch option. The server runs on loopback.")
     args = parser.parse_args()
     demo_setup = DemoSetup.from_env(args.data_dir)
-    dorian, model = production_clients(args.data_dir, demo_setup=demo_setup)
     configured_token = os.environ.get("HYDE_TOKEN_FILE")
-    app = create_app(args.data_dir, port=args.port, dorian=dorian, model=model,
-                     token_file=Path(configured_token) if configured_token else None,
-                     voice=Voice.from_env(args.data_dir), demo_setup=demo_setup)
-    uvicorn.run(app, host="127.0.0.1", port=args.port)
+    with httpx.Client(trust_env=False, follow_redirects=False) as client:
+        dorian, model = production_clients(args.data_dir, demo_setup=demo_setup, client=client)
+        app = create_app(args.data_dir, port=args.port, dorian=dorian, model=model,
+                         token_file=Path(configured_token) if configured_token else None,
+                         voice=Voice.from_env(args.data_dir), demo_setup=demo_setup)
+        uvicorn.run(app, host="127.0.0.1", port=args.port)
     return 0
 
 

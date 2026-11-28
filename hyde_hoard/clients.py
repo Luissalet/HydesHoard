@@ -1,5 +1,6 @@
 """Local transports with separate credentials and no service autostart."""
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from ipaddress import ip_address
 import json
@@ -57,6 +58,11 @@ def read_dorian_credential(path: Path | None) -> tuple[str, str]:
         raise DomainError("persona_denied", 403) from None
 
 
+def configured_dorian_credential() -> Path | None:
+    path = os.environ.get("HYDE_DORIAN_CREDENTIAL_FILE")
+    return Path(path).expanduser() if path else None
+
+
 class DorianRejected(DomainError):
     """The archive rejected its bearer credential."""
 
@@ -66,6 +72,7 @@ class DorianTools:
     credential_file: Path | None
     transport: httpx.BaseTransport | None = None
     setup: "DemoSetup | None" = None
+    client: httpx.Client | None = None
 
     def call(self, tool: str, audience: Audience, **arguments) -> dict:
         if self.setup is not None:
@@ -82,11 +89,14 @@ class DorianTools:
     def _call(self, root: str, token: str, tool: str, audience: Audience, arguments: dict) -> dict:
         headers = {"Authorization": f"Bearer {token}", "X-Hoard-Space": "demo"}
         timeout = httpx.Timeout(10, connect=2)
-        with httpx.Client(timeout=timeout, trust_env=False, follow_redirects=False, transport=self.transport) as client:
+        session = nullcontext(self.client) if self.client is not None else httpx.Client(
+            trust_env=False, follow_redirects=False, transport=self.transport,
+        )
+        with session as client:
             def invoke(name: str, request: dict) -> dict:
                 try:
                     result = client.post(root + "/agent/call", headers=headers,
-                                         json={"tool": name, "arguments": request})
+                                         json={"tool": name, "arguments": request}, timeout=timeout)
                     if result.status_code in (401, 403):
                         raise DorianRejected("persona_denied", 403)
                     result.raise_for_status()
@@ -112,12 +122,19 @@ class HubModel:
     base_url: str
     token_file: Path | None
     transport: httpx.BaseTransport | None = None
+    client: httpx.Client | None = None
 
     def draft(self, messages: list[dict], schema: dict, *, timeout_s: float = 38,
               max_tokens: int = 450, effort: str | None = None) -> dict:
         try:
             url = local_url(self.base_url)
-            token = self.token_file.read_text(encoding="utf-8-sig").strip() if self.token_file else ""
+            origin = urlsplit(url)
+            if origin.hostname == "localhost":
+                url = f"http://127.0.0.1:{origin.port}"
+            try:
+                token = self.token_file.read_text(encoding="utf-8-sig").strip() if self.token_file else ""
+            except OSError:
+                raise DomainError("hub_authorization_required", 503) from None
             headers = {"Authorization": f"Bearer {token}"} if token else {}
             body = {
                 "capability": "llm", "messages": messages, "json": schema,
@@ -125,24 +142,34 @@ class HubModel:
             }
             if effort is not None:
                 body["effort"] = effort
-            with httpx.Client(timeout=timeout_s + 7, trust_env=False, follow_redirects=False, transport=self.transport) as client:
-                response = client.post(url + "/api/link/chat", headers=headers, json=body)
+            session = nullcontext(self.client) if self.client is not None else httpx.Client(
+                trust_env=False, follow_redirects=False, transport=self.transport,
+            )
+            with session as client:
+                response = client.post(url + "/api/link/chat", headers=headers, json=body, timeout=timeout_s + 7)
+            if response.status_code == 401:
+                raise DomainError("hub_authorization_required", 503)
             response.raise_for_status()
             data = response.json()
             if not isinstance(data, dict) or data.get("ok") is not True:
                 raise ValueError("model failed")
             draft = data.get("json")
             if not isinstance(draft, dict):
-                raise ValueError("model did not return a structured answer")
+                raise DomainError("invalid_reply", 502)
             return draft
-        except (httpx.HTTPError, OSError, ValueError, TypeError):
+        except (httpx.HTTPError, ValueError, TypeError):
             raise DomainError("model_unavailable", 503) from None
 
 
-def production_clients(data_dir: Path, *, demo_setup: "DemoSetup | None" = None) -> tuple[DorianTools, HubModel]:
-    credential = os.environ.get("HYDE_DORIAN_CREDENTIAL_FILE")
-    hub_token = os.environ.get("HOARD_HUB_TOKEN_FILE")
-    return DorianTools(Path(credential) if credential else data_dir / "dorian-credential.json",
-                       setup=None if credential else demo_setup), HubModel(
-        hub_url(), Path(hub_token) if hub_token else None,
+def production_clients(data_dir: Path, *, demo_setup: "DemoSetup | None" = None,
+                       client: httpx.Client | None = None) -> tuple[DorianTools, HubModel]:
+    credential = demo_setup.external if demo_setup is not None else configured_dorian_credential()
+    if demo_setup is None and credential is not None and not credential.is_file():
+        credential = None
+    app_token = os.environ.get("HYDE_TOKEN_FILE")
+    token_file = Path(app_token).expanduser() if app_token else data_dir / "mcp-token"
+    return (
+        DorianTools(credential or data_dir / "dorian-credential.json", setup=None if credential else demo_setup,
+                    client=client),
+        HubModel(hub_url(), token_file, client=client),
     )

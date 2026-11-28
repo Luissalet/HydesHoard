@@ -11,7 +11,7 @@ Hyde es una aplicación local de navegador para probar un doble digital por escr
 - **Conversación.** La persona titular activa las respuestas en el navegador y elige entre **Solo para mí** y **Terceros**. Hyde lee la ficha autorizada para ese público y la comprueba de nuevo antes de entregar la respuesta. Identifica las opiniones y las inferencias e incluye un aviso de doble digital en las respuestas para terceros.
 - **Dictado y lectura en voz alta.** Escribe o pulsa **Dictar con el micrófono** y termina la grabación para transcribirla en la caja del mensaje. Si la caja estaba vacía, se envía automáticamente. Activa **Leer respuestas en voz alta** para oír las respuestas a medida que se genera el audio. **Parar voz** corta la reproducción. Hyde recuerda el ajuste y el perfil elegido.
 - **Aviso y acuse.** La voz de serie se presenta a terceros mientras Hyde prepara la respuesta. En **Solo para mí**, Hyde dice «Un momento» al recibir la pregunta. Puedes desactivar ese acuse en **Configurar perfil de voz**.
-- **Recuerdos con citas.** Las respuestas sobre recuerdos citan literalmente las pruebas autorizadas para ese público. Las referencias se consultan en **Citas de recuerdos**. Si faltan pruebas, Hyde dice que no lo recuerda.
+- **Recuerdos con citas.** Las respuestas sobre recuerdos citan literalmente las pruebas autorizadas para ese público, incluidas las declaraciones que la persona titular comparte con terceros. Las referencias se consultan en **Citas de recuerdos**. Si faltan pruebas, Hyde dice que no lo recuerda.
 - **Registro de actividad.** La persona titular puede consultar las respuestas entregadas, el público al que iban dirigidas, la revisión de la ficha, las referencias y los tiempos por etapa. El registro guarda la respuesta sin copiar la petición escrita ni la ficha completa.
 - **Evaluación de estilo a ciegas.** Compara pares sintéticos A/B y puntúa muletillas, giros, ritmo, humor y registro. Puedes abstenerte en cada criterio. Al enviar la evaluación se revela qué texto era la referencia y cuál el del doble, con el recuento de puntuaciones y abstenciones de cada criterio.
 
@@ -37,7 +37,7 @@ python -m venv .venv
 
 La preparación usa `HYDE_DORIAN_DEMO_URL`, que apunta por defecto a `http://127.0.0.1:18743`. Hyde guarda la credencial que crea en `<data_dir>/dorian-credential.json` y la renueva antes de que caduque mientras Dorian siga permitiendo el acceso. En desarrollo y pruebas se puede indicar `HYDE_DORIAN_CREDENTIAL_FILE` con una `url` de bucle local y un `token`. Ese fichero tiene prioridad y sus permisos quedan a cargo de quien lo configuró. La concesión requiere `persona.owner.read` para **Solo para mí** y `persona.third_party.read` para **Terceros**.
 
-Hyde usa el modelo común a través de la dirección de bucle local `HOARD_HUB_URL`. Configura `HOARD_HUB_TOKEN_FILE` si ese servicio requiere una credencial del Hub.
+Hyde usa el modelo común a través del Hub local y se autentica con la credencial de la propia aplicación. Configura `HOARD_HUB_URL` si el Hub usa otra dirección local. Si el fichero de credencial de demostración configurado no existe, Hyde avisa y permite preparar la demostración desde la página.
 
 La voz usa el servicio local de Boltagon en `http://127.0.0.1:5253` o la dirección de bucle local indicada en `CYRANO_URL`. Autoriza la aplicación `hyde` al crear el perfil de voz en Boltagon. Copia las credenciales del perfil, pégalas en **Configurar perfil de voz** en Hyde y guarda. Después elige el perfil autorizado en la conversación.
 

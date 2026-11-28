@@ -6,6 +6,7 @@ const COPY = {
     chat: "Conversación", trial: "Ensayo de estilo", audit: "Registro", language: "Idioma", nav: "Secciones",
     demoOnly: "Archivo de demostración", enabled: "Doble activo", disabled: "Doble apagado",
     enable: "Activar", disable: "Apagar", audience: "Audiencia", owner: "Solo para mí", thirdParty: "Terceros",
+    audienceChanged: "Solo ves la conversación de esta audiencia. Vuelve a la anterior para recuperarla.",
     intent: "Tipo de respuesta", auto: "Automático", answer: "Respuesta", memory: "Recuerdo",
     opinion: "Opinión", inference: "Inferencia", message: "Mensaje", send: "Enviar", sending: "Preparando respuesta…",
     start: "Escribe un mensaje para empezar.", off: "Activa el doble para conversar.",
@@ -31,6 +32,7 @@ const COPY = {
     demo_archive_stopped: "El archivo de demostración (Dorian Demo) no está en marcha. Arráncalo desde el Hub y vuelve a intentarlo.",
     demo_archive_not_demo: "Hyde solo puede preparar un archivo de demostración vacío o con los ejemplos sintéticos de Dorian Demo.",
     demo_external_credential: "Hyde está configurado para usar una credencial externa de demostración.",
+    demoCredentialOverrideMissing: "No se encuentra el fichero indicado en HYDE_DORIAN_CREDENTIAL_FILE. Hyde usará la credencial guardada al preparar la demostración.",
     demo_setup_undo_pending: "Termina de deshacer la preparación antes de volver a prepararla.",
     demo_setup_conflict: "No se pudo identificar la concesión de Hyde. Revisa las concesiones en Dorian Demo.",
     demo_setup_denied: "Dorian Demo ha denegado el permiso para preparar la ficha.",
@@ -44,6 +46,7 @@ const COPY = {
     disclosure_required: "Esta respuesta para terceros necesita un aviso de doble digital coherente.",
     unsupported_citation: "El borrador incluía una cita sin respaldo.",
     model_unavailable: "El modelo local no está disponible.", invalid_reply: "El modelo no devolvió una respuesta válida.",
+    hub_authorization_required: "Hyde no tiene autorización del Hub para consultar el modelo. Comprueba la credencial de Hyde.",
     network: "No se pudo completar la operación.", invalid_fields: "Revisa los campos e inténtalo de nuevo.",
     voice: "Leer respuestas en voz alta", voiceProfile: "Perfil de voz", voiceDefault: "Voz de serie",
     voiceGranted: "Perfil autorizado", voiceMissing: "Perfil no disponible", voiceStop: "Parar voz",
@@ -76,6 +79,7 @@ const COPY = {
     chat: "Conversation", trial: "Style trial", audit: "Activity log", language: "Language", nav: "Sections",
     demoOnly: "Demo archive", enabled: "Double on", disabled: "Double off",
     enable: "Turn on", disable: "Turn off", audience: "Audience", owner: "Just me", thirdParty: "Third parties",
+    audienceChanged: "You are viewing this audience’s conversation. Switch back to return to the previous conversation.",
     intent: "Reply type", auto: "Automatic", answer: "Answer", memory: "Memory",
     opinion: "Opinion", inference: "Inference", message: "Message", send: "Send", sending: "Preparing reply…",
     start: "Write a message to start.", off: "Turn on the double to start chatting.",
@@ -101,6 +105,7 @@ const COPY = {
     demo_archive_stopped: "The demo archive (Dorian Demo) isn’t running. Start it from the Hub and try again.",
     demo_archive_not_demo: "Hyde can only prepare an empty demo archive or one containing Dorian Demo’s synthetic examples.",
     demo_external_credential: "Hyde is configured to use an external demo credential.",
+    demoCredentialOverrideMissing: "The file specified by HYDE_DORIAN_CREDENTIAL_FILE was not found. Hyde will use the credential saved during demo setup.",
     demo_setup_undo_pending: "Finish undoing the demo setup before preparing it again.",
     demo_setup_conflict: "Hyde’s grant could not be identified. Review the grants in Dorian Demo.",
     demo_setup_denied: "Dorian Demo denied permission to prepare the persona sheet.",
@@ -114,6 +119,7 @@ const COPY = {
     disclosure_required: "This reply to third parties requires a consistent digital-double disclosure.",
     unsupported_citation: "The draft included an unsupported citation.",
     model_unavailable: "The local model is unavailable.", invalid_reply: "The model did not return a valid reply.",
+    hub_authorization_required: "Hyde lacks Hub authorization to use the model. Check Hyde’s credential.",
     network: "The operation could not be completed.", invalid_fields: "Check the fields and try again.",
     voice: "Read replies aloud", voiceProfile: "Voice profile", voiceDefault: "Default voice",
     voiceGranted: "Authorised profile", voiceMissing: "Profile unavailable", voiceStop: "Stop voice",
@@ -691,7 +697,7 @@ function localize() {
   renderChat();
   renderTrial();
   renderAudit();
-  for (const id of ["chat-status", "voice-status", "trial-status", "audit-status"]) {
+  for (const id of ["chat-status", "voice-status", "trial-status", "audit-status", "audience-status"]) {
     if ($(id).dataset.key) notice(id, $(id).dataset.key, $(id).dataset.error === "true");
   }
 }
@@ -711,7 +717,11 @@ document.querySelectorAll("[data-panel]").forEach((item) => {
 $("nav-chat").setAttribute("aria-pressed", "true");
 $("nav-trial").setAttribute("aria-pressed", "false");
 $("nav-audit").setAttribute("aria-pressed", "false");
-$("audience").addEventListener("change", () => { stopVoice(); renderChat(); });
+$("audience").addEventListener("change", () => {
+  stopVoice();
+  renderChat();
+  notice("audience-status", "audienceChanged");
+});
 $("voice-enabled").addEventListener("change", saveVoiceSettings);
 $("voice-profile").addEventListener("change", saveVoiceSettings);
 $("voice-ack").addEventListener("change", saveVoiceSettings);
@@ -807,6 +817,7 @@ try {
   state.enabled = session.enabled;
   state.voice = session.voice;
   state.demoSetup = session.demo_setup;
+  $("demo-credential-warning").hidden = !session.demo_credential_override_missing;
   state.sessionReady = true;
   renderVoiceSettings();
   renderChat();
