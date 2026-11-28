@@ -136,6 +136,13 @@ _ADVICE_NUMBER_WORDS.update(zip(
     range(1, 21), strict=True,
 ))
 _ADVICE_NUMERALS = "|".join(_ADVICE_NUMBER_WORDS)
+_ADVICE_LIST_MARKER = re.compile(
+    r"^ {0,3}(?P<emphasis>\*\*|__|\*|_)?"
+    r"(?:(?P<paren>\()?(?P<number>0|[1-9][0-9]*)(?(paren)\)|[.)])|[-*+]|(?P<bullet>•))"
+    r"(?(emphasis)(?P=emphasis))(?(bullet)[ \t]?|[ \t])(?P<body>[ \t]*\S.*)$"
+)
+_ADVICE_CODE_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+_ADVICE_CODE_INDENT = re.compile(r"^(?: {4}| {0,3}\t)")
 _COUNTED_ADVICE = re.compile(
     r"^(?:(?:por favor|please)[, ]+)?"
     r"(?:dame|danos|enumera|sugiere(?:me)?|propon(?:me)?|give (?:me|us)|list|suggest|propose) "
@@ -497,25 +504,67 @@ class _DraftRejection(DomainError):
         self.rule = rule
 
 
+def _coherent_advice_list(items: list[str]) -> list[str] | None:
+    marked_lines = []
+    open_fence = None
+    for index, item in enumerate(items):
+        lines = item.splitlines()
+        for line in lines:
+            fence = _ADVICE_CODE_FENCE.fullmatch(line)
+            if fence:
+                delimiter, suffix = fence.groups()
+                if open_fence is not None:
+                    if delimiter.startswith(open_fence) and not suffix.strip():
+                        open_fence = None
+                elif delimiter[0] == "~" or "`" not in suffix:
+                    open_fence = delimiter
+            elif open_fence is None and len(lines) == 1:
+                marker = _ADVICE_LIST_MARKER.fullmatch(line)
+                if marker:
+                    marked_lines.append((index, marker))
+
+    if len(marked_lines) < 2:
+        return None
+    # Subsequent layers must cover the same rows, even if some no longer have a marker.
+    indexes, markers = zip(*marked_lines, strict=True)
+    sequence = [str(position) for position in range(1, len(indexes) + 1)]
+    result = None
+    while all(marker is not None for marker in markers):
+        numbers = [marker["number"] for marker in markers]
+        if any(number is not None for number in numbers) and numbers != sequence:
+            break
+        if result is None:
+            result = items.copy()
+        for index, marker in zip(indexes, markers, strict=True):
+            result[index] = marker["body"]
+        markers = [_ADVICE_LIST_MARKER.fullmatch(result[index]) for index in indexes]
+    return result
+
+
 def _counted_advice_draft(raw, count: int) -> Draft:
     items = raw.get("items") if isinstance(raw, dict) else None
     if not isinstance(items, list):
         raise _DraftRejection("advice_list_shape")
     if len(items) < count:
         raise _DraftRejection("advice_list_count")
+    visible_items = items[:count]
     try:
-        advice = CountedAdviceDraft.model_validate({**raw, "items": items[:count]})
+        advice = CountedAdviceDraft.model_validate({**raw, "items": visible_items})
     except ValidationError:
         raise _DraftRejection("advice_list_shape") from None
     if advice.kind == "memory":
         raise _DraftRejection("advice_list_shape")
 
+    # Validation trims strings. Use the original indentation to recognize code.
+    list_items = _coherent_advice_list(visible_items)
+    items_to_render = visible_items if list_items is None else list_items
     complete = []
-    for item in advice.items:
+    for item in items_to_render:
+        item = item.rstrip() if _ADVICE_CODE_INDENT.match(item) else item.strip()
         if len(item.splitlines()) != 1:
             raise _DraftRejection("advice_list_item")
         try:
-            item = _complete_text(item.strip(), task=True)
+            item = _complete_text(item, task=True)
         except DomainError:
             raise _DraftRejection("advice_list_item") from None
         if not _complete_list_item(item):

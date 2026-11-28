@@ -513,6 +513,142 @@ def test_r7_counted_advice_records_a_rejected_publication_review(rig):
     ]
 
 
+@pytest.mark.parametrize(("prompt", "items"), [
+    pytest.param(
+        "Give me two practical tips for preparing a short project check-in. Number them, put one short imperative sentence on each line, and end each sentence with a period. Give one action per tip, with no examples or extra text.",
+        [
+            "1. Write down the two decisions you need from the group before you start.",
+            "2. Set a five-minute timer for the update and stop when it rings.",
+        ],
+        id="5013",
+    ),
+    pytest.param(
+        "Give me three practical tips for preparing a short project check-in. Number them, put one short imperative sentence on each line, and end each sentence with a period. Give one action per tip, with no examples or extra text.",
+        [
+            "1. Set one clear goal for the check-in and share it up front.",
+            "2. Cap the agenda to three points and a firm time limit.",
+            "3. Decide which choices are yours and flag only decisions that need input.",
+        ],
+        id="5014",
+    ),
+])
+def test_counted_advice_normalizes_captured_numbering_before_review(rig, prompt, items):
+    client, _, model, _ = rig
+    enable(client)
+    model.behavior = lambda _: {"kind": "answer", "items": items}
+
+    response = turn(client, prompt, lang="en").raise_for_status().json()
+
+    expected = "\n".join(items)
+    assert response["text"] == expected
+    assert len(model.calls) == 1
+    assert model.reviews == [{"audience": "owner", "request": prompt, "draft": expected}]
+
+
+_ADVICE_MARKER_FORMS = ("{}.", "{})", "({})", "-", "*", "+", "•")
+_ADVICE_MARKER_WRAPPERS = ("", "**", "__", "*", "_")
+
+
+def _assert_counted_advice_marker_rendering(rig, lang, items, expected):
+    client, _, model, _ = rig
+    enable(client)
+    quantity = len(expected)
+    prompt = (f"Dame {quantity} consejos para una reunión." if lang == "es"
+              else f"Give me {quantity} tips for a meeting.")
+    model.behavior = lambda _: {"kind": "answer", "items": items}
+
+    response = turn(client, prompt, lang=lang).raise_for_status().json()
+
+    numbered = "\n".join(f"{index}. {text}" for index, text in enumerate(expected, 1))
+    assert response["text"] == numbered
+    assert len(model.calls) == 1
+    assert model.reviews == [{"audience": "owner", "request": prompt, "draft": numbered}]
+
+
+@pytest.mark.parametrize("lang", ["es", "en"])
+@pytest.mark.parametrize("marker", _ADVICE_MARKER_FORMS)
+@pytest.mark.parametrize("wrapper", _ADVICE_MARKER_WRAPPERS)
+@pytest.mark.parametrize("size", [1, 3])
+def test_counted_advice_list_grammar_requires_a_coherent_block(rig, lang, marker, wrapper, size):
+    body = "Revisa la agenda del año 2026." if lang == "es" else "Review the agenda for 2026."
+    items = [f"{wrapper}{marker.format(index)}{wrapper} {body}" for index in range(1, size + 1)]
+
+    _assert_counted_advice_marker_rendering(rig, lang, items, items if size == 1 else [body] * size)
+
+
+@pytest.mark.parametrize("lang", ["es", "en"])
+@pytest.mark.parametrize("marker", ["{}.", "{})", "({})"])
+@pytest.mark.parametrize("wrapper", _ADVICE_MARKER_WRAPPERS)
+def test_counted_advice_list_grammar_preserves_numeric_labels(rig, lang, marker, wrapper):
+    bodies = ["Revisa la agenda.", "Anota los cambios."] if lang == "es" else [
+        "Review the agenda.", "Write down the changes.",
+    ]
+    labels = [2026, 404]
+    items = [f"{wrapper}{marker.format(label)}{wrapper} {body}"
+             for label, body in zip(labels, bodies, strict=True)]
+
+    _assert_counted_advice_marker_rendering(rig, lang, items, items)
+
+
+@pytest.mark.parametrize("lang", ["es", "en"])
+@pytest.mark.parametrize(("prefixes", "count", "expected_prefixes"), [
+    pytest.param(("1. ", "**3.** "), 2, None, id="gap"),
+    pytest.param(("2) ", "3) "), 2, None, id="starts-after-one"),
+    pytest.param(("1. ", "* "), 2, None, id="mixed-families"),
+    pytest.param(("1. ", ""), 2, None, id="unmarked-line"),
+    pytest.param(("1. ", "2. ", "+ "), 2, ("", ""), id="mixed-after-cutoff"),
+    pytest.param(("1. ", "2. ", ""), 2, ("", ""), id="prose-after-cutoff"),
+    pytest.param(("1. ", "", "2. "), 3, ("", "", ""), id="interleaved-prose"),
+    pytest.param(("0. ", "1. ", "2. "), 3, None, id="starts-at-zero"),
+    pytest.param(("1. ", "2. ", "3. - "), 3, ("", "", "- "), id="third-compound-marker"),
+    pytest.param(("1. ", "2. ", "3) "), 2, ("", ""), id="ordered-after-cutoff"),
+    pytest.param(("- ", "* ", "+ ", "•"), 3, ("", "", ""), id="one-unordered-family"),
+    pytest.param(("1.5 ", "-3 "), 2, None, id="decimal-and-negative"),
+])
+def test_counted_advice_list_grammar_checks_every_line(rig, lang, prefixes, count, expected_prefixes):
+    body = "Confirma el objetivo." if lang == "es" else "Confirm the goal."
+    items = [prefix + body for prefix in prefixes]
+
+    expected = items[:count] if expected_prefixes is None else [prefix + body for prefix in expected_prefixes]
+    _assert_counted_advice_marker_rendering(rig, lang, items, expected)
+
+
+@pytest.mark.parametrize("lang", ["es", "en"])
+@pytest.mark.parametrize("wrapper", _ADVICE_MARKER_WRAPPERS)
+@pytest.mark.parametrize("outer", ["{}.", "*"], ids=["numbered", "bulleted"])
+@pytest.mark.parametrize("inner", ["{})", "+"], ids=["numbered", "bulleted"])
+@pytest.mark.parametrize("layers", [2, 3])
+def test_counted_advice_list_grammar_marker_layers(rig, lang, wrapper, outer, inner, layers):
+    body = "Confirma el plazo." if lang == "es" else "Confirm the deadline."
+    items = []
+    for index in range(1, 3):
+        forms = [outer] + [inner] * (layers - 1)
+        prefixes = " ".join(f"{wrapper}{form.format(index)}{wrapper}" for form in forms)
+        items.append(f"{prefixes} {body}")
+
+    _assert_counted_advice_marker_rendering(rig, lang, items, [body, body])
+
+
+@pytest.mark.parametrize("lang", ["es", "en"])
+@pytest.mark.parametrize("indent", ["    ", "\t"])
+def test_counted_advice_list_grammar_preserves_indented_code(rig, lang, indent):
+    body = "Confirma el plazo." if lang == "es" else "Confirm the deadline."
+    literals = [f"{indent}{index}. {body}" for index in (1, 2)]
+
+    _assert_counted_advice_marker_rendering(rig, lang, literals, literals)
+
+
+@pytest.mark.parametrize("opener,closer", [("```text", "```"), ("~~~~text", "~~~~~")])
+def test_counted_advice_list_grammar_ignores_fences(opener, closer):
+    from hyde_hoard.conversation import _coherent_advice_list
+
+    code = [opener, "1. Code starts here.", "2. This is still code.", closer]
+    assert _coherent_advice_list(code) is None
+
+    mixed = ["1. Review the agenda.", *code, "2. Record the decisions."]
+    assert _coherent_advice_list(mixed) == ["Review the agenda.", *code, "Record the decisions."]
+
+
 def test_practical_advice_in_english_does_not_search_memories(rig):
     client, dorian, model, _ = rig
     enable(client)
