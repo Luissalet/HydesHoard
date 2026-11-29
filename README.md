@@ -39,7 +39,7 @@ Demo setup uses `HYDE_DORIAN_DEMO_URL`, which defaults to `http://127.0.0.1:1874
 
 Hyde uses the common model through the local Hub and authenticates with its own app credential. Set `HOARD_HUB_URL` if you use a different local Hub address. If a configured demo credential file is missing, Hyde shows a notice and lets the owner prepare a demo credential.
 
-Voice uses the local service configured in `CYRANO_URL`. The conversation starts with **Voice → Default**. To use **My voice**, authorise the app `hyde` when creating the profile and configure its grant in a private server-side file using `HYDE_VOICE_PROFILE_GRANT_FILE`. If the profile becomes unavailable, Hyde uses the default voice and shows a notice. A reply already playing is not replayed.
+Voice uses the local service configured in `CYRANO_URL`. The conversation starts with **Voice → Default**. To use **My voice**, authorise the app `hyde` when creating the profile in Boltagon. Copy its credentials, paste them into **Configure voice profile** and select **Save profile**, then select **My voice**. If the profile becomes unavailable, Hyde uses the default voice and shows a notice. A reply already playing is not replayed.
 
 Data defaults to `data/`. Use `--port` and `--data-dir` to run with a separate port and directory.
 

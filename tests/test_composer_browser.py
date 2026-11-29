@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -87,3 +88,60 @@ def test_composer_keeps_sent_and_next_drafts_separate():
         playwright.expect(box).to_have_value("Se queda aparte")
         playwright.expect(recovery).to_contain_text("Siguiente borrador")
         browser.close()
+
+
+def test_voice_grant_import_keeps_default_and_clears_the_key():
+    profile_id, key = "a" * 32, "b" * 43
+    grant = {"profile_id": profile_id, "app_id": "hyde", "key": key}
+    settings = {"enabled": False, "profiles": ["default"], "voice_profile": "default", "acknowledge": True}
+    assets = {"/": "index.html", "/static/app.js": "app.js", "/static/voice.js": "voice.js",
+              "/static/app.css": "app.css"}
+
+    with playwright.sync_playwright() as agent:
+        browser = agent.chromium.launch(channel="chrome", headless=True, args=["--mute-audio", "--disable-gpu"])
+        try:
+            page = browser.new_page(locale="es-ES")
+            sent = []
+
+            def handle(route):
+                url = urlsplit(route.request.url)
+                if url.netloc != "127.0.0.1:17931":
+                    return route.abort()
+                if url.path == "/api/session":
+                    return route.fulfill(json={"name": "Synthetic demo", "enabled": True,
+                                               "demo_setup": {"state": "ready"}, "voice": settings})
+                if url.path == "/api/voice/profile" and route.request.method == "PUT":
+                    sent.append(route.request.post_data_json)
+                    return route.fulfill(json={**settings, "profiles": ["default", profile_id]})
+                if url.path in assets:
+                    return route.fulfill(path=STATIC / assets[url.path])
+                return route.fulfill(status=404)
+
+            page.route("**/*", handle)
+            page.goto(ORIGIN)
+            page.get_by_text("Configurar perfil de voz", exact=True).click()
+            field = page.locator("#voice-grant")
+            button = page.get_by_role("button", name="Guardar perfil")
+            status = page.locator("#voice-status")
+            playwright.expect(field).to_have_attribute("type", "password")
+            for invalid in ({"app_id": "other"}, {"profile_id": "g" * 32}, {"key": "b" * 42}):
+                field.fill(json.dumps({**grant, **invalid}))
+                button.click()
+                playwright.expect(status).to_contain_text("Pega una concesión")
+                assert sent == []
+
+            field.fill(json.dumps({"grants": [{**grant, "app_id": "other"}, {**grant, "extra": "ignored"}]}))
+            with page.expect_response(ORIGIN + "/api/voice/profile") as response:
+                button.click()
+            assert sent == [grant]
+            assert key not in response.value.text()
+            playwright.expect(status).to_contain_text("Perfil guardado.")
+            playwright.expect(field).to_have_value("")
+            playwright.expect(page.locator("#voice-profile")).to_have_value("default")
+            assert page.locator("#voice-profile option").all_text_contents() == ["Por defecto", "Mi voz"]
+            page.locator("#lang").select_option("en")
+            playwright.expect(status).to_contain_text("Profile saved.")
+            page.get_by_text("Configure voice profile", exact=True).click()
+            playwright.expect(page.get_by_role("button", name="Save profile")).to_be_visible()
+        finally:
+            browser.close()
