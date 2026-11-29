@@ -61,7 +61,7 @@ test("audio schedules unchanged PCM even when the visual observer fails", async 
     },
   };
   try {
-    await playSpeech("/synthetic", context, new AbortController().signal, null, (block) => {
+    await playSpeech("/synthetic", context, new AbortController().signal, null, null, (block) => {
       scheduled.push(block);
       if (block.offsetFrames === 0) throw new Error("synthetic observer failure");
     });
