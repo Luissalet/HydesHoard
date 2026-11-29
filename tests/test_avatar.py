@@ -1,0 +1,124 @@
+"""Synthetic owner conversation and optional avatar transport."""
+import base64
+import json
+import os
+
+import httpx
+import pytest
+from fastapi.testclient import TestClient
+
+from hyde_hoard.api import create_app
+from hyde_hoard.avatar import AvatarLink
+from hyde_hoard.voice import Voice, VoiceSettings
+from .doubles import DorianDouble, ModelDouble
+
+OWNER = {"X-Hoard-Request": "1"}
+VOICE_ID = "a" * 32
+PCM = base64.b64encode(b"\0\x30" * 640).decode()
+SPEECH = [
+    {"type": "start", "sample_rate": 8000, "channels": 1, "encoding": "pcm_s16le"},
+    {"type": "audio", "offset_frames": 0, "frames": 640, "data_base64": PCM},
+    {"type": "end", "state": "succeeded"},
+]
+
+
+def record_list(response):
+    response.raise_for_status()
+    return [json.loads(line) for line in response.iter_lines()]
+
+
+def create_synthetic_app(data_dir, avatar=None):
+    def upstream(req):
+        if req.url.path == "/api/voice/status":
+            return httpx.Response(200, json={"state": "ready"})
+        if req.method == "DELETE":
+            return httpx.Response(200, json={"state": "cancel_requested"})
+        if req.url.path == "/api/voice/speak":
+            return httpx.Response(202, json={"job_id": VOICE_ID, "state": "queued"})
+        assert req.url.path == f"/api/voice/jobs/{VOICE_ID}/stream"
+        return httpx.Response(200, text="\n".join(map(json.dumps, SPEECH)) + "\n")
+
+    voice = Voice(data_dir / "voice-settings.json", "http://127.0.0.1:9", transport=httpx.MockTransport(upstream))
+    voice.save(VoiceSettings(enabled=True, acknowledge=False))
+    return create_app(data_dir, port=17964, dorian=DorianDouble(), model=ModelDouble(),
+                      token="synthetic-hyde", voice=voice, avatar=avatar)
+
+
+@pytest.fixture(autouse=True)
+def clean_env(monkeypatch):
+    monkeypatch.delenv("HYDE_AVATAR_ENABLED", raising=False)
+    monkeypatch.delenv("HYDE_AVATAR_URL", raising=False)
+    monkeypatch.delenv("HYDE_AVATAR_TOKEN_FILE", raising=False)
+
+
+def exchange(client, audience="owner"):
+    session = client.get("/api/session").json()
+    client.put("/api/enable", headers=OWNER, json={"enabled": True}).raise_for_status()
+    messages = record_list(client.post("/api/reply/live", headers=OWNER, json={
+        "message": "Dame una idea para organizar el material.", "speak": True, "audience": audience,
+    }))
+    assert any(item["type"] == "reply" for item in messages)
+    return session, next(item["voice"] for item in messages if item["type"] == "voice")
+
+
+def test_avatar_disabled_by_default(tmp_path):
+    with TestClient(create_synthetic_app(tmp_path), base_url="http://127.0.0.1:17964",
+                    client=("127.0.0.1", 51000)) as client:
+        status, voice = exchange(client)
+        assert "avatar" not in status and "avatar_url" not in voice
+        assert record_list(client.get(voice["stream_url"]))[1]["data_base64"] == PCM
+
+
+def test_worker_failure_preserves_speech(tmp_path):
+    key = tmp_path / "synthetic-token"
+    key.write_text("synthetic", encoding="utf8")
+    requests = []
+
+    def unavailable(request):
+        requests.append((request.url.path, request.headers["Authorization"]))
+        return httpx.Response(503)
+
+    link = AvatarLink("http://127.0.0.1:9/api/apps/avatar/stream/avatar", key,
+                      transport=httpx.MockTransport(unavailable))
+    with TestClient(create_synthetic_app(tmp_path, link), base_url="http://127.0.0.1:17964",
+                    client=("127.0.0.1", 51000)) as client:
+        status, voice = exchange(client)
+        assert status["avatar"]["enabled"] is True
+        assert record_list(client.get(voice["stream_url"]))[1]["data_base64"] == PCM
+        assert record_list(client.get(voice["avatar_url"]))[-1]["state"] == "unavailable"
+        assert requests == [("/api/apps/avatar/stream/avatar/jobs", "Bearer synthetic")]
+
+
+def test_render_stream_against_local_double(tmp_path):
+    port = os.environ.get("AVATAR_TEST_PORT")
+    if not port:
+        pytest.skip("Set AVATAR_TEST_PORT to the isolated numbered-frame Hoard.")
+    key = tmp_path / "synthetic-token"
+    key.write_text("synthetic-avatar", encoding="utf8")
+    link = AvatarLink(f"http://127.0.0.1:{port}/api/avatar", key)
+    with TestClient(create_synthetic_app(tmp_path, link), base_url="http://127.0.0.1:17964",
+                    client=("127.0.0.1", 51000)) as client:
+        status, voice = exchange(client)
+        assert status["avatar"]["enabled"] is True
+        unauthenticated = client.get(voice["avatar_url"], headers={"Authorization": "Bearer synthetic-hyde"})
+        assert unauthenticated.status_code == 401
+        speech = record_list(client.get(voice["stream_url"]))
+        picture = record_list(client.get(voice["avatar_url"]))
+        assert speech[1]["data_base64"] == PCM
+        assert [item["type"] for item in picture] == ["start", "frame", "frame", "end"]
+        assert [item["sample"] for item in picture[1:-1]] == [0, 320]
+        assert {item["playback_id"] for item in picture} == {voice["job_id"]}
+        assert picture[-1]["state"] == "complete"
+
+@pytest.mark.parametrize(("enabled", "url", "expected"), [
+    ("0", "http://127.0.0.1:9/api/avatar", False),
+    ("1", "http://127.0.0.1:9/api/avatar", True),
+    ("1", "http://127.0.0.1:9/api/apps/avatar/stream/avatar", True),
+    ("1", "http://127.0.0.1:9/another-route", False),
+])
+def test_environment_activation_is_opt_in_and_accepts_only_avatar_paths(tmp_path, monkeypatch, enabled, url, expected):
+    monkeypatch.setenv("HYDE_AVATAR_ENABLED", enabled)
+    monkeypatch.setenv("HYDE_AVATAR_URL", url)
+    with TestClient(create_synthetic_app(tmp_path), base_url="http://127.0.0.1:17964",
+                    client=("127.0.0.1", 51000)) as client:
+        assert ("avatar" in client.get("/api/session").json()) is expected

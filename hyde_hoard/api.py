@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import Field, ValidationError
 
 from . import DEFAULT_PORT, SERVICE, __version__, display_name, manifest_path
+from .avatar import AvatarLink
 from .clients import DorianTools
 from .conversation import Audit, Conversation, TurnTiming
 from .demo import style_demo
@@ -57,11 +58,13 @@ class DemoTrial(StrictModel):
 
 def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=None, token: str | None = None,
                token_file: Path | None = None, voice: Voice | None = None,
-               demo_setup: DemoSetup | None = None) -> FastAPI:
+               demo_setup: DemoSetup | None = None, avatar: AvatarLink | None = None) -> FastAPI:
     app = FastAPI(title=display_name(), version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
     install_guard(app, port_getter=lambda: port, strict_ports=True)
     owner_session = token_urlsafe(32)
-    agent_token = token or read_or_create_token(token_file or data_dir / "mcp-token")
+    app_token_file = token_file or data_dir / "mcp-token"
+    agent_token = token or read_or_create_token(app_token_file)
+    avatar = avatar if avatar is not None else AvatarLink.from_env(app_token_file)
     conversation = Conversation(dorian or DorianTools(None), model, Audit(data_dir / "audit.sqlite3"))
     voice = voice if voice is not None else Voice(data_dir / "voice-settings.json")
     demo_setup = demo_setup if demo_setup is not None else DemoSetup(data_dir, None)
@@ -130,6 +133,7 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
         return {
             "name": display_name(), **conversation.status(), "voice": voice.status(),
             "demo_setup": demo_setup.status(),
+            **({"avatar": {"enabled": True}} if avatar is not None else {}),
             **({"demo_credential_override_missing": True} if demo_setup.missing_external else {}),
         }
 
@@ -151,7 +155,11 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
     def switch(data: Switch):
         return conversation.enable(data.enabled)
 
-    def voice_links(receipt: dict, channel: str) -> dict:
+    def voice_links(receipt: dict, channel: str, *, preview: bool = False) -> dict:
+        if avatar is not None and preview and channel == "browser" and "job_id" in receipt:
+            job_id = receipt["job_id"]
+            voice.job(job_id, channel).avatar = avatar.session(job_id)
+            receipt["avatar_url"] = f"/api/voice/jobs/{job_id}/avatar"
         if channel == "agent" and "job_id" in receipt:
             for key in ("stream_url", "cancel_url"):
                 receipt[key] = f"http://127.0.0.1:{port}" + receipt[key]
@@ -217,7 +225,8 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
                             voice.queue, data, data_out, channel, timing=timing,
                             disclosed=disclosure is not None and disclosure.delivered,
                         )
-                        yield line("voice", voice=voice_links(receipt, channel), timings_ms=timing.audio_times())
+                        yield line("voice", voice=voice_links(receipt, channel, preview=data.audience == "owner"),
+                                   timings_ms=timing.audio_times())
                     return
             finally:
                 if not worker.done():
@@ -254,11 +263,28 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
 
     @app.get("/api/voice/jobs/{job_id}/stream")
     def voice_stream(job_id: str, channel: str = Depends(voice_channel)):
-        return StreamingResponse(voice.stream(voice.job(job_id, channel)), media_type="application/x-ndjson")
+        job = voice.job(job_id, channel)
+        records = voice.stream(job)
+        if job.avatar is not None:
+            records = job.avatar.tap(records)
+        return StreamingResponse(records, media_type="application/x-ndjson")
+
+    @app.get("/api/voice/jobs/{job_id}/avatar", dependencies=[Depends(owner)])
+    async def avatar_frames(job_id: str):
+        session = voice.job(job_id, "browser").avatar
+        if session is None:
+            raise DomainError("avatar_missing", 404)
+        if session.reading:
+            raise DomainError("avatar_stream_in_use", 409)
+        session.reading = True
+        return StreamingResponse(session.frames(), media_type="application/x-ndjson")
 
     @app.delete("/api/voice/jobs/{job_id}")
-    def voice_cancel(job_id: str, channel: str = Depends(voice_channel)):
-        return voice.cancel(job_id, channel)
+    async def voice_cancel(job_id: str, channel: str = Depends(voice_channel)):
+        job = voice.job(job_id, channel)
+        if job.avatar is not None:
+            job.avatar.stop()
+        return await run_in_threadpool(voice.cancel, job_id, channel)
 
     @app.get("/api/audit", dependencies=[Depends(owner)])
     def audit(limit: int = Query(25, ge=1, le=100)):

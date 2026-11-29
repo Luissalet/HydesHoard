@@ -66,3 +66,7 @@ The owner controls the switch, reviews the activity log and submits blind scores
 ## Licence
 
 [MIT](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md).
+
+## Optional avatar panel
+
+The owner conversation can show a silent, time-stamped visual stream alongside the existing audio. Set HYDE_AVATAR_ENABLED=1 and HYDE_AVATAR_URL to the gateway prefix (http://127.0.0.1:<hub-port>/api/apps/<avatar-id>/stream/avatar). A loopback /api/avatar endpoint is available for an isolated test worker. HYDE_AVATAR_TOKEN_FILE optionally supplies the credential for that endpoint. The default credential comes from the application token file. The panel remains hidden by default. Missing or delayed frames leave the placeholder while speech and text continue. Use synthetic audio in tests.

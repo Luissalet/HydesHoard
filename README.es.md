@@ -66,3 +66,7 @@ La persona titular controla el interruptor, consulta la actividad y envía las p
 ## Licencia
 
 [MIT](LICENSE). Consulta los [avisos de terceros](THIRD_PARTY_NOTICES.md).
+
+## Panel opcional del avatar
+
+La conversación del propietario puede mostrar fotogramas sincronizados con el audio existente. Activa HYDE_AVATAR_ENABLED=1 y configura HYDE_AVATAR_URL con el prefijo del relé (http://127.0.0.1:<puerto-hub>/api/apps/<id-avatar>/stream/avatar). Para el doble aislado se admite un /api/avatar de bucle local. HYDE_AVATAR_TOKEN_FILE permite indicar su credencial. Por defecto se usa el token de la aplicación. El panel está oculto hasta que se configura. Ante un retraso o fallo del vídeo, la imagen de espera conserva su sitio y siguen el texto y la voz. Las pruebas usan audio sintético.

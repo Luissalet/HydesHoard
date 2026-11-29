@@ -19,6 +19,7 @@ import httpx
 from pydantic import Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
+from .avatar import AvatarSession
 from .clients import local_url
 from .conversation import AUDIO_POLICY, COPY, TurnTiming
 from .errors import DomainError
@@ -85,6 +86,7 @@ class VoiceJob:
     delivered: bool = False
     default_request: dict | None = None
     cancel_requested: bool = False
+    avatar: AvatarSession | None = None
 
     @property
     def path(self) -> str:

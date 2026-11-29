@@ -23,7 +23,7 @@ export async function* readEvents(response) {
 }
 
 // Play the voice service's mono PCM16 blocks as they arrive.
-export async function playSpeech(url, context, signal, onTiming, onWarning) {
+export async function playSpeech(url, context, signal, onTiming, onWarning, onScheduled) {
   const sources = new Set();
   const stop = () => {
     for (const source of sources) source.stop();
@@ -41,7 +41,7 @@ export async function playSpeech(url, context, signal, onTiming, onWarning) {
     let cursor;
     let end;
 
-    function schedule(buffer) {
+    function schedule({ buffer, offsetFrames }) {
       const source = context.createBufferSource();
       source.buffer = buffer;
       source.connect(context.destination);
@@ -53,6 +53,9 @@ export async function playSpeech(url, context, signal, onTiming, onWarning) {
       const start = Math.max(cursor ?? 0, context.currentTime + .02);
       source.start(start);
       cursor = start + buffer.duration;
+      try {
+        onScheduled?.({ start, end: cursor, offsetFrames, frames: buffer.length, sampleRate: buffer.sampleRate });
+      } catch { /* Visual observers do not control audio. */ }
       return source;
     }
 
@@ -85,7 +88,7 @@ export async function playSpeech(url, context, signal, onTiming, onWarning) {
         }
         queuedFrames += event.frames;
         if (event.timings_ms) onTiming?.(event.timings_ms);
-        buffered.push(buffer);
+        buffered.push({ buffer, offsetFrames: event.offset_frames });
         if (last || queuedFrames >= bufferFrames) flush();
       } else if (event.type === "warning") {
         onWarning?.(event.warning);

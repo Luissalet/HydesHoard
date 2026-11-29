@@ -1,8 +1,10 @@
+import { createAvatarPanel } from "./avatar.js";
 import { playSpeech, readEvents } from "./voice.js";
 
 const $ = (id) => document.getElementById(id);
 const COPY = {
   es: {
+    avatarTitle: "Avatar", avatarWaiting: "Esperando vídeo",
     chat: "Conversación", trial: "Ensayo de estilo", audit: "Registro", language: "Idioma", nav: "Secciones",
     demoOnly: "Archivo de demostración", enabled: "Doble activo", disabled: "Doble apagado",
     enable: "Activar", disable: "Apagar", audience: "Audiencia", owner: "Solo para mí", thirdParty: "Terceros",
@@ -79,6 +81,7 @@ const COPY = {
     voice_disabled: "La lectura en voz alta está apagada.",
   },
   en: {
+    avatarTitle: "Avatar", avatarWaiting: "Waiting for video",
     chat: "Conversation", trial: "Style trial", audit: "Activity log", language: "Language", nav: "Sections",
     demoOnly: "Demo archive", enabled: "Double on", disabled: "Double off",
     enable: "Turn on", disable: "Turn off", audience: "Audience", owner: "Just me", thirdParty: "Third parties",
@@ -161,7 +164,7 @@ const state = {
   panel: "chat", messages: { owner: [], third_party: [] },
   unsent: { owner: [], third_party: [] }, restoredDraft: null,
   trial: null, review: {}, pair: 0, trialBusy: false, audit: [],
-  voice: null, savingVoice: false, playback: null, microphone: null, dictating: false,
+  voice: null, avatarEnabled: false, savingVoice: false, playback: null, microphone: null, dictating: false,
   demoSetup: null, demoBusy: false, pendingDemoTurn: null,
 };
 const demoMessages = {
@@ -173,6 +176,7 @@ const demoTurnErrors = new Set([
   "persona_unconfigured", "persona_unavailable", "persona_denied", "demo_archive_stopped", "demo_archive_not_demo",
 ]);
 let audioContext;
+const avatarPanel = createAvatarPanel({ image: $("avatar-frame"), waiting: $("avatar-waiting") });
 const tr = (key) => COPY[state.lang][key] || key;
 const node = (tag, text, className) => {
   const el = document.createElement(tag);
@@ -238,6 +242,9 @@ function refreshSwitch() {
   $("voice-ack").disabled = !state.voice || state.savingVoice;
   $("voice-grant").disabled = $("save-voice-grant").disabled = !state.voice || state.savingVoice;
   $("voice-stop").hidden = !state.playback;
+  const showAvatar = state.avatarEnabled && $("audience").value === "owner";
+  $("avatar-panel").hidden = !showAvatar;
+  $("chat-stage").dataset.avatar = String(showAvatar);
   $("microphone").disabled = !state.enabled || state.sending || state.demoBusy || (state.dictating && !state.microphone);
   $("microphone").setAttribute("aria-pressed", String(Boolean(state.microphone)));
   $("microphone").textContent = tr(state.microphone ? "recording" : "microphone");
@@ -324,6 +331,7 @@ function cancelJob(voice) {
 }
 
 function stopVoice(showNotice = false) {
+  avatarPanel.stop();
   const playback = state.playback;
   if (!playback) return;
   state.playback = null;
@@ -357,8 +365,11 @@ async function speakReply(playback, voice, reply) {
       throw new Error(voice?.reason || "voice_unavailable");
     }
     notice("voice-status", voice.warning?.code);
+    let scheduleAvatar;
+    try { scheduleAvatar = avatarPanel.start(voice, audioContext, playback.controller.signal); }
+    catch { /* The visual feed must not keep audio from playing. */ }
     await playSpeech(voice.stream_url, audioContext, playback.controller.signal,
-      (timings) => addAudioTimings(reply, timings), showVoiceWarning);
+      (timings) => addAudioTimings(reply, timings), showVoiceWarning, scheduleAvatar);
   } catch (error) {
     if (!playback.controller.signal.aborted) {
       if (!["voice_truncated", "voice_profile_interrupted"].includes(error.message)) cancelJob(voice);
@@ -366,6 +377,7 @@ async function speakReply(playback, voice, reply) {
     }
   } finally {
     if (state.playback === playback) {
+      avatarPanel.stop();
       state.playback = null;
       refreshSwitch();
     }
@@ -876,6 +888,7 @@ try {
   document.title = $("brand").textContent = session.name;
   state.enabled = session.enabled;
   state.voice = session.voice;
+  state.avatarEnabled = session.avatar?.enabled === true;
   state.demoSetup = session.demo_setup;
   $("demo-credential-warning").hidden = !session.demo_credential_override_missing;
   state.sessionReady = true;

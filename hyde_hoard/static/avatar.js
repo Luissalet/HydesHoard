@@ -1,0 +1,137 @@
+import { readEvents } from "./voice.js";
+
+const MAX_FRAMES = 25 * 45;
+
+// A source sample is on screen only while its corresponding block is playing.
+export function presentedSample(blocks, time) {
+  for (const block of blocks) {
+    if (time >= block.start && time < block.end) {
+      const index = Math.min(block.frames - 1, Math.floor((time - block.start) * block.sampleRate));
+      return block.offsetFrames + index;
+    }
+  }
+  return null;
+}
+
+export function outputTime(context) {
+  const stamp = context.getOutputTimestamp?.();
+  return stamp?.performanceTime > 0 ? stamp.contextTime : context.currentTime;
+}
+
+export class FrameTimeline {
+  constructor(id) {
+    this.id = id;
+    this.blocks = [];
+    this.frames = [];
+    this.lastSequence = -1;
+    this.lastSample = -1;
+    this.fps = 0;
+    this.sampleRate = 0;
+  }
+
+  event(event) {
+    if (event.playback_id !== this.id) return false;
+    if (event.type === "start" && this.fps === 0 && event.format === "png" &&
+        Number.isInteger(event.sample_rate) && event.sample_rate >= 8000 && event.sample_rate <= 96000 &&
+        Number.isInteger(event.fps) && event.fps > 0 && event.fps <= 25) {
+      this.fps = event.fps;
+      this.sampleRate = event.sample_rate;
+      return true;
+    }
+    if (event.type === "frame" && this.fps && this.frames.length < MAX_FRAMES &&
+        Number.isInteger(event.sequence) && event.sequence > this.lastSequence &&
+        Number.isInteger(event.sample) && event.sample > this.lastSample &&
+        typeof event.data_base64 === "string" && event.data_base64.length <= 32768 &&
+        event.data_base64.startsWith("iVBORw0KGgo") && /^[A-Za-z0-9+/]+=*$/.test(event.data_base64)) {
+      this.lastSequence = event.sequence;
+      this.lastSample = event.sample;
+      this.frames.push(event);
+      return true;
+    }
+    return event.type === "end";
+  }
+
+  schedule(block) {
+    this.blocks.push(block);
+  }
+
+  frameAt(time) {
+    while (this.blocks.length && this.blocks[0].end <= time) this.blocks.shift();
+    const sample = presentedSample(this.blocks, time);
+    if (sample === null || !this.fps) return null;
+    while (this.frames.length > 1 && this.frames[1].sample <= sample) this.frames.shift();
+    const frame = this.frames[0];
+    return frame && frame.sample <= sample && sample - frame.sample <= this.sampleRate * .08 ? frame : null;
+  }
+}
+
+export function createAvatarPanel({ image, waiting }) {
+  let active;
+
+  function display(frame) {
+    if (frame) {
+      if (image.dataset.sequence !== String(frame.sequence)) {
+        image.src = "data:image/png;base64," + frame.data_base64;
+        image.dataset.sequence = frame.sequence;
+      }
+      image.hidden = false;
+      waiting.hidden = true;
+    } else {
+      image.hidden = true;
+      image.removeAttribute("src");
+      delete image.dataset.sequence;
+      waiting.hidden = false;
+    }
+  }
+
+  function stop() {
+    if (active) {
+      cancelAnimationFrame(active.raf);
+      active.controller.abort();
+      active = null;
+    }
+    display(null);
+  }
+
+  function start(voice, context, signal) {
+    stop();
+    if (!voice?.avatar_url || signal.aborted) return undefined;
+    const session = {
+      timeline: new FrameTimeline(voice.job_id),
+      controller: new AbortController(), raf: 0,
+    };
+    active = session;
+    const cancel = () => { if (active === session) stop(); };
+    signal.addEventListener("abort", cancel, { once: true });
+    session.controller.signal.addEventListener("abort", () => signal.removeEventListener("abort", cancel), { once: true });
+
+    function paint() {
+      display(session.timeline.frameAt(outputTime(context)));
+      session.raf = requestAnimationFrame(paint);
+    }
+
+    session.raf = requestAnimationFrame(paint);
+    void (async () => {
+      try {
+        const response = await fetch(voice.avatar_url, { signal: session.controller.signal });
+        if (!response.ok) return cancel();
+        for await (const event of readEvents(response)) {
+          if (active !== session || !session.timeline.event(event)) return cancel();
+          if (event.type === "end") {
+            if (event.state !== "complete") cancel();
+            return;
+          }
+        }
+        cancel();
+      } catch {
+        cancel();
+      }
+    })();
+
+    return (block) => {
+      if (active === session) session.timeline.schedule(block);
+    };
+  }
+
+  return { start, stop };
+}

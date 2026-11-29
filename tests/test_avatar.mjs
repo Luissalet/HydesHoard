@@ -1,0 +1,75 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { FrameTimeline, outputTime } from "../hyde_hoard/static/avatar.js";
+import { playSpeech } from "../hyde_hoard/static/voice.js";
+
+const png = "iVBORw0KGgo=";
+function frame(sequence, sample, playback_id = "reply") {
+  return { type: "frame", playback_id, sequence, sample, data_base64: png };
+}
+
+test("presentation uses sample offsets, output time, gaps and late frames", () => {
+  const video = new FrameTimeline("reply");
+  assert.equal(video.event(frame(0, 0)), false);
+  assert.equal(video.event({
+    type: "start", playback_id: "reply", format: "png", sample_rate: 8000, fps: 25,
+  }), true);
+  for (const [sequence, sample] of [[0, 0], [1, 320], [2, 640], [3, 960]]) {
+    assert.equal(video.event(frame(sequence, sample)), true);
+  }
+  assert.equal(video.event(frame(4, 1280, "another-job")), false);
+  assert.equal(video.event(frame(3, 960)), false);
+  video.schedule({ start: 1, end: 1.08, frames: 640, offsetFrames: 0, sampleRate: 8000 });
+  video.schedule({ start: 1.2, end: 1.4, frames: 1600, offsetFrames: 640, sampleRate: 8000 });
+  const context = { currentTime: 1.23, getOutputTimestamp: () => ({ contextTime: 1.05, performanceTime: 20 }) };
+  assert.equal(video.frameAt(.99), null);
+  assert.equal(video.frameAt(outputTime(context)).sequence, 1);
+  assert.equal(video.frameAt(1.1), null);
+  assert.equal(video.frameAt(1.205).sequence, 2);
+  assert.equal(video.frameAt(1.25).sequence, 3);
+  assert.equal(video.frameAt(1.35), null);
+  assert.equal(outputTime({ currentTime: 9, getOutputTimestamp: () => ({ performanceTime: 0 }) }), 9);
+});
+
+test("audio schedules unchanged PCM even when the visual observer fails", async () => {
+  const realFetch = globalThis.fetch;
+  const samples = "\0\0\x00\x60";
+  const records = [
+    { type: "start", encoding: "pcm_s16le", channels: 1, sample_rate: 8000, buffer_target_ms: 1 },
+    { type: "audio", frames: 2, offset_frames: 0, data_base64: btoa(samples) },
+    { type: "audio", frames: 2, offset_frames: 2, data_base64: btoa(samples) },
+    { type: "end", state: "succeeded" },
+  ];
+  globalThis.fetch = async () => new Response(records.map((event) => JSON.stringify(event)).join("\n") + "\n");
+  const played = [], scheduled = [];
+  const context = {
+    currentTime: 3, destination: {},
+    createBuffer(_count, length, sampleRate) {
+      const channel = new Float32Array(length);
+      return { length, sampleRate, duration: length / sampleRate, getChannelData: () => channel };
+    },
+    createBufferSource() {
+      const source = new EventTarget();
+      source.connect = () => {};
+      source.disconnect = () => {};
+      source.stop = () => {};
+      source.start = (time) => {
+        played.push([time, [...source.buffer.getChannelData(0)]]);
+        setImmediate(() => source.dispatchEvent(new Event("ended")));
+      };
+      return source;
+    },
+  };
+  try {
+    await playSpeech("/synthetic", context, new AbortController().signal, null, (block) => {
+      scheduled.push(block);
+      if (block.offsetFrames === 0) throw new Error("synthetic observer failure");
+    });
+    assert.deepEqual(played.map(([, pcm]) => pcm), [[0, .75], [0, .75]]);
+    assert.deepEqual(scheduled.map((block) => block.offsetFrames), [0, 2]);
+    assert.equal(played[0][0], 3.02);
+    assert.equal(scheduled[0].end, scheduled[1].start);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
