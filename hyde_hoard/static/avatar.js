@@ -1,6 +1,11 @@
 import { readEvents } from "./voice.js";
 
 const MAX_FRAMES = 25 * 45;
+// Synthetic engines send PNG; photographic engines send JPEG.
+const SIGNATURES = {
+  png: { prefix: "iVBORw0KGgo", mime: "image/png" },
+  jpeg: { prefix: "/9j/", mime: "image/jpeg" },
+};
 
 // A source sample is on screen only while its corresponding block is playing.
 export function presentedSample(blocks, time) {
@@ -31,21 +36,22 @@ export class FrameTimeline {
 
   event(event) {
     if (event.playback_id !== this.id) return false;
-    if (event.type === "start" && this.fps === 0 && event.format === "png" &&
+    if (event.type === "start" && this.fps === 0 && Object.hasOwn(SIGNATURES, event.format) &&
         Number.isInteger(event.sample_rate) && event.sample_rate >= 8000 && event.sample_rate <= 96000 &&
         Number.isInteger(event.fps) && event.fps > 0 && event.fps <= 25) {
       this.fps = event.fps;
       this.sampleRate = event.sample_rate;
+      this.format = event.format;
       return true;
     }
     if (event.type === "frame" && this.fps && this.frames.length < MAX_FRAMES &&
         Number.isInteger(event.sequence) && event.sequence > this.lastSequence &&
         Number.isInteger(event.sample) && event.sample > this.lastSample &&
         typeof event.data_base64 === "string" && event.data_base64.length <= 32768 &&
-        event.data_base64.startsWith("iVBORw0KGgo") && /^[A-Za-z0-9+/]+=*$/.test(event.data_base64)) {
+        event.data_base64.startsWith(SIGNATURES[this.format].prefix) && /^[A-Za-z0-9+/]+=*$/.test(event.data_base64)) {
       this.lastSequence = event.sequence;
       this.lastSample = event.sample;
-      this.frames.push(event);
+      this.frames.push({ ...event, mime: SIGNATURES[this.format].mime });
       return true;
     }
     return event.type === "end";
@@ -71,7 +77,7 @@ export function createAvatarPanel({ image, waiting }) {
   function display(frame) {
     if (frame) {
       if (image.dataset.sequence !== String(frame.sequence)) {
-        image.src = "data:image/png;base64," + frame.data_base64;
+        image.src = `data:${frame.mime};base64,${frame.data_base64}`;
         image.dataset.sequence = frame.sequence;
       }
       image.hidden = false;

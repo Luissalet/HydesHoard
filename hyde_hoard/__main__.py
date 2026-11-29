@@ -29,7 +29,11 @@ def main() -> int:
         app = create_app(args.data_dir, port=args.port, dorian=dorian, model=model,
                          token_file=Path(configured_token) if configured_token else None,
                          voice=Voice.from_env(args.data_dir), demo_setup=demo_setup)
-        uvicorn.run(app, host="127.0.0.1", port=args.port)
+        try:
+            uvicorn.run(app, host="127.0.0.1", port=args.port)
+        finally:
+            if app.state.avatar_engine is not None:
+                app.state.avatar_engine.stop()
     return 0
 
 

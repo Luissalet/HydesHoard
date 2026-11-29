@@ -3,6 +3,7 @@ import asyncio
 import base64
 import json
 import os
+import sys
 from threading import Event
 
 import httpx
@@ -11,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from hyde_hoard.api import create_app
 from hyde_hoard.avatar import AvatarLink
+from hyde_hoard.avatar_engine import AvatarEngine
 from hyde_hoard.voice import Voice, VoiceSettings
 from .doubles import DorianDouble, ModelDouble
 
@@ -29,7 +31,7 @@ def record_list(response):
     return [json.loads(line) for line in response.iter_lines()]
 
 
-def create_synthetic_app(data_dir, avatar=None):
+def create_synthetic_app(data_dir, avatar=None, avatar_engine=None):
     def upstream(req):
         if req.url.path == "/api/voice/status":
             return httpx.Response(200, json={"state": "ready"})
@@ -43,7 +45,7 @@ def create_synthetic_app(data_dir, avatar=None):
     voice = Voice(data_dir / "voice-settings.json", "http://127.0.0.1:9", transport=httpx.MockTransport(upstream))
     voice.save(VoiceSettings(enabled=True, acknowledge=False))
     return create_app(data_dir, port=17964, dorian=DorianDouble(), model=ModelDouble(),
-                      token="synthetic-hyde", voice=voice, avatar=avatar)
+                      token="synthetic-hyde", voice=voice, avatar=avatar, avatar_engine=avatar_engine)
 
 
 @pytest.fixture(autouse=True)
@@ -51,6 +53,18 @@ def clean_env(monkeypatch):
     monkeypatch.delenv("HYDE_AVATAR_ENABLED", raising=False)
     monkeypatch.delenv("HYDE_AVATAR_URL", raising=False)
     monkeypatch.delenv("HYDE_AVATAR_TOKEN_FILE", raising=False)
+    monkeypatch.delenv("HYDE_AVATAR_PYTHON", raising=False)
+    monkeypatch.delenv("HYDE_AVATAR_ENGINE", raising=False)
+
+
+@pytest.fixture
+def numbered_worker(tmp_path):
+    engine = AvatarEngine(tmp_path / "worker", sys.executable, startup_timeout=30)
+    assert engine.start()["state"] == "running", engine.log_file.read_text(errors="replace")
+    try:
+        yield engine
+    finally:
+        engine.stop()
 
 
 def exchange(client, audience="owner"):
@@ -100,12 +114,10 @@ def test_worker_failure_preserves_speech(tmp_path):
         assert delete == ("DELETE", f"{route}/{job_id}", "Bearer synthetic")
 
 
-def test_render_stream_against_local_double(tmp_path):
-    port = os.environ.get("AVATAR_TEST_PORT")
-    if not port:
-        pytest.skip("Set AVATAR_TEST_PORT to the isolated numbered-frame Hoard.")
-    key = tmp_path / "synthetic-token"
-    key.write_text("synthetic-avatar", encoding="utf8")
+def test_render_stream_against_local_double(tmp_path, numbered_worker):
+    port = numbered_worker.port
+    key = numbered_worker.token_file
+    secret = key.read_text(encoding="ascii")
     link = AvatarLink(f"http://127.0.0.1:{port}/api/avatar", key)
     with TestClient(create_synthetic_app(tmp_path, link), base_url="http://127.0.0.1:17964",
                     client=("127.0.0.1", 51000)) as client:
@@ -134,12 +146,10 @@ def test_environment_activation_is_opt_in_and_accepts_only_avatar_paths(tmp_path
                     client=("127.0.0.1", 51000)) as client:
         assert ("avatar" in client.get("/api/session").json()) is expected
 
-def test_stop_voice_cancels_remote_job_while_create_response_is_held(tmp_path):
-    port = os.environ.get("AVATAR_TEST_PORT")
-    if not port:
-        pytest.skip("Set AVATAR_TEST_PORT to the isolated numbered-frame Hoard.")
-    key = tmp_path / "synthetic-token"
-    key.write_text("synthetic-avatar", encoding="utf8")
+def test_stop_voice_cancels_remote_job_while_create_response_is_held(tmp_path, numbered_worker):
+    port = numbered_worker.port
+    key = numbered_worker.token_file
+    secret = key.read_text(encoding="ascii")
     created = Event()
     cancelled = Event()
     observed = {}
@@ -166,7 +176,7 @@ def test_stop_voice_cancels_remote_job_while_create_response_is_held(tmp_path):
         assert record_list(client.get(voice["stream_url"]))[1]["data_base64"] == PCM
         assert created.wait(3), "The Hoard did not create the job"
         job_url = f"{url}/jobs/{observed['created']}"
-        with httpx.Client(trust_env=False, timeout=2, headers={"Authorization": "Bearer synthetic-avatar"}) as remote:
+        with httpx.Client(trust_env=False, timeout=2, headers={"Authorization": f"Bearer {secret}"}) as remote:
             try:
                 response = client.delete(f"/api/voice/jobs/{voice['job_id']}", headers=OWNER)
                 assert response.is_success, response.text

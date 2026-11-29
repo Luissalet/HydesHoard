@@ -224,7 +224,11 @@ textarea {
   color: var(--hoard-text-muted);
   font-size: .875rem;
 }
-.avatar-panel figcaption { margin-block-end: .4rem; font-weight: 650; }
+.avatar-panel figcaption {
+  display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-block-end: .4rem; font-weight: 650;
+}
+.avatar-engine-state { font-weight: 400; font-size: .85em; opacity: .75; }
+.avatar-panel figcaption button { margin-inline-start: auto; }
 .avatar-stage {
   display: grid;
   place-items: center;
