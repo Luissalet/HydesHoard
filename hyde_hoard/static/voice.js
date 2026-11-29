@@ -23,7 +23,7 @@ export async function* readEvents(response) {
 }
 
 // Play the voice service's mono PCM16 blocks as they arrive.
-export async function playSpeech(url, context, signal, onTiming) {
+export async function playSpeech(url, context, signal, onTiming, onWarning) {
   const sources = new Set();
   const stop = () => {
     for (const source of sources) source.stop();
@@ -87,7 +87,10 @@ export async function playSpeech(url, context, signal, onTiming) {
         if (event.timings_ms) onTiming?.(event.timings_ms);
         buffered.push(buffer);
         if (last || queuedFrames >= bufferFrames) flush();
+      } else if (event.type === "warning") {
+        onWarning?.(event.warning);
       } else if (event.type === "end") {
+        if (event.warning) onWarning?.(event.warning);
         end = event;
         if (end.state === "succeeded") flush();
       }
@@ -105,7 +108,7 @@ export async function playSpeech(url, context, signal, onTiming) {
       });
     }
     signal.throwIfAborted();
-    if (end?.state !== "succeeded" || !last) throw new Error("voice_unavailable");
+    if (end?.state !== "succeeded" || !last) throw new Error(end?.reason || "voice_unavailable");
     if (end.truncated) throw new Error("voice_truncated");
   } finally {
     signal.removeEventListener("abort", stop);

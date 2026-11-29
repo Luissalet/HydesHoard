@@ -13,6 +13,7 @@ from .test_conversation import AGENT, HEADERS, enable, turn
 
 PORT = 17932
 UPSTREAM_JOB = "a" * 32
+FALLBACK_JOB = "d" * 32
 PROFILE = "b" * 32
 GRANT = {"profile_id": PROFILE, "app_id": "hyde", "key": "x" * 43}
 
@@ -22,16 +23,27 @@ def voice_rig(tmp_path):
     requests = []
     flags = {"fail_voice": False, "fail_lead": False, "transcriptions": 0, "truncated": False, "audible": False}
 
+    flags.update(profile_denied=False, profile_stream=None)
+
     def boltagon(request):
         requests.append(request)
         match request.method, request.url.path:
             case "GET", "/api/voice/status":
                 return httpx.Response(200, json={"state": "ready", "active_job_id": UPSTREAM_JOB})
             case "POST", "/api/voice/speak":
-                fail = flags["fail_voice"] or (flags["fail_lead"] and json.loads(request.content)["text"] == "Soy un doble digital.")
+                body = json.loads(request.content)
+                if body.get("profile") and flags["profile_denied"]:
+                    return httpx.Response(403, json={"detail": {"code": "profile_forbidden", "message": GRANT["key"]}})
+                fail = flags["fail_voice"] or (flags["fail_lead"] and body["text"] == "Soy un doble digital.")
+                job_id = FALLBACK_JOB if flags["profile_stream"] and not body.get("profile") else UPSTREAM_JOB
                 return (httpx.Response(503, json={"error": "voice_worker_unavailable"}) if fail
-                        else httpx.Response(200, json={"state": "queued", "job_id": UPSTREAM_JOB}))
-            case "GET", path if path.endswith(f"/{UPSTREAM_JOB}/stream"):
+                        else httpx.Response(200, json={"state": "queued", "job_id": job_id}))
+            case "GET", path if path.endswith((f"/{UPSTREAM_JOB}/stream", f"/{FALLBACK_JOB}/stream")):
+                mode = flags["profile_stream"] if path.endswith(f"/{UPSTREAM_JOB}/stream") else None
+                if mode == "missing":
+                    return httpx.Response(404, json={"detail": {"code": "voice_job_missing"}})
+                if mode == "forbidden":
+                    return httpx.Response(403, json={"detail": {"code": "profile_forbidden"}})
                 events = [
                     {"type": "start", "encoding": "pcm_s16le", "channels": 1, "sample_rate": 24000},
                     {"type": "audio", "offset_frames": 0, "frames": 1,
@@ -39,8 +51,10 @@ def voice_rig(tmp_path):
                     {"type": "end", "state": "succeeded", "path": "/private/voice-cache/test.wav",
                      "truncated": flags["truncated"]},
                 ]
+                if mode in ("before_audio", "after_audio"):
+                    events = events[:1 if mode == "before_audio" else 2] + [{"type": "end", "state": "cancelled"}]
                 return httpx.Response(200, text="".join(json.dumps(event) + "\n" for event in events))
-            case "DELETE", path if path.endswith(UPSTREAM_JOB):
+            case "DELETE", path if path.endswith((UPSTREAM_JOB, FALLBACK_JOB)):
                 return httpx.Response(200, json={"state": "cancelled"})
             case "POST", "/v1/audio/transcriptions":
                 flags["transcriptions"] += 1
@@ -86,12 +100,13 @@ def test_owner_can_import_a_grant_without_returning_the_key(voice_rig):
     client, requests, _, prefs = voice_rig
     imported = {**GRANT, "profile_id": "c" * 32, "key": "y" * 43}
     assert client.put("/api/voice/profile", headers=AGENT, json=imported).status_code == 401
-    assert client.put("/api/voice/profile", headers=HEADERS, json={**imported, "app_id": "other"}).status_code == 422
+    denied = client.put("/api/voice/profile", headers=HEADERS, json={**imported, "app_id": "other"})
+    assert denied.status_code == 422 and imported["key"] not in denied.text
     saved = client.put("/api/voice/profile", headers=HEADERS, json=imported).raise_for_status().json()
     assert saved["profiles"] == ["default", imported["profile_id"]]
     assert imported["key"] not in json.dumps(saved)
     assert Voice(prefs).settings()["profiles"] == saved["profiles"]
-    settings(client, voice_profile=imported["profile_id"]).raise_for_status()
+    settings(client, voice_profile="own_voice").raise_for_status()
     assert turn(client, speak=True).raise_for_status().json()["voice"]["state"] == "queued"
     assert json.loads(requests[-1].content)["profile"] == imported
 
@@ -281,3 +296,80 @@ def test_transcription_forwards_binary_multipart_and_marks_one_retry(voice_rig):
     assert upload.headers["content-type"].startswith("multipart/form-data;")
     assert b'filename="recording.webm"' in upload.content
     assert b"whisper-1" in upload.content and clip in upload.content
+
+
+def test_default_voice_keeps_the_original_request_and_receipt(voice_rig):
+    client, requests, _, _ = voice_rig
+    assert client.get("/api/session").json()["voice"]["voice_profile"] == "default"
+    settings(client).raise_for_status()
+    reply = turn(client, speak=True).raise_for_status().json()
+    assert json.loads(requests[-1].content) == {
+        "version": "cyrano.voice/v0", "text": reply["text"], "voice": "default", "lang": "es-ES", "wait": False,
+    }
+    assert "warning" not in reply["voice"] and "X-Voice-Key" not in requests[-1].headers
+
+
+def test_missing_grant_uses_default_without_changing_the_preference(voice_rig):
+    client, requests, _, prefs = voice_rig
+    (prefs.parent / "grant.json").unlink()
+    settings(client, voice_profile="own_voice").raise_for_status()
+    assert client.get("/api/session").json()["voice"]["available"]
+    reply = turn(client, speak=True).raise_for_status().json()
+    assert reply["voice"]["warning"]["code"] == "voice_profile_fallback"
+    assert "profile" not in json.loads(requests[-1].content)
+    assert Voice(prefs).settings()["voice_profile"] == "own_voice"
+    assert turn(client, speak=True, audience="third_party").json()["voice"]["state"] == "blocked"
+
+
+def test_forbidden_profile_falls_back_and_checks_the_grant_again_next_turn(voice_rig, caplog):
+    client, requests, flags, _ = voice_rig
+    flags["profile_denied"] = True
+    settings(client, voice_profile="own_voice").raise_for_status()
+    for _ in range(2):
+        reply = turn(client, speak=True).raise_for_status().json()
+        profile_request, default_request = [json.loads(item.content) for item in requests[-2:]]
+        assert profile_request["profile"] == GRANT
+        assert "profile" not in default_request and "conversation_id" not in default_request
+        warning = reply["voice"]["warning"]
+        assert warning["code"] == "voice_profile_fallback"
+        assert "default voice" in warning["message"] and "voz por defecto" in warning["message_es"]
+        assert GRANT["key"] not in json.dumps(reply)
+    assert GRANT["key"] not in caplog.text
+    flags["profile_denied"] = False
+    recovered = turn(client, speak=True).raise_for_status().json()
+    assert "warning" not in recovered["voice"]
+    assert json.loads(requests[-1].content)["profile"] == GRANT
+
+
+@pytest.mark.parametrize("mode", ["missing", "forbidden", "before_audio"])
+def test_revocation_before_pcm_streams_default_once(voice_rig, mode):
+    client, requests, flags, _ = voice_rig
+    flags["profile_stream"] = mode
+    settings(client, voice_profile="own_voice").raise_for_status()
+    job = turn(client, speak=True).raise_for_status().json()["voice"]
+    assert "warning" not in job
+    events = [json.loads(line) for line in client.get(job["stream_url"]).raise_for_status().iter_lines()]
+    assert [event["type"] for event in events] == ["warning", "start", "audio", "end"]
+    assert events[0]["warning"]["code"] == "voice_profile_fallback"
+    assert events[-1]["state"] == "succeeded"
+    assert requests[-3].headers["X-Voice-Key"] == GRANT["key"]
+    assert "profile" not in json.loads(requests[-2].content)
+    assert requests[-1].url.path.endswith(f"/{FALLBACK_JOB}/stream")
+    assert "X-Voice-Key" not in requests[-1].headers and GRANT["key"] not in json.dumps(events)
+    client.delete(job["cancel_url"], headers=HEADERS).raise_for_status()
+    assert requests[-1].url.path.endswith(FALLBACK_JOB) and "X-Voice-Key" not in requests[-1].headers
+
+
+def test_revocation_after_pcm_warns_without_replaying_the_reply(voice_rig):
+    client, requests, flags, _ = voice_rig
+    flags["profile_stream"] = "after_audio"
+    settings(client, voice_profile="own_voice").raise_for_status()
+    job = turn(client, speak=True).raise_for_status().json()["voice"]
+    events = [json.loads(line) for line in client.get(job["stream_url"]).raise_for_status().iter_lines()]
+    assert [event["type"] for event in events] == ["start", "audio", "end"]
+    assert events[-1]["reason"] == events[-1]["warning"]["code"] == "voice_profile_interrupted"
+    assert len(spoken(requests)) == 1
+    flags["profile_denied"] = True
+    upcoming = turn(client, speak=True).raise_for_status().json()["voice"]
+    assert upcoming["warning"]["code"] == "voice_profile_fallback"
+    assert len(spoken(requests)) == 3

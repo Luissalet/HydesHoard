@@ -49,18 +49,15 @@ const COPY = {
     model_unavailable: "El modelo local no está disponible.", invalid_reply: "El modelo no devolvió una respuesta válida.",
     hub_authorization_required: "Hyde no tiene autorización del Hub para consultar el modelo. Comprueba la credencial de Hyde.",
     network: "No se pudo completar la operación.", invalid_fields: "Revisa los campos e inténtalo de nuevo.",
-    voice: "Leer respuestas en voz alta", voiceProfile: "Perfil de voz", voiceDefault: "Voz de serie",
-    voiceGranted: "Perfil autorizado", voiceMissing: "Perfil no disponible", voiceStop: "Parar voz",
-    voiceSetup: "Configurar perfil de voz", voiceSaveGrant: "Guardar perfil",
+    voice: "Leer respuestas en voz alta", voiceProfile: "Voz", voiceDefault: "Por defecto",
+    voiceOwn: "Mi voz", voiceStop: "Parar voz",
+    voiceSetup: "Configurar perfil de voz", voiceSetupNote: "Mi voz usa la concesión configurada en este equipo.",
     voiceAck: "Avisarme mientras prepara una respuesta", voice_disclosure: "Soy un doble digital.",
     voice_acknowledgement: "Un momento.", turnTimings: "Tiempos del turno",
     timing_persona: "Lectura de la ficha",
     timing_classifier: "Clasificación", timing_generation: "Generación", timing_verification: "Comprobación",
     timing_recall: "Consulta de recuerdos", timing_publication: "Publicación", timing_text_ready: "Hasta el texto",
     timing_first_audio: "Hasta el primer audio", timing_first_reply_audio: "Hasta el audio de la respuesta",
-    voiceGrant: "Pega las credenciales del perfil de Boltagon. Hyde usará la concesión para «hyde».",
-    voice_grant_invalid: "Pega una concesión de Boltagon que incluya el permiso para Hyde.",
-    voice_grant_saved: "Perfil guardado. Puedes elegirlo en el selector de voz.",
     microphone: "Dictar con el micrófono", recording: "Terminar grabación", transcribing: "Transcribiendo…",
     transcription_retry: "La transcripción no ha respondido. Reintentando…",
     transcription_unavailable: "La transcripción no está disponible. Puedes dictar de nuevo o escribir.",
@@ -73,6 +70,8 @@ const COPY = {
     voice_truncated: "La locución se ha interrumpido. La respuesta completa está escrita.",
     voice_settings_failed: "No se ha podido guardar el ajuste de voz.",
     voice_profile_unavailable: "El perfil de voz seleccionado no está disponible.",
+    voice_profile_fallback: "Tu voz no está disponible. Esta respuesta usa la voz por defecto.",
+    voice_profile_interrupted: "Tu voz dejó de estar disponible. Si sigue así, el próximo turno usará la voz por defecto.",
     voice_profile_third_party_blocked: "El perfil clonado necesita marca de agua y metadatos para hablar a terceros.",
     voice_disabled: "La lectura en voz alta está apagada.",
   },
@@ -123,18 +122,15 @@ const COPY = {
     model_unavailable: "The local model is unavailable.", invalid_reply: "The model did not return a valid reply.",
     hub_authorization_required: "Hyde lacks Hub authorization to use the model. Check Hyde’s credential.",
     network: "The operation could not be completed.", invalid_fields: "Check the fields and try again.",
-    voice: "Read replies aloud", voiceProfile: "Voice profile", voiceDefault: "Default voice",
-    voiceGranted: "Authorised profile", voiceMissing: "Profile unavailable", voiceStop: "Stop voice",
-    voiceSetup: "Configure voice profile", voiceSaveGrant: "Save profile",
+    voice: "Read replies aloud", voiceProfile: "Voice", voiceDefault: "Default",
+    voiceOwn: "My voice", voiceStop: "Stop voice",
+    voiceSetup: "Configure voice profile", voiceSetupNote: "My voice uses the grant configured on this device.",
     voiceAck: "Acknowledge while preparing a reply", voice_disclosure: "You are speaking with a digital replica.",
     voice_acknowledgement: "One moment.", turnTimings: "Turn timings",
     timing_persona: "Persona sheet lookup",
     timing_classifier: "Classification", timing_generation: "Generation", timing_verification: "Verification",
     timing_recall: "Memory lookup", timing_publication: "Publication", timing_text_ready: "Time to text",
     timing_first_audio: "Time to first audio", timing_first_reply_audio: "Time to reply audio",
-    voiceGrant: "Paste the Boltagon profile credentials. Hyde will use the grant for “hyde”.",
-    voice_grant_invalid: "Paste a Boltagon grant that includes permission for Hyde.",
-    voice_grant_saved: "Profile saved. You can select it in the voice profile list.",
     microphone: "Dictate with microphone", recording: "Finish recording", transcribing: "Transcribing…",
     transcription_retry: "Transcription did not respond. Retrying…",
     transcription_unavailable: "Transcription is unavailable. Try dictating again or type your message.",
@@ -147,6 +143,8 @@ const COPY = {
     voice_truncated: "Playback was interrupted. The full reply is available in text.",
     voice_settings_failed: "The voice setting could not be saved.",
     voice_profile_unavailable: "The selected voice profile is unavailable.",
+    voice_profile_fallback: "Your voice is unavailable. This reply uses the default voice.",
+    voice_profile_interrupted: "Your voice became unavailable. The default voice will be used next if needed.",
     voice_profile_third_party_blocked: "A cloned profile needs a watermark and metadata to speak to third parties.",
     voice_disabled: "Reading aloud is off.",
   },
@@ -232,7 +230,6 @@ function refreshSwitch() {
   $("composer-note").textContent = tr($("audience").value === "third_party" ? "thirdNote" : "ownerNote");
   $("voice-enabled").disabled = $("voice-profile").disabled = !state.voice || state.savingVoice;
   $("voice-ack").disabled = !state.voice || state.savingVoice;
-  $("voice-grant").disabled = $("save-voice-grant").disabled = !state.voice || state.savingVoice;
   $("voice-stop").hidden = !state.playback;
   $("microphone").disabled = !state.enabled || state.sending || state.demoBusy || (state.dictating && !state.microphone);
   $("microphone").setAttribute("aria-pressed", String(Boolean(state.microphone)));
@@ -303,18 +300,9 @@ async function changeDemoSetup(undo = false) {
 
 function renderVoiceSettings() {
   if (!state.voice) return;
-  const select = $("voice-profile");
   $("voice-enabled").checked = state.voice.enabled;
   $("voice-ack").checked = state.voice.acknowledge;
-  const profiles = new Set([...state.voice.profiles, state.voice.voice_profile]);
-  select.replaceChildren(...Array.from(profiles, (id) => {
-    const key = id === "default" ? "voiceDefault"
-      : state.voice.profiles.includes(id) ? "voiceGranted" : "voiceMissing";
-    const option = node("option", tr(key));
-    option.value = id;
-    return option;
-  }));
-  select.value = state.voice.voice_profile;
+  $("voice-profile").value = state.voice.voice_profile === "default" ? "default" : "own_voice";
 }
 
 function unlockAudio() {
@@ -346,6 +334,10 @@ function addAudioTimings(reply, timings) {
   }
 }
 
+function showVoiceWarning(warning) {
+  if (warning?.code) notice("voice-status", warning.code);
+}
+
 async function speakReply(playback, voice, reply) {
   if (!playback) return;
   if (state.playback !== playback) {
@@ -357,12 +349,12 @@ async function speakReply(playback, voice, reply) {
     if (!voice?.stream_url || audioContext?.state !== "running") {
       throw new Error(voice?.reason || "voice_unavailable");
     }
-    notice("voice-status");
+    notice("voice-status", voice.warning?.code);
     await playSpeech(voice.stream_url, audioContext, playback.controller.signal,
-      (timings) => addAudioTimings(reply, timings));
+      (timings) => addAudioTimings(reply, timings), showVoiceWarning);
   } catch (error) {
     if (!playback.controller.signal.aborted) {
-      if (error.message !== "voice_truncated") cancelJob(voice);
+      if (!["voice_truncated", "voice_profile_interrupted"].includes(error.message)) cancelJob(voice);
       notice("voice-status", COPY[state.lang][error.message] ? error.message : "voice_unavailable", true);
     }
   } finally {
@@ -386,9 +378,9 @@ async function liveReply(data, playback, showReply) {
     if (event.type === "lead") {
       playback.lead = event.voice;
       if (state.playback === playback && audioContext?.state === "running") {
-        notice("voice-status", `voice_${event.kind}`);
+        notice("voice-status", event.voice.warning?.code || `voice_${event.kind}`);
         lead = playSpeech(event.voice.stream_url, audioContext, playback.controller.signal,
-          (timings) => addAudioTimings(reply, timings))
+          (timings) => addAudioTimings(reply, timings), showVoiceWarning)
           .catch(() => cancelJob(event.voice));
       } else {
         cancelJob(event.voice);
@@ -411,47 +403,17 @@ async function liveReply(data, playback, showReply) {
 async function saveVoiceSettings() {
   if (!state.voice || state.savingVoice) return;
   const enabled = $("voice-enabled").checked;
-  if (!enabled || $("voice-profile").value !== state.voice.voice_profile) stopVoice();
+  const selected = $("voice-profile").value;
+  const current = state.voice.voice_profile === "default" ? "default" : "own_voice";
+  if (!enabled || selected !== current) stopVoice();
   state.savingVoice = true;
   refreshSwitch();
   try {
     const saved = await api("/api/voice/settings", "PUT", {
-      enabled, voice_profile: $("voice-profile").value, acknowledge: $("voice-ack").checked,
+      enabled, voice_profile: selected === current ? state.voice.voice_profile : selected, acknowledge: $("voice-ack").checked,
     });
     state.voice = { ...state.voice, ...saved };
     notice("voice-status");
-  } catch (error) { notice("voice-status", error.message, true); }
-  finally {
-    state.savingVoice = false;
-    renderVoiceSettings();
-    refreshSwitch();
-  }
-}
-
-async function saveVoiceGrant() {
-  if (!state.voice || state.savingVoice) return;
-  const input = $("voice-grant");
-  let grant;
-  try {
-    const data = JSON.parse(input.value);
-    const selected = Array.isArray(data?.grants) ? data.grants.find((item) => item?.app_id === "hyde") : data;
-    if (selected?.app_id !== "hyde" || !/^[0-9a-f]{32}$/.test(selected.profile_id) ||
-        !/^[A-Za-z0-9_-]{43}$/.test(selected.key)) throw new Error();
-    grant = { profile_id: selected.profile_id, app_id: selected.app_id, key: selected.key };
-  } catch {
-    notice("voice-status", "voice_grant_invalid", true);
-    input.focus();
-    return;
-  }
-  stopVoice();
-  state.savingVoice = true;
-  refreshSwitch();
-  try {
-    const saved = await api("/api/voice/profile", "PUT", grant);
-    state.voice = { ...state.voice, ...saved };
-    input.value = "";
-    input.closest("details").open = false;
-    notice("voice-status", "voice_grant_saved");
   } catch (error) { notice("voice-status", error.message, true); }
   finally {
     state.savingVoice = false;
@@ -761,13 +723,6 @@ $("audience").addEventListener("change", () => {
 $("voice-enabled").addEventListener("change", saveVoiceSettings);
 $("voice-profile").addEventListener("change", saveVoiceSettings);
 $("voice-ack").addEventListener("change", saveVoiceSettings);
-$("save-voice-grant").addEventListener("click", saveVoiceGrant);
-$("voice-grant").addEventListener("keydown", (event) => {
-  if (event.key === "Enter") {
-    event.preventDefault();
-    saveVoiceGrant();
-  }
-});
 $("voice-stop").addEventListener("click", () => stopVoice(true));
 $("microphone").addEventListener("click", toggleMicrophone);
 $("demo-action").addEventListener("click", () => changeDemoSetup());

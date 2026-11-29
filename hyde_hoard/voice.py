@@ -3,6 +3,7 @@
 from asyncio import Event
 from base64 import b64decode
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 from dataclasses import dataclass, field
 import json
 import os
@@ -11,6 +12,7 @@ import re
 from struct import iter_unpack
 from threading import RLock
 from time import monotonic
+from typing import Literal
 from uuid import uuid4
 
 import httpx
@@ -40,9 +42,25 @@ _STREAM_FIELDS = {
 }
 
 
+class _ProfileUnavailable(Exception):
+    """The voice service can no longer use this profile for the job."""
+
+
+_FALLBACK_NOTICE = {
+    "code": "voice_profile_fallback",
+    "message": "Your voice is unavailable. This reply uses the default voice.",
+    "message_es": "Tu voz no está disponible. Esta respuesta usa la voz por defecto.",
+}
+_INTERRUPTED_NOTICE = {
+    "code": "voice_profile_interrupted",
+    "message": "Your voice became unavailable. The default voice will be used next if needed.",
+    "message_es": "Tu voz dejó de estar disponible. Si sigue así, el próximo turno usará la voz por defecto.",
+}
+
+
 class VoiceSettings(StrictModel):
     enabled: bool = False
-    voice_profile: VoiceProfileId = "default"
+    voice_profile: VoiceProfileId | Literal["own_voice"] = "default"
     acknowledge: bool = True
 
 
@@ -65,6 +83,8 @@ class VoiceJob:
     lead: bool
     ended: Event = field(default_factory=Event)
     delivered: bool = False
+    default_request: dict | None = None
+    cancel_requested: bool = False
 
     @property
     def path(self) -> str:
@@ -116,7 +136,8 @@ class Voice:
     def save(self, settings: VoiceSettings) -> dict:
         with self._lock:
             current = self.settings()
-            if settings.voice_profile not in current["profiles"] and settings.voice_profile != current["voice_profile"]:
+            if (settings.voice_profile != "own_voice" and settings.voice_profile not in current["profiles"]
+                    and settings.voice_profile != current["voice_profile"]):
                 raise DomainError("voice_profile_unavailable", 422)
             try:
                 values = settings.model_dump(exclude_unset=True)
@@ -155,8 +176,7 @@ class Voice:
                 state = reported
         except (DomainError, httpx.HTTPError, ValueError, KeyError, TypeError):
             pass
-        return {**settings, "available": state in ("ready", "cold", "loading", "busy")
-                and settings["voice_profile"] in settings["profiles"], "state": state}
+        return {**settings, "available": state in ("ready", "cold", "loading", "busy"), "state": state}
 
     def queue(self, turn: Turn, reply: dict, channel: str, *, timing=None, disclosed=False) -> dict:
         text = reply.get("display_text", reply["text"])
@@ -178,27 +198,27 @@ class Voice:
         if not settings["enabled"]:
             return {"state": "skipped", "reason": "voice_disabled"}
         profile = turn.voice_profile or settings["voice_profile"]
-        grant = None
-        if profile != "default":
-            if turn.audience == "third_party" and (
-                AUDIO_POLICY["watermark_required"] or AUDIO_POLICY["metadata_required"]
-            ):
-                return {"state": "blocked", "reason": "voice_profile_third_party_blocked"}
-            grant = self._grant()
-            if not grant or grant.profile_id != profile:
-                return {"state": "unavailable", "reason": "voice_profile_unavailable"}
+        if profile != "default" and turn.audience == "third_party" and (
+            AUDIO_POLICY["watermark_required"] or AUDIO_POLICY["metadata_required"]
+        ):
+            return {"state": "blocked", "reason": "voice_profile_third_party_blocked"}
+        grant = self._grant() if profile != "default" else None
+        if grant and profile not in ("own_voice", grant.profile_id):
+            grant = None
+        fallback = profile != "default" and grant is None
 
         body = {"version": "cyrano.voice/v0", "text": text, "voice": "default",
                 "lang": "es-ES" if turn.lang == "es" else "en", "wait": False}
-        if grant:
-            body.update(profile=grant.model_dump(), conversation_id=turn_id)
         try:
-            response = self._request("POST", "/api/voice/speak", json=body)
-            response.raise_for_status()
-            data = response.json()
-            upstream_id, state = data["job_id"], data["state"]
-            if not _JOB_ID.fullmatch(upstream_id) or state not in ("queued", "running", "succeeded"):
-                raise ValueError("invalid or failed voice job")
+            if grant:
+                response = self._request("POST", "/api/voice/speak",
+                                         json={**body, "profile": grant.model_dump(), "conversation_id": turn_id})
+                if self._profile_denied(response):
+                    grant = None
+                    fallback = True
+            if grant is None:
+                response = self._request("POST", "/api/voice/speak", json=body)
+            upstream_id, state = self._accepted_job(response)
         except (DomainError, httpx.HTTPError, ValueError, TypeError, KeyError):
             return {"state": "unavailable", "reason": "voice_unavailable"}
 
@@ -206,9 +226,35 @@ class Voice:
         now = monotonic()
         with self._lock:
             self._jobs = {key: job for key, job in self._jobs.items() if job.expires > now}
-            self._jobs[job_id] = VoiceJob(upstream_id, grant, channel, now + _JOB_TTL, timing, lead)
-        return {"state": state, "job_id": job_id, "stream_url": f"/api/voice/jobs/{job_id}/stream",
-                "cancel_url": f"/api/voice/jobs/{job_id}", "undo_token": job_id}
+            self._jobs[job_id] = VoiceJob(upstream_id, grant, channel, now + _JOB_TTL, timing, lead,
+                                          default_request=body if grant else None)
+        receipt = {"state": state, "job_id": job_id, "stream_url": f"/api/voice/jobs/{job_id}/stream",
+                   "cancel_url": f"/api/voice/jobs/{job_id}", "undo_token": job_id}
+        if fallback:
+            receipt["warning"] = _FALLBACK_NOTICE
+        return receipt
+
+    @staticmethod
+    def _accepted_job(response: httpx.Response) -> tuple[str, str]:
+        response.raise_for_status()
+        data = response.json()
+        upstream_id, state = data["job_id"], data["state"]
+        if not _JOB_ID.fullmatch(upstream_id) or state not in ("queued", "running", "succeeded"):
+            raise ValueError("invalid or failed voice job")
+        return upstream_id, state
+
+    @staticmethod
+    def _profile_denied(response: httpx.Response, *, streaming: bool = False) -> bool:
+        if response.status_code == 403:
+            code = "profile_forbidden"
+        elif streaming and response.status_code == 404:
+            code = "voice_job_missing"
+        else:
+            return False
+        try:
+            return response.json()["detail"]["code"] == code
+        except (ValueError, KeyError, TypeError):
+            return False
 
     def job(self, job_id: str, channel: str) -> VoiceJob:
         with self._lock:
@@ -219,7 +265,10 @@ class Voice:
 
     def cancel(self, job_id: str, channel: str) -> dict:
         job = self.job(job_id, channel)
-        response = self._request("DELETE", job.path, headers=job.grant.headers() if job.grant else {})
+        with self._lock:
+            job.cancel_requested = True
+            path, headers = job.path, job.grant.headers() if job.grant else {}
+        response = self._request("DELETE", path, headers=headers)
         if response.status_code == 409:
             return {"state": "finished"}
         if response.status_code == 404:
@@ -228,35 +277,90 @@ class Voice:
             raise DomainError("voice_unavailable", 503)
         return {"state": "cancel_requested"}
 
+    async def _voice_events(self, client, job: VoiceJob):
+        with self._lock:
+            path, grant = job.path, job.grant
+        async with client.stream("GET", self.base_url + path + "/stream",
+                                 headers=grant.headers() if grant else {}) as response:
+            if grant and response.status_code in (403, 404):
+                await response.aread()
+                if self._profile_denied(response, streaming=True):
+                    raise _ProfileUnavailable
+            response.raise_for_status()
+            async for line in response.aiter_lines():
+                if not line:
+                    continue
+                event = json.loads(line)
+                if (grant and not job.cancel_requested and event.get("type") == "end"
+                        and event.get("state") == "cancelled"):
+                    raise _ProfileUnavailable
+                yield event
+
+    async def _fallback(self, client, job: VoiceJob) -> bool:
+        with self._lock:
+            body = job.default_request
+            if job.cancel_requested or body is None:
+                return False
+            job.default_request = None
+
+        response = await client.post(self.base_url + "/api/voice/speak", json=body, timeout=3)
+        upstream_id, _ = self._accepted_job(response)
+        with self._lock:
+            if not job.cancel_requested:
+                job.upstream_id, job.grant = upstream_id, None
+                return True
+        await client.delete(self.base_url + f"/api/voice/jobs/{upstream_id}", timeout=3)
+        return False
+
     async def stream(self, job: VoiceJob) -> AsyncIterator[bytes]:
         heard = False
+        sent_audio = False
         try:
             async with httpx.AsyncClient(timeout=httpx.Timeout(130, connect=3), trust_env=False,
                                          transport=self.transport) as client:
-                async with client.stream("GET", self.base_url + job.path + "/stream",
-                                         headers=job.grant.headers() if job.grant else {}) as response:
-                    response.raise_for_status()
-                    async for line in response.aiter_lines():
-                        if not line:
-                            continue
-                        event = json.loads(line)
-                        kind = event["type"]
-                        if kind in _STREAM_FIELDS:
-                            forwarded = {"type": kind, **{key: event[key] for key in _STREAM_FIELDS[kind]
-                                                         if key in event}}
-                            if kind == "audio" and not heard:
-                                pcm = b64decode(event["data_base64"])
-                                heard = bool(pcm) and len(pcm) % 2 == 0 and sum(n * n for (n,) in iter_unpack("<h", pcm)) >= (
-                                    len(pcm) // 2 * _AUDIBLE_RMS ** 2
-                                )
-                                if heard and job.timing:
-                                    forwarded["timings_ms"] = await run_in_threadpool(job.timing.heard, lead=job.lead)
-                            if kind == "end":
-                                job.delivered = heard and event.get("state") == "succeeded" and not event.get("truncated")
-                            yield _json_line(forwarded)
-                            if kind == "end":
-                                return
-        except (httpx.HTTPError, ValueError, KeyError, TypeError):
+                while not job.cancel_requested:
+                    pending_start = None
+                    try:
+                        async with aclosing(self._voice_events(client, job)) as events:
+                            async for event in events:
+                                kind = event["type"]
+                                if kind not in _STREAM_FIELDS:
+                                    continue
+                                forwarded = {"type": kind, **{key: event[key] for key in _STREAM_FIELDS[kind]
+                                                             if key in event}}
+                                if kind == "start" and job.grant:
+                                    # The fallback can have a different format. Send only the start that precedes its audio.
+                                    pending_start = forwarded
+                                    continue
+                                if kind == "audio":
+                                    if pending_start:
+                                        yield _json_line(pending_start)
+                                        pending_start = None
+                                    sent_audio = True
+                                    if not heard:
+                                        pcm = b64decode(event["data_base64"])
+                                        heard = bool(pcm) and len(pcm) % 2 == 0 and sum(n * n for (n,) in iter_unpack("<h", pcm)) >= (
+                                            len(pcm) // 2 * _AUDIBLE_RMS ** 2
+                                        )
+                                        if heard and job.timing:
+                                            forwarded["timings_ms"] = await run_in_threadpool(job.timing.heard, lead=job.lead)
+                                if kind == "end":
+                                    job.delivered = heard and event.get("state") == "succeeded" and not event.get("truncated")
+                                yield _json_line(forwarded)
+                                if kind == "end":
+                                    return
+                        break
+                    except _ProfileUnavailable:
+                        if job.cancel_requested:
+                            break
+                        if sent_audio:
+                            yield _json_line({"type": "end", "state": "error", "reason": _INTERRUPTED_NOTICE["code"],
+                                              "warning": _INTERRUPTED_NOTICE})
+                            return
+                        if not await self._fallback(client, job):
+                            break
+                        yield _json_line({"type": "warning", "warning": _FALLBACK_NOTICE})
+        except (httpx.HTTPError, ValueError, AttributeError, KeyError, TypeError):
             pass
         finally:
             job.ended.set()

@@ -39,7 +39,7 @@ La preparación usa `HYDE_DORIAN_DEMO_URL`, que apunta por defecto a `http://127
 
 Hyde usa el modelo común a través del Hub local y se autentica con la credencial de la propia aplicación. Configura `HOARD_HUB_URL` si el Hub usa otra dirección local. Si el fichero de credencial de demostración configurado no existe, Hyde avisa y permite preparar la demostración desde la página.
 
-La voz usa el servicio local de Boltagon en `http://127.0.0.1:5253` o la dirección de bucle local indicada en `CYRANO_URL`. Autoriza la aplicación `hyde` al crear el perfil de voz en Boltagon. Copia las credenciales del perfil, pégalas en **Configurar perfil de voz** en Hyde y guarda. Después elige el perfil autorizado en la conversación.
+La voz usa el servicio local configurado en `CYRANO_URL`. La conversación empieza con **Voz → Por defecto**. Para usar **Mi voz**, autoriza la aplicación `hyde` al crear el perfil y configura su concesión en un fichero privado del servidor con `HYDE_VOICE_PROFILE_GRANT_FILE`. Si el perfil deja de estar disponible, Hyde usa la voz por defecto y muestra un aviso. Si la respuesta ya está sonando, la voz por defecto se aplica al siguiente turno.
 
 La carpeta predeterminada de datos es `data/`. Usa `--port` y `--data-dir` para arrancar con otro puerto y otra carpeta.
 
