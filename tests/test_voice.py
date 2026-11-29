@@ -1,4 +1,6 @@
 import json
+import os
+import subprocess
 
 import httpx
 import pytest
@@ -109,6 +111,88 @@ def test_owner_can_import_a_grant_without_returning_the_key(voice_rig):
     settings(client, voice_profile="own_voice").raise_for_status()
     assert turn(client, speak=True).raise_for_status().json()["voice"]["state"] == "queued"
     assert json.loads(requests[-1].content)["profile"] == imported
+
+
+def _windows_acl(path, command):
+    result = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference = 'Stop'; " + command],
+        env={**os.environ, "HYDE_TEST_ACL_PATH": str(path)}, creationflags=subprocess.CREATE_NO_WINDOW,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=15,
+    )
+    assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout) if result.stdout.strip() else None
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows file ACL")
+def test_import_protects_windows_grant_before_writing_and_after_replacement(voice_rig, monkeypatch):
+    from hyde_hoard.hoard_link import _private_file_windows
+
+    client, _, _, prefs = voice_rig
+    grant_file = Voice(prefs).imported_grant_file
+
+    def read_acl(path):
+        return _windows_acl(path, r"""
+            $acl = Get-Acl -LiteralPath $env:HYDE_TEST_ACL_PATH
+            $rules = $acl.GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+            @{ protected = $acl.AreAccessRulesProtected
+               account = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+               rules = @($rules | ForEach-Object {
+                   @{ sid = $_.IdentityReference.Value; inherited = $_.IsInherited
+                      allow = $_.AccessControlType -eq 'Allow'; rights = [int]$_.FileSystemRights }
+               }) } | ConvertTo-Json -Depth 4 -Compress
+        """)
+
+    def assert_private(acl):
+        assert acl["protected"]
+        assert {rule["sid"] for rule in acl["rules"]} == {acl["account"], "S-1-5-18", "S-1-5-32-544"}
+        assert all(rule["allow"] and not rule["inherited"] and rule["rights"] == 0x1F01FF for rule in acl["rules"])
+
+    ordinary = grant_file.with_name("ordinary-file")
+    ordinary.touch()
+    assert not read_acl(ordinary)["protected"]
+
+    open_private_file = _private_file_windows.open_private_file
+    staged = []
+
+    def check_before_write(path):
+        fd = open_private_file(path)
+        try:
+            assert os.fstat(fd).st_size == 0
+            assert_private(read_acl(path))
+        except BaseException:
+            os.close(fd)
+            raise
+        staged.append(path)
+        return fd
+
+    monkeypatch.setattr(_private_file_windows, "open_private_file", check_before_write)
+    for grant in (GRANT, {**GRANT, "profile_id": "c" * 32, "key": "y" * 43}):
+        client.put("/api/voice/profile", headers=HEADERS, json=grant).raise_for_status()
+        assert_private(read_acl(grant_file))
+        assert json.loads(grant_file.read_bytes()) == grant
+    assert len(staged) == 2
+    assert not list(grant_file.parent.glob(f"{grant_file.name}.*.tmp"))
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows file ACL")
+@pytest.mark.parametrize("existing", [False, True])
+def test_windows_acl_failure_does_not_save_grant(voice_rig, monkeypatch, existing):
+    from hyde_hoard.hoard_link import _private_file_windows
+
+    client, _, _, prefs = voice_rig
+    grant_file = Voice(prefs).imported_grant_file
+    if existing:
+        client.put("/api/voice/profile", headers=HEADERS, json=GRANT).raise_for_status()
+    # Simulate a filesystem that cannot enforce the DACL on a newly created file.
+    monkeypatch.setattr(_private_file_windows._kernel, "GetVolumeInformationByHandleW", lambda *args: True)
+    grant = {**GRANT, "profile_id": "c" * 32, "key": "y" * 43}
+    response = client.put("/api/voice/profile", headers=HEADERS, json=grant)
+    assert response.status_code == 503 and response.json()["code"] == "voice_settings_failed"
+    assert grant["key"] not in response.text
+    assert grant_file.exists() == existing
+    if existing:
+        assert json.loads(grant_file.read_bytes()) == GRANT
+    assert not list(grant_file.parent.glob(f"{grant_file.name}.*.tmp"))
 
 
 @pytest.mark.parametrize(("lang", "disclosure"), [

@@ -101,20 +101,27 @@ def write_bytes_atomic(path: PathLike, data: bytes, *, fsync: bool = True, mode:
 
     ``fsync=True`` (default) flushes the file (and, where supported, its folder) before and after the rename so a
     power cut cannot leave an empty file. ``mode`` (for example ``0o600``) is applied to the temp file before the
-    replace where the platform supports it. The temp file is removed if anything fails.
+    replace where the platform supports it. On Windows, ``0o600`` creates the temp file with a protected
+    DACL before any bytes are written. The sibling rename retains that DACL. The temp file is removed if anything fails.
     """
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     tmp = tmp_path_for(target)
+    private_windows = os.name == "nt" and mode == 0o600
     try:
-        # 0o666 lets the umask decide, like open(); an explicit mode is also applied with chmod below
-        fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o666 if mode is None else mode)
+        if private_windows:
+            from ._private_file_windows import open_private_file
+
+            fd = open_private_file(str(tmp))
+        else:
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+            fd = os.open(str(tmp), flags, 0o666 if mode is None else mode)
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
             fh.flush()
             if fsync:
                 os.fsync(fh.fileno())
-        if mode is not None:
+        if mode is not None and not private_windows:
             try:
                 os.chmod(tmp, mode)
             except OSError:
