@@ -7,13 +7,13 @@ import os
 from pathlib import Path
 import re
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 import httpx
 
 from .clients import local_url
 
 _ROUTE = re.compile(r"/(?:api/avatar|api/apps/[a-z0-9_-]{1,64}/stream/avatar)")
-_JOB_ID = re.compile(r"[0-9a-f]{32}")
 _MAX_FRAME_LINE = 40 * 1024
 
 
@@ -52,7 +52,10 @@ class AvatarSession:
     def __init__(self, link: AvatarLink, playback_id: str):
         self.link = link
         self.playback_id = playback_id
-        self.remote_id = None
+        self.remote_id = uuid4().hex
+        self.create_started = False
+        self.created = False
+        self.canceller: asyncio.Task | None = None
         self.ready = asyncio.Event()
         self.events: asyncio.Queue = asyncio.Queue(16)
         self.sender: asyncio.Task | None = None
@@ -66,14 +69,16 @@ class AvatarSession:
         self.ready.set()
         if self.sender is not None and not self.sender.done():
             self.sender.cancel()
-        elif self.remote_id is not None:
-            asyncio.create_task(self._cancel_remote())
+        self._cancel_if_started()
+
+    def _cancel_if_started(self) -> None:
+        if self.create_started and self.canceller is None:
+            self.canceller = asyncio.create_task(self._cancel_remote())
 
     async def _cancel_remote(self) -> None:
-        if self.remote_id is not None:
-            with suppress(OSError, ValueError, httpx.HTTPError):
-                async with self.link.client() as client:
-                    await client.delete(f"jobs/{self.remote_id}", timeout=1)
+        with suppress(OSError, ValueError, httpx.HTTPError):
+            async with self.link.client() as client:
+                await client.delete(f"jobs/{self.remote_id}", timeout=1)
 
     async def _send(self) -> None:
         done = False
@@ -82,13 +87,16 @@ class AvatarSession:
                 start = await self.events.get()
                 if start["type"] != "start" or start["encoding"] != "pcm_s16le" or start["channels"] != 1:
                     return
+                self.create_started = True
+                job_id = self.remote_id
                 created = await client.post("jobs", json={
+                    "job_id": job_id,
                     "avatar_id": "demo", "playback_id": self.playback_id, "sample_rate": start["sample_rate"],
                 })
-                job_id = created.raise_for_status().json()["job_id"]
-                if not isinstance(job_id, str) or not _JOB_ID.fullmatch(job_id):
+                receipt = created.raise_for_status().json()
+                if receipt["job_id"] != job_id or receipt["state"] != "open":
                     return
-                self.remote_id = job_id
+                self.created = True
                 self.ready.set()
                 sequence = 0
                 while True:
@@ -113,7 +121,7 @@ class AvatarSession:
                 self.stopped = True
             self.ready.set()
             if not done:
-                await self._cancel_remote()
+                self._cancel_if_started()
 
     async def tap(self, records):
         if self.sender is not None or self.stopped:
@@ -140,7 +148,7 @@ class AvatarSession:
         ended = False
         try:
             await asyncio.wait_for(self.ready.wait(), 6)
-            if self.remote_id is not None and not self.stopped:
+            if self.created and not self.stopped:
                 async with self.link.client() as client:
                     async with client.stream("GET", f"jobs/{self.remote_id}/frames") as response:
                         response.raise_for_status()

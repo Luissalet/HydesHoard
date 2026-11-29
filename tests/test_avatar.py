@@ -1,7 +1,9 @@
 """Synthetic owner conversation and optional avatar transport."""
+import asyncio
 import base64
 import json
 import os
+from threading import Event
 
 import httpx
 import pytest
@@ -73,9 +75,14 @@ def test_worker_failure_preserves_speech(tmp_path):
     key = tmp_path / "synthetic-token"
     key.write_text("synthetic", encoding="utf8")
     requests = []
+    cancelled = Event()
 
     def unavailable(request):
-        requests.append((request.url.path, request.headers["Authorization"]))
+        requests.append((request.method, request.url.path, request.headers["Authorization"]))
+        if request.method == "DELETE":
+            cancelled.set()
+            return httpx.Response(200)
+        requests.append(json.loads(request.content)["job_id"])
         return httpx.Response(503)
 
     link = AvatarLink("http://127.0.0.1:9/api/apps/avatar/stream/avatar", key,
@@ -86,7 +93,11 @@ def test_worker_failure_preserves_speech(tmp_path):
         assert status["avatar"]["enabled"] is True
         assert record_list(client.get(voice["stream_url"]))[1]["data_base64"] == PCM
         assert record_list(client.get(voice["avatar_url"]))[-1]["state"] == "unavailable"
-        assert requests == [("/api/apps/avatar/stream/avatar/jobs", "Bearer synthetic")]
+        assert cancelled.wait(2)
+        route = "/api/apps/avatar/stream/avatar/jobs"
+        post, job_id, delete = requests
+        assert post == ("POST", route, "Bearer synthetic")
+        assert delete == ("DELETE", f"{route}/{job_id}", "Bearer synthetic")
 
 
 def test_render_stream_against_local_double(tmp_path):
@@ -122,3 +133,50 @@ def test_environment_activation_is_opt_in_and_accepts_only_avatar_paths(tmp_path
     with TestClient(create_synthetic_app(tmp_path), base_url="http://127.0.0.1:17964",
                     client=("127.0.0.1", 51000)) as client:
         assert ("avatar" in client.get("/api/session").json()) is expected
+
+def test_stop_voice_cancels_remote_job_while_create_response_is_held(tmp_path):
+    port = os.environ.get("AVATAR_TEST_PORT")
+    if not port:
+        pytest.skip("Set AVATAR_TEST_PORT to the isolated numbered-frame Hoard.")
+    key = tmp_path / "synthetic-token"
+    key.write_text("synthetic-avatar", encoding="utf8")
+    created = Event()
+    cancelled = Event()
+    observed = {}
+    url = f"http://127.0.0.1:{port}/api/avatar"
+
+    async def hold_create(request):
+        async with httpx.AsyncClient(trust_env=False, timeout=2) as upstream:
+            response = await upstream.send(request)
+        if request.method == "POST" and request.url.path.endswith("/jobs"):
+            response.raise_for_status()
+            observed["setup"] = json.loads(request.content)
+            observed["created"] = response.json()["job_id"]
+            created.set()
+            await asyncio.Event().wait()
+        if request.method == "DELETE":
+            observed["deleted"] = (request.url.path, response.status_code)
+            cancelled.set()
+        return response
+
+    link = AvatarLink(url, key, transport=httpx.MockTransport(hold_create))
+    with TestClient(create_synthetic_app(tmp_path, link), base_url="http://127.0.0.1:17964",
+                    client=("127.0.0.1", 51000)) as client:
+        _, voice = exchange(client)
+        assert record_list(client.get(voice["stream_url"]))[1]["data_base64"] == PCM
+        assert created.wait(3), "The Hoard did not create the job"
+        job_url = f"{url}/jobs/{observed['created']}"
+        with httpx.Client(trust_env=False, timeout=2, headers={"Authorization": "Bearer synthetic-avatar"}) as remote:
+            try:
+                response = client.delete(f"/api/voice/jobs/{voice['job_id']}", headers=OWNER)
+                assert response.is_success, response.text
+                assert cancelled.wait(3), "Stopping playback never cancelled the remote job"
+                assert observed["setup"]["job_id"] == observed["created"]
+                assert observed["deleted"] == (f"/api/avatar/jobs/{observed['created']}", 200)
+                result = remote.post(job_url + "/chunks", json={
+                    "sequence": 0, "offset_samples": 0, "samples": 640, "data_base64": PCM,
+                })
+                assert (result.status_code, result.json()["detail"]) == (409, "job_closed")
+                assert record_list(client.get(voice["avatar_url"]))[-1]["state"] == "unavailable"
+            finally:
+                remote.delete(job_url)
