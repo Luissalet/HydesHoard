@@ -83,6 +83,8 @@ class StreamSDK:
             net = "blocked" if "disabled" in str(error) else "error"
         probe(torch_first=TORCH_FIRST, net=net, config=sorted(config), weights=loaded, registrations=0)
         self.default_kwargs = {}
+        self.audio2motion = _Box()
+        self.audio2motion.valid_clip_len, self.audio2motion.overlap_v2 = 70, 10
         self.wav2feat = _Wav2Feat()
         self.avatar_registrar = self._register
 
@@ -101,6 +103,7 @@ class StreamSDK:
         self.frames = queue.Queue()
         self.chunks = 0
         self.made = 0
+        self.features = self.audio2motion.overlap_v2
         self.blend_ok = True
         self.thread_list = [threading.Thread(target=self._writer_worker, daemon=True)]
         for thread in self.thread_list:
@@ -114,8 +117,12 @@ class StreamSDK:
             raise ValueError("bad chunk")
         self.chunks += 1
         for _ in range(chunksize[1]):
-            self.frames.put(self.made)
-            self.made += 1
+            # Like the real online mode: features start after overlap_v2 silent ones, and the first
+            # valid_clip_len features only give context, so they never become frames.
+            self.features += 1
+            if self.features > self.audio2motion.valid_clip_len:
+                self.frames.put(self.made)
+                self.made += 1
 
     def _writer_worker(self):
         try:

@@ -336,7 +336,16 @@ class Engine:
             self._release()
             raise
         self.resampler = Resampler(self.rate)
-        self.audio = np.zeros(LEAD, dtype=np.float32)
+        # In online mode the first window only gives context: its frames are never drawn. Feeding that much
+        # silence first makes frame 0 match audio sample 0 (measured: without it, lips ran 2.4 s ahead).
+        audio2motion = self.sdk.audio2motion
+        context = (audio2motion.valid_clip_len - audio2motion.overlap_v2) * (DITTO_RATE // DITTO_FPS)
+        self.audio = np.zeros(LEAD + max(0, context), dtype=np.float32)
+        try:
+            self._run(final=False)  # the silence is known now: process it before the first word arrives
+        except BaseException:
+            self._release()
+            raise
 
     def _release(self) -> None:
         with self.lock:

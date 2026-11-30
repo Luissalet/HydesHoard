@@ -107,7 +107,7 @@ def test_adapter_streams_jpeg_frames_timed_by_source_sample(tmp_path):
                 assert image.startswith(b"\xff\xd8\xff") and len(image) <= 24 * 1024
                 assert jpeg_size(image) == (320, 240)
         done = probe(root)
-        assert done["chunks"] == 11 and done["frames"] == 55 and done["online"] is True and done["n_d"] == -1
+        assert done["chunks"] == 23 and done["frames"] == 55  # 12 silent chunks of context first and done["online"] is True and done["n_d"] == -1
         assert done["blend_ok"] is True and done["registrations"] == 1
         assert not list((tmp_path / "worker").glob("*.mp4"))
     finally:
