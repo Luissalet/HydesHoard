@@ -229,7 +229,7 @@ class Job:
         try:
             self.engine.cancel()
         except Exception:
-            pass
+            traceback.print_exc()  # the job is closed either way; the cause stays in the worker log
 
     def receipt(self, *, duplicate: bool) -> dict:
         return {"duplicate": duplicate, "next_sequence": len(self.chunks), "next_offset_samples": self.next_sample}

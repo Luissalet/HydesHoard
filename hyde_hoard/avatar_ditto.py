@@ -193,16 +193,20 @@ def encode_jpeg(rgb, width: int, height: int) -> bytes | None:
         rgb = rgb[(h - crop) // 2:(h - crop) // 2 + crop]
     bgr = cv2.cvtColor(cv2.resize(rgb, (width, height), interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2BGR)
     # Detailed portraits at 512 px rarely fit at high quality: lower the quality first, then the size.
-    # Measured: stopping at quality 45 dropped 101 of 264 frames of a painted portrait.
+    # Measured: stopping at quality 45 dropped 101 of 264 frames of a painted portrait. The size shrinks with
+    # the requested aspect kept and no floor tied to the request limits: a 96 x 640 frame of fine texture
+    # does not fit even at quality 25, and dropping it would leave the whole job without video.
+    full, scale = bgr, 1.0
     while True:
         for quality in (85, 75, 65, 55, 45, 35, 25):
             ok, data = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, quality])
             if ok and len(data) <= MAX_JPEG:
                 return data.tobytes()
-        h, w = bgr.shape[:2]
-        if w <= 96 or h <= 64:
-            return None
-        bgr = cv2.resize(bgr, (max(96, w * 4 // 5), max(64, h * 4 // 5)), interpolation=cv2.INTER_AREA)
+        if min(bgr.shape[:2]) <= 8:
+            return None  # unreachable in practice: an 8 px frame is far below the limit at any quality
+        scale *= 0.8
+        size = (max(8, round(width * scale)), max(8, round(height * scale)))
+        bgr = cv2.resize(full, size, interpolation=cv2.INTER_AREA)
 
 
 class EngineBusy(RuntimeError):

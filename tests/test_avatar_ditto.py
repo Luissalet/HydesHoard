@@ -184,13 +184,22 @@ spec = importlib.util.spec_from_file_location("adapter", {str(ADAPTER)!r})
 adapter = importlib.util.module_from_spec(spec); spec.loader.exec_module(adapter)
 noise = np.random.default_rng(7).integers(0, 256, (1024, 1024, 3), dtype=np.uint8)
 smooth = np.tile(np.linspace(0, 255, 1024, dtype=np.uint8)[None, :, None], (1024, 1, 3))
+# black and white pixels: at 96 x 640 this does not fit even at quality 25 (about 25 KB)
+binary = np.repeat(255 * np.random.default_rng(17).integers(0, 2, (640, 640, 1), dtype=np.uint8), 3, axis=2)
 result = {{}}
-for name, image in (("noise", noise), ("smooth", smooth)):
-    data = adapter.encode_jpeg(image, 512, 512)
-    decoded = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
-    result[name] = [len(data), list(decoded.shape[:2])]
+# the corners of the sizes the worker accepts (width 96..640, height 64..640) and two in between
+for width, height in ((512, 512), (96, 640), (100, 640), (640, 64), (96, 64), (640, 640)):
+    for name, image in (("noise", noise), ("smooth", smooth), ("binary", binary)):
+        data = adapter.encode_jpeg(image, width, height)
+        decoded = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR) if data else None
+        result[f"{{name}} {{width}}x{{height}}"] = [len(data) if data else None,
+                                                  list(decoded.shape[:2]) if decoded is not None else None]
 print(json.dumps(result))
 """, encoding="utf-8")
     result = json.loads(engine_python(script, cwd=tmp_path).strip().splitlines()[-1])
-    assert result["noise"][0] <= 24 * 1024 and result["smooth"][0] <= 24 * 1024
-    assert result["smooth"][1] == [512, 512]  # a picture that fits keeps the requested size
+    for key, (size, shape) in result.items():
+        width, height = map(int, key.split()[1].split("x"))
+        assert size is not None and size <= 24 * 1024 and shape is not None, key  # no size drops a frame
+        assert abs(shape[1] / shape[0] - width / height) <= 0.02 * width / height + 1 / shape[0], key  # aspect kept
+    assert result["smooth 512x512"][1] == [512, 512]  # a picture that fits keeps the requested size
+    assert result["binary 96x640"][1][1] < 96  # it used to be dropped; now it only arrives smaller

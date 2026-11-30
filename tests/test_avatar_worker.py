@@ -121,6 +121,28 @@ def test_engine_file_frames_are_checked_before_leaving_the_worker(tmp_path, real
         engine.stop()
 
 
+def test_engine_cancel_failure_is_logged_and_the_job_still_cancels(tmp_path):
+    failing = JPEG_ENGINE.replace("    def cancel(self):\n        pass",
+                                  "    def cancel(self):\n        raise RuntimeError('synthetic cancel failure')")
+    assert failing != JPEG_ENGINE
+    script = tmp_path / "cancel_engine.py"
+    script.write_text("REAL = True\n" + failing, encoding="utf-8")
+    engine, state = start(tmp_path, str(script))
+    try:
+        assert state["state"] == "running", engine.log_file.read_text(errors="replace")
+        with remote(engine) as client:
+            client.post("/avatar/jobs", json={"job_id": "e" * 32, "avatar_id": "demo", "playback_id": "p5",
+                                              "sample_rate": 16000}).raise_for_status()
+            client.post(f"/avatar/jobs/{'e' * 32}/chunks", json=chunk(0, 0)).raise_for_status()
+            assert client.delete(f"/avatar/jobs/{'e' * 32}").json() == {"state": "cancelled"}
+        deadline = time.monotonic() + 5
+        while "synthetic cancel failure" not in engine.log_file.read_text(errors="replace"):
+            assert time.monotonic() < deadline, engine.log_file.read_text(errors="replace")
+            time.sleep(0.05)
+    finally:
+        engine.stop()
+
+
 def test_broken_engine_reports_failure_and_stop_ends_the_process(tmp_path):
     script = tmp_path / "broken_engine.py"
     script.write_text("raise RuntimeError('synthetic failure')\n", encoding="utf-8")
