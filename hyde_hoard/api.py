@@ -59,6 +59,7 @@ class DemoTrial(StrictModel):
 
 class AvatarEngineAction(StrictModel):
     action: Literal["start", "stop"]
+    engine: Literal["primary", "numbered"] | None = None
 
 
 def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=None, token: str | None = None,
@@ -178,8 +179,15 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
     async def avatar_engine_action(data: AvatarEngineAction):
         if avatar_engine is None:
             raise DomainError("avatar_engine_missing", 404)
-        action = avatar_engine.start if data.action == "start" else avatar_engine.stop
-        return await run_in_threadpool(action)
+        if data.action == "stop":
+            return await run_in_threadpool(avatar_engine.stop)
+        return await run_in_threadpool(avatar_engine.start, data.engine)
+
+    @app.get("/api/avatar/engine", dependencies=[Depends(owner)])
+    async def avatar_engine_status():
+        if avatar_engine is None:
+            raise DomainError("avatar_engine_missing", 404)
+        return await run_in_threadpool(avatar_engine.status)
 
     def voice_links(receipt: dict, channel: str, *, preview: bool = False) -> dict:
         link = current_avatar() if preview and channel == "browser" and "job_id" in receipt else None

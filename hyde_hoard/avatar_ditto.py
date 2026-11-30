@@ -1,0 +1,410 @@
+"""Talking-head engine for the avatar worker, built on the Ditto online pipeline.
+
+This file runs inside the engine's own environment (``AVATAR_ENGINE_ROOT`` holds ``code`` and
+``checkpoints``), never inside Hyde. It is loaded by ``avatar_worker.py --engine <this file>``.
+
+Safety rules kept here, whatever the engine code does:
+- torch is imported before ONNX Runtime, so ONNX Runtime finds the CUDA and cuDNN libraries;
+- ``torch.load`` always runs with ``weights_only=True``;
+- the configuration pickle is opened with an unpickler that only admits numpy arrays;
+- outbound connections are refused (only loopback is allowed, for the worker itself);
+- the compiled blend extension is replaced by an equivalent numpy blend;
+- frames never touch the disk: the video writer is replaced by an in-memory sink.
+"""
+
+import os
+from pathlib import Path
+import pickle
+import socket
+import sys
+import threading
+import time
+import types
+
+DITTO_RATE = 16_000
+DITTO_FPS = 25
+LEAD = 3 * 640          # silent context the pipeline expects before the first chunk
+HOP = 5 * 640           # new audio per chunk
+WINDOW = 10 * 640 + 80  # samples per chunk (6 480)
+MAX_JPEG = 24 * 1024
+CFG_NAME = ("ditto_cfg", "v0.4_hubert_cfg_pytorch.pkl")
+WEIGHTS_DIR = "ditto_pytorch"
+_LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+_PICKLE_GLOBALS = {
+    ("numpy._core.multiarray", "_reconstruct"),
+    ("numpy.core.multiarray", "_reconstruct"),
+    ("numpy", "ndarray"),
+    ("numpy", "dtype"),
+}
+
+
+class RestrictedUnpickler(pickle.Unpickler):
+    def find_class(self, module, name):
+        if (module, name) in _PICKLE_GLOBALS:
+            return super().find_class(module, name)
+        raise pickle.UnpicklingError(f"Global not allowed in the engine configuration: {module}.{name}")
+
+
+def load_config(path):
+    with open(path, "rb") as handle:
+        return RestrictedUnpickler(handle).load()
+
+
+def block_network() -> None:
+    """Refuse every outbound connection except loopback, in this process only."""
+    if getattr(socket.socket.connect, "_avatar_guard", False):
+        return
+    connect, connect_ex = socket.socket.connect, socket.socket.connect_ex
+
+    def allowed(address) -> bool:
+        return isinstance(address, tuple) and str(address[0]) in _LOOPBACK
+
+    def guarded_connect(self, address):
+        if not allowed(address):
+            raise OSError("Network access is disabled for the avatar engine.")
+        return connect(self, address)
+
+    def guarded_connect_ex(self, address):
+        if not allowed(address):
+            raise OSError("Network access is disabled for the avatar engine.")
+        return connect_ex(self, address)
+
+    guarded_connect._avatar_guard = True
+    socket.socket.connect = guarded_connect
+    socket.socket.connect_ex = guarded_connect_ex
+    os.environ.update({"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1"})
+
+
+def force_weights_only(torch) -> None:
+    original = torch.load
+    if getattr(original, "_avatar_guard", False):
+        return
+
+    def load(*args, **kwargs):
+        if kwargs.get("weights_only") is False:
+            raise RuntimeError("Loading full pickles is disabled for the avatar engine.")
+        kwargs["weights_only"] = True
+        return original(*args, **kwargs)
+
+    load._avatar_guard = True
+    torch.load = load
+
+
+def blend_images(mask_warped, frame_warped, frame_rgb, result) -> None:
+    """Same arithmetic as the engine's compiled blend: mix, clip to 0..255, truncate to uint8."""
+    import numpy as np
+
+    mask = mask_warped.astype(np.float32)[..., None]
+    mixed = mask * frame_warped.astype(np.float32) + (1.0 - mask) * frame_rgb.astype(np.float32)
+    np.clip(mixed, 0, 255, out=mixed)
+    result[...] = mixed.astype(np.uint8)
+
+
+class FrameSink:
+    """Stands in for the engine's video writer: frames go to the current job, never to a file."""
+
+    target = None
+
+    def __init__(self, *_args, **_kwargs):
+        pass
+
+    def __call__(self, image, fmt="bgr"):
+        target = FrameSink.target
+        if target is not None:
+            target(image if fmt == "rgb" else image[..., ::-1])
+
+    def close(self):
+        pass
+
+
+class Resampler:
+    """Streaming conversion of mono float audio to 16 kHz: low-pass FIR, then linear interpolation."""
+
+    def __init__(self, rate: int, taps: int = 63):
+        import numpy as np
+
+        self.np = np
+        self.step = rate / DITTO_RATE
+        if rate > DITTO_RATE:
+            cutoff = 0.45 * DITTO_RATE / rate
+            n = np.arange(taps) - (taps - 1) / 2
+            kernel = 2 * cutoff * np.sinc(2 * cutoff * n) * np.hamming(taps)
+            self.kernel = (kernel / kernel.sum()).astype(np.float32)
+        else:
+            self.kernel = np.ones(1, dtype=np.float32)
+        self.delay = (len(self.kernel) - 1) // 2
+        self.history = np.zeros(len(self.kernel) - 1, dtype=np.float32)
+        self.filtered = np.zeros(0, dtype=np.float32)
+        self.base = 0                   # absolute index of filtered[0]
+        self.position = float(self.delay)  # next output, in filtered samples (compensates the FIR delay)
+
+    def _filter(self, samples):
+        np = self.np
+        joined = np.concatenate([self.history, samples.astype(np.float32)])
+        if len(joined) < len(self.kernel):  # nothing new to filter (e.g. flushing 16 kHz input)
+            self.history = joined
+            return
+        if len(self.history):
+            self.history = joined[-len(self.history):]
+        out = np.convolve(joined, self.kernel[::-1], mode="valid").astype(np.float32)
+        self.filtered = np.concatenate([self.filtered, out])
+
+    def _take(self, final: bool):
+        np = self.np
+        last = self.base + len(self.filtered) - 1  # last available filtered index
+        if final:
+            # Every remaining position up to the last sample; the right neighbour is clamped.
+            count = int((last - self.position) // self.step) + 1 if self.position <= last else 0
+        else:
+            # Only positions whose right neighbour already exists: position < last.
+            count = int(np.ceil((last - self.position) / self.step)) if self.position < last else 0
+        if count <= 0 or not len(self.filtered):
+            return np.zeros(0, dtype=np.float32)
+        where = self.position + self.step * np.arange(count) - self.base
+        left = np.floor(where).astype(np.int64)
+        right = np.minimum(left + 1, len(self.filtered) - 1)
+        weight = (where - left).astype(np.float32)
+        result = self.filtered[left] * (1 - weight) + self.filtered[right] * weight
+        self.position += self.step * count
+        drop = max(0, int(self.position) - self.base - 1)
+        self.filtered = self.filtered[drop:]
+        self.base += drop
+        return result.astype(np.float32)
+
+    def feed(self, samples):
+        self._filter(samples)
+        return self._take(final=False)
+
+    def flush(self):
+        self._filter(self.np.zeros(self.delay, dtype=self.np.float32))
+        return self._take(final=True)
+
+
+def encode_jpeg(rgb, width: int, height: int) -> bytes | None:
+    """Centre-crop to the requested aspect, resize, and keep the JPEG under the worker's frame limit."""
+    import cv2
+
+    h, w = rgb.shape[:2]
+    if w * height > h * width:
+        crop = h * width // height
+        rgb = rgb[:, (w - crop) // 2:(w - crop) // 2 + crop]
+    else:
+        crop = w * height // width
+        rgb = rgb[(h - crop) // 2:(h - crop) // 2 + crop]
+    small = cv2.resize(rgb, (width, height), interpolation=cv2.INTER_AREA)
+    bgr = cv2.cvtColor(small, cv2.COLOR_RGB2BGR)
+    for quality in (85, 75, 65, 55, 45):
+        ok, data = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, quality])
+        if ok and len(data) <= MAX_JPEG:
+            return data.tobytes()
+    return None
+
+
+class Runtime:
+    """The loaded pipeline, shared by jobs one at a time. States: stopped, warming, ready, failed."""
+
+    def __init__(self):
+        self.state = "stopped"
+        self.detail = None
+        self.warm_seconds = None
+        self.sdk = None
+        self.busy = threading.Lock()
+        self.guard = threading.Lock()
+        self.sources = {}
+
+    def status(self) -> dict:
+        result = {"state": self.state}
+        if self.detail:
+            result["detail"] = self.detail
+        if self.warm_seconds is not None:
+            result["warm_seconds"] = self.warm_seconds
+        return result
+
+    def warm(self, reference=None) -> None:
+        with self.guard:
+            if self.state in ("warming", "ready"):
+                return
+            self.state, self.detail = "warming", None
+        started = time.monotonic()
+        try:
+            self._load(reference)
+        except Exception as error:  # reported through the worker's health, never raised into the server
+            self.sdk = None
+            self.state, self.detail = "failed", f"{type(error).__name__}: {error}"[:300]
+            print("AVATAR_ENGINE_FAILED", self.detail, file=sys.stderr, flush=True)
+            return
+        self.warm_seconds = round(time.monotonic() - started, 1)
+        self.state = "ready"
+        print("AVATAR_ENGINE_READY", self.warm_seconds, flush=True)
+
+    def _load(self, reference) -> None:
+        root = Path(os.environ.get("AVATAR_ENGINE_ROOT", "")).resolve()
+        code, checkpoints = root / "code", root / "checkpoints"
+        config, weights = checkpoints.joinpath(*CFG_NAME), checkpoints / WEIGHTS_DIR
+        if not (code.is_dir() and config.is_file() and weights.is_dir()):
+            raise FileNotFoundError("AVATAR_ENGINE_ROOT must hold code and checkpoints")
+        block_network()
+        import torch  # first: it loads the CUDA and cuDNN libraries that ONNX Runtime needs on Windows
+        import numpy as np
+
+        force_weights_only(torch)
+        if os.environ.get("AVATAR_REQUIRE_GPU") == "1" and not torch.cuda.is_available():
+            raise RuntimeError("The configured GPU is not available")
+        if str(code) not in sys.path:
+            sys.path.insert(0, str(code))
+        blend = types.ModuleType("core.utils.blend")
+        blend.blend_images_cy = blend_images
+        sys.modules["core.utils.blend"] = blend
+        import core.atomic_components.cfg as cfg_module
+
+        cfg_module.load_pkl = load_config
+        import stream_pipeline_online as pipeline
+
+        pipeline.VideoWriterByImageIO = FrameSink
+        sdk = pipeline.StreamSDK(str(config), str(weights))
+        providers = sdk.wav2feat.w2f.hubert.model.session.get_providers()
+        if torch.cuda.is_available() and "CUDAExecutionProvider" not in providers:
+            raise RuntimeError("ONNX Runtime fell back to the CPU")
+        register = sdk.avatar_registrar
+        sdk.avatar_registrar = lambda source, **kwargs: self._register(register, source, kwargs)
+        # The first run on a new card compiles kernels (over a minute once); do it now, not mid-sentence.
+        sdk.wav2feat.wav2feat(np.zeros(DITTO_RATE, dtype=np.float32), sr=DITTO_RATE)
+        self.sdk = sdk
+        if reference:
+            # Same arguments StreamSDK.setup derives from its defaults, so the first job reuses this work.
+            defaults = sdk.default_kwargs
+            frames = defaults.get("template_n_frames", -1)
+            self._register(register, str(reference), {
+                "max_dim": defaults.get("max_size", 1920),
+                "n_frames": frames if frames > 0 else defaults.get("N_d", -1),
+                "crop_scale": defaults.get("crop_scale", 2.3),
+                "crop_vx_ratio": defaults.get("crop_vx_ratio", 0),
+                "crop_vy_ratio": defaults.get("crop_vy_ratio", -0.125),
+                "crop_flag_do_rot": defaults.get("crop_flag_do_rot", True),
+            })
+
+    def _register(self, register, source, kwargs):
+        stat = os.stat(source)
+        key = (os.path.abspath(source), stat.st_mtime_ns, stat.st_size, repr(sorted(kwargs.items())))
+        if key not in self.sources:
+            self.sources.clear()  # one reference at a time keeps memory bounded
+            self.sources[key] = register(source, **kwargs)
+        return self.sources[key]
+
+
+RUNTIME = Runtime()
+
+
+class Engine:
+    """One avatar job: PCM16 in at any rate, JPEG frames out at the job's fps, timed by source sample."""
+
+    FORMAT = "jpeg"
+
+    @classmethod
+    def warmup(cls, reference=None) -> None:
+        RUNTIME.warm(reference)
+
+    @classmethod
+    def status(cls) -> dict:
+        return RUNTIME.status()
+
+    def __init__(self, setup: dict, reference, emit):
+        import numpy as np
+
+        if RUNTIME.state != "ready" or RUNTIME.sdk is None:
+            raise RuntimeError("The engine is not ready")
+        if not reference or not os.path.isfile(reference):
+            raise FileNotFoundError("The avatar reference picture is missing")
+        if not RUNTIME.busy.acquire(blocking=False):
+            raise RuntimeError("The engine is busy with another job")
+        self.np = np
+        self.emit = emit
+        self.rate, self.fps = setup["sample_rate"], setup["fps"]
+        self.width, self.height = setup["width"], setup["height"]
+        self.lock = threading.Lock()
+        self.received = 0
+        self.produced = 0
+        self.last_index = -1
+        self.closed = False
+        self.released = False
+        self.sdk = RUNTIME.sdk
+        try:
+            FrameSink.target = self._frame
+            self.sdk.setup(str(reference), str(Path.cwd() / "avatar-frames.unused.mp4"), online_mode=True)
+            self.sdk.setup_Nd(N_d=-1, fade_in=-1, fade_out=-1, ctrl_info={})
+        except BaseException:
+            self._release()
+            raise
+        self.resampler = Resampler(self.rate)
+        self.audio = np.zeros(LEAD, dtype=np.float32)
+
+    def _release(self) -> None:
+        with self.lock:
+            if self.released:
+                return
+            self.released = True
+        if FrameSink.target == self._frame:
+            FrameSink.target = None
+        RUNTIME.busy.release()
+
+    def _frame(self, rgb) -> None:
+        with self.lock:
+            number, self.produced = self.produced, self.produced + 1
+            if self.closed:
+                return
+            index = number * self.fps // DITTO_FPS
+            sample = index * self.rate // self.fps
+            if index <= self.last_index or sample >= self.received:
+                return
+            self.last_index = index
+        image = encode_jpeg(rgb, self.width, self.height)
+        if image is None:
+            return
+        try:
+            self.emit(sample, image)
+        except Exception:
+            with self.lock:
+                self.closed = True
+
+    def _run(self, final: bool) -> None:
+        np = self.np
+        position = 0
+        while len(self.audio) - position >= WINDOW or (final and position < len(self.audio)):
+            chunk = self.audio[position:position + WINDOW]
+            if len(chunk) < WINDOW:
+                chunk = np.pad(chunk, (0, WINDOW - len(chunk)))
+            self.sdk.run_chunk(chunk, (3, 5, 2))
+            position += HOP
+        self.audio = self.audio[min(position, len(self.audio)):]
+        if self.sdk.worker_exception is not None:
+            raise RuntimeError("The engine pipeline failed") from self.sdk.worker_exception
+
+    def push(self, offset: int, samples: int, pcm: bytes, marks: list) -> None:
+        np = self.np
+        with self.lock:
+            if self.closed:
+                raise RuntimeError("The job is closed")
+            self.received = offset + samples
+        source = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
+        self.audio = np.concatenate([self.audio, self.resampler.feed(source)])
+        self._run(final=False)
+
+    def finish(self) -> None:
+        try:
+            self.audio = self.np.concatenate([self.audio, self.resampler.flush()])
+            self._run(final=True)
+            self.sdk.close()  # returns after the last frame went through the sink
+        finally:
+            self._release()
+
+    def cancel(self) -> None:
+        with self.lock:
+            self.closed = True
+        self.sdk.stop_event.set()
+
+        def drain():
+            for thread in getattr(self.sdk, "thread_list", ()):
+                thread.join(30)
+            self._release()
+
+        threading.Thread(target=drain, name="avatar-cancel", daemon=True).start()

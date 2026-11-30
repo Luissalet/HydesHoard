@@ -7,6 +7,8 @@ const COPY = {
     avatarTitle: "Avatar", avatarWaiting: "Esperando vídeo",
     avatarStart: "Encender avatar", avatarStop: "Apagar avatar", avatar_stopped: "Motor apagado",
     avatar_starting: "Arrancando motor…", avatar_running: "Motor listo", avatar_failed: "El motor no arrancó",
+    avatar_warming: "Calentando el motor… la primera vez en una gráfica puede tardar más de un minuto",
+    avatarEngineChoice: "Motor del avatar", avatarChoiceNumbered: "Motor de prueba (fotogramas numerados)",
     chat: "Conversación", trial: "Ensayo de estilo", audit: "Registro", language: "Idioma", nav: "Secciones",
     demoOnly: "Archivo de demostración", enabled: "Doble activo", disabled: "Doble apagado",
     enable: "Activar", disable: "Apagar", audience: "Audiencia", owner: "Solo para mí", thirdParty: "Terceros",
@@ -86,6 +88,8 @@ const COPY = {
     avatarTitle: "Avatar", avatarWaiting: "Waiting for video",
     avatarStart: "Start avatar", avatarStop: "Stop avatar", avatar_stopped: "Engine off",
     avatar_starting: "Starting engine…", avatar_running: "Engine ready", avatar_failed: "The engine did not start",
+    avatar_warming: "Warming up the engine… the first run on a graphics card can take over a minute",
+    avatarEngineChoice: "Avatar engine", avatarChoiceNumbered: "Test engine (numbered frames)",
     chat: "Conversation", trial: "Style trial", audit: "Activity log", language: "Language", nav: "Sections",
     demoOnly: "Demo archive", enabled: "Double on", disabled: "Double off",
     enable: "Turn on", disable: "Turn off", audience: "Audience", owner: "Just me", thirdParty: "Third parties",
@@ -251,11 +255,29 @@ function refreshSwitch() {
   $("chat-stage").dataset.avatar = String(showAvatar);
   const engine = state.avatarEngine;
   $("avatar-engine").hidden = $("avatar-engine-state").hidden = !engine;
+  const choices = engine?.choices || [];
+  $("avatar-engine-choice").hidden = !engine || choices.length < 2;
   if (engine) {
-    const running = engine.state === "running";
+    const running = engine.state === "running" || engine.state === "warming";
     $("avatar-engine-state").textContent = tr(state.avatarBusy ? "avatar_starting" : `avatar_${engine.state}`);
     $("avatar-engine").textContent = tr(running ? "avatarStop" : "avatarStart");
     $("avatar-engine").disabled = state.avatarBusy;
+    const select = $("avatar-engine-choice");
+    select.setAttribute("aria-label", tr("avatarEngineChoice"));
+    select.disabled = state.avatarBusy || running;
+    if (choices.length > 1 && (select.options.length !== choices.length || select.dataset.lang !== state.lang)) {
+      select.dataset.lang = state.lang;
+      select.replaceChildren(...choices.map((name, index) => {
+        const option = document.createElement("option");
+        option.value = index === 0 ? "primary" : "numbered";
+        option.textContent = name === "numbered" ? tr("avatarChoiceNumbered") : name;
+        return option;
+      }));
+    }
+    if (choices.length > 1) {
+      const current = engine.engine === "numbered" ? "numbered" : "primary";
+      select.value = running ? current : (state.avatarChoice || current);
+    }
   }
   $("microphone").disabled = !state.enabled || state.sending || state.demoBusy || (state.dictating && !state.microphone);
   $("microphone").setAttribute("aria-pressed", String(Boolean(state.microphone)));
@@ -794,19 +816,43 @@ $("voice-grant").addEventListener("keydown", (event) => {
   }
 });
 $("voice-stop").addEventListener("click", () => stopVoice(true));
+let avatarPoll = null;
+function watchAvatarEngine() {
+  // A loading model answers "warming": ask again until it is ready or has failed.
+  clearTimeout(avatarPoll);
+  if (state.avatarEngine?.state !== "warming") return;
+  avatarPoll = setTimeout(async () => {
+    try {
+      if (!state.avatarBusy) state.avatarEngine = await api("/api/avatar/engine");
+    } catch {
+      state.avatarEngine = { ...state.avatarEngine, state: "failed" };
+    }
+    refreshSwitch();
+    watchAvatarEngine();
+  }, 3000);
+}
+$("avatar-engine-choice").addEventListener("change", (event) => {
+  state.avatarChoice = event.target.value;
+});
 $("avatar-engine").addEventListener("click", async () => {
   if (!state.avatarEngine || state.avatarBusy) return;
-  const action = state.avatarEngine.state === "running" ? "stop" : "start";
+  const running = ["running", "warming"].includes(state.avatarEngine.state);
+  const action = running ? "stop" : "start";
   if (action === "stop") avatarPanel.stop();
+  const body = { action };
+  if (action === "start" && (state.avatarEngine.choices || []).length > 1) {
+    body.engine = state.avatarChoice || (state.avatarEngine.engine === "numbered" ? "numbered" : "primary");
+  }
   state.avatarBusy = true;
   refreshSwitch();
   try {
-    state.avatarEngine = await api("/api/avatar/engine", "POST", { action });
+    state.avatarEngine = await api("/api/avatar/engine", "POST", body);
   } catch {
     state.avatarEngine = { ...state.avatarEngine, state: "failed" };
   } finally {
     state.avatarBusy = false;
     refreshSwitch();
+    watchAvatarEngine();
   }
 });
 $("microphone").addEventListener("click", toggleMicrophone);
@@ -917,6 +963,7 @@ try {
   state.voice = session.voice;
   state.avatarEnabled = session.avatar?.enabled === true;
   state.avatarEngine = session.avatar?.engine || null;
+  watchAvatarEngine();
   state.demoSetup = session.demo_setup;
   $("demo-credential-warning").hidden = !session.demo_credential_override_missing;
   state.sessionReady = true;

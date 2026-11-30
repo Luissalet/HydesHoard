@@ -28,16 +28,23 @@ class AvatarEngine:
     """One worker process owned by Hyde: loopback only, own token, stopped with Hyde."""
 
     def __init__(self, data_dir: Path, python: str, engine: str = "numbered", *, reference: str | None = None,
-                 gpu: str | None = None, startup_timeout: float = 180, transport=None):
+                 gpu: str | None = None, engine_root: str | None = None, startup_timeout: float = 180,
+                 transport=None):
         if not Path(python).is_file():
             raise ValueError("The avatar interpreter does not exist.")
         if engine != "numbered" and not Path(engine).is_file():
             raise ValueError("The avatar engine file does not exist.")
+        if engine_root is not None and not Path(engine_root).is_dir():
+            raise ValueError("The avatar engine folder does not exist.")
         self.data_dir = Path(data_dir)
         self.python = str(python)
-        self.engine = engine
+        self.primary = engine
+        self.engine = engine  # the selected one: the primary engine or the numbered fallback
         self.reference = reference
         self.gpu = gpu
+        self.engine_root = engine_root
+        self.token: str | None = None
+        self.engine_state: dict | None = None
         self.startup_timeout = startup_timeout
         self.transport = transport
         self.token_file = self.data_dir / "avatar-worker-token"
@@ -55,53 +62,101 @@ class AvatarEngine:
             return None
         return cls(data_dir, python, os.environ.get("HYDE_AVATAR_ENGINE", "numbered").strip() or "numbered",
                    reference=os.environ.get("HYDE_AVATAR_REFERENCE") or None,
-                   gpu=os.environ.get("HYDE_AVATAR_GPU") or None)
+                   gpu=os.environ.get("HYDE_AVATAR_GPU") or None,
+                   engine_root=os.environ.get("HYDE_AVATAR_ENGINE_ROOT") or None)
+
+    @staticmethod
+    def _name(engine: str) -> str:
+        return "numbered" if engine == "numbered" else Path(engine).stem
 
     def name(self) -> str:
-        return "numbered" if self.engine == "numbered" else Path(self.engine).stem
+        return self._name(self.engine)
 
     def status(self) -> dict:
         with self.lock:
             self._reap()
-            return {"state": self.state, "engine": self.name(), **({"reason": self.reason} if self.reason else {})}
+            self._refresh()
+            return self.status_locked()
+
+    def status_locked(self) -> dict:
+        result = {"state": self.state, "engine": self.name()}
+        if self.reason:
+            result["reason"] = self.reason
+        if self.primary != "numbered":
+            # The numbered engine stays selectable as a fallback next to the real one.
+            result["choices"] = [self._name(self.primary), "numbered"]
+        if self.engine_state and self.engine_state.get("warm_seconds") is not None:
+            result["warm_seconds"] = self.engine_state["warm_seconds"]
+        return result
 
     def _reap(self) -> None:
-        if self.process is not None and self.process.poll() is not None and self.state in ("running", "starting"):
+        if (self.process is not None and self.process.poll() is not None
+                and self.state in ("running", "starting", "warming")):
             self.state, self.reason = "failed", "worker_exited"
             self.process = None
 
     def _environment(self) -> dict:
         env = {key: value for key, value in os.environ.items()
-               if not key.startswith(("HYDE_", "HOARD_", "BOLTAGON_", "CYRANO_", "DORIAN_"))}
+               if not key.startswith(("HYDE_", "HOARD_", "BOLTAGON_", "CYRANO_", "DORIAN_", "AVATAR_"))}
         env.update({"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "PYTHONUTF8": "1"})
         if self.gpu:
-            env["CUDA_VISIBLE_DEVICES"] = self.gpu
+            env.update({"CUDA_VISIBLE_DEVICES": self.gpu, "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
+                        "AVATAR_REQUIRE_GPU": "1"})
+        if self.engine_root and self.engine != "numbered":
+            env["AVATAR_ENGINE_ROOT"] = str(self.engine_root)
         return env
 
-    def _healthy(self, token: str) -> bool:
+    def _health(self) -> dict | None:
         try:
             with httpx.Client(timeout=2, trust_env=False, transport=self.transport) as client:
                 response = client.get(f"http://127.0.0.1:{self.port}/api/health",
-                                      headers={"Authorization": f"Bearer {token}"})
-                return response.status_code == 200 and response.json().get("service") == "hyde-avatar-worker"
+                                      headers={"Authorization": f"Bearer {self.token}"})
+                body = response.json()
         except (httpx.HTTPError, ValueError):
-            return False
+            return None
+        if response.status_code != 200 or not isinstance(body, dict) or body.get("service") != "hyde-avatar-worker":
+            return None
+        return body
 
-    def start(self) -> dict:
+    def _apply(self, health: dict) -> None:
+        """Move between warming, running and failed from what the worker says about its engine."""
+        engine_state = health.get("engine_state")
+        engine_state = engine_state if isinstance(engine_state, dict) else {"state": "ready"}
+        self.engine_state = engine_state
+        if engine_state.get("state") == "ready":
+            self.state, self.reason = "running", None
+        elif engine_state.get("state") == "failed":
+            self._terminate()
+            self.state, self.reason = "failed", "engine_failed"
+        else:
+            self.state, self.reason = "warming", None
+
+    def _refresh(self) -> None:
+        if self.state != "warming" or self.process is None:
+            return
+        health = self._health()
+        if health is not None:
+            self._apply(health)
+
+    def start(self, choice: str | None = None) -> dict:
         with self.lock:
             self._reap()
-            if self.state == "running":
-                return {"state": self.state, "engine": self.name()}
+            wanted = "numbered" if choice == "numbered" else self.primary
+            if wanted != self.engine:
+                self._terminate()
+                self.engine, self.state, self.reason, self.engine_state = wanted, "stopped", None, None
+            if self.state in ("running", "warming"):
+                return self.status_locked()
             self.data_dir.mkdir(parents=True, exist_ok=True)
-            token = token_urlsafe(32)
-            write_bytes_atomic(self.token_file, token.encode("ascii"), mode=0o600)
+            self.token = token_urlsafe(32)
+            write_bytes_atomic(self.token_file, self.token.encode("ascii"), mode=0o600)
             self.port = free_port()
             command = [self.python, "-I", "-B", str(WORKER), "--port", str(self.port),
                        "--token-file", str(self.token_file), "--engine", self.engine,
                        "--parent-pid", str(os.getpid())]
-            if self.reference:
+            if self.reference and self.engine != "numbered":
                 command += ["--reference", self.reference]
-            self.state, self.reason = "starting", None
+            self.state, self.reason, self.engine_state = "starting", None, None
             with open(self.log_file, "ab") as log:
                 self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                                 cwd=str(self.data_dir), env=self._environment(),
@@ -111,16 +166,15 @@ class AvatarEngine:
                 if self.process.poll() is not None:
                     self.state, self.reason, self.process = "failed", "worker_exited", None
                     return self.status_locked()
-                if self._healthy(token):
-                    self.state = "running"
+                health = self._health()
+                if health is not None:
+                    # A model that is still loading answers "warming"; the panel polls until it is ready.
+                    self._apply(health)
                     return self.status_locked()
                 time.sleep(0.2)
             self._terminate()
             self.state, self.reason = "failed", "startup_timeout"
             return self.status_locked()
-
-    def status_locked(self) -> dict:
-        return {"state": self.state, "engine": self.name(), **({"reason": self.reason} if self.reason else {})}
 
     def _terminate(self) -> None:
         process, self.process = self.process, None
@@ -136,12 +190,12 @@ class AvatarEngine:
     def stop(self) -> dict:
         with self.lock:
             self._terminate()
-            self.state, self.reason = "stopped", None
+            self.state, self.reason, self.engine_state = "stopped", None, None
             return self.status_locked()
 
     def link(self) -> AvatarLink | None:
         with self.lock:
-            self._reap()
+            self._reap()  # no health call here: link() runs on the event loop; status() advances warming
             if self.state != "running" or self.port is None:
                 return None
             return AvatarLink(f"http://127.0.0.1:{self.port}/api/avatar", self.token_file, transport=self.transport)

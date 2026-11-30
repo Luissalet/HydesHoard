@@ -103,7 +103,7 @@ def test_engine_file_frames_are_checked_before_leaving_the_worker(tmp_path, real
     script.write_text(f"REAL = {real}\n" + JPEG_ENGINE, encoding="utf-8")
     engine, state = start(tmp_path, str(script))
     try:
-        assert state == {"state": "running", "engine": "synthetic_engine"}
+        assert state == {"state": "running", "engine": "synthetic_engine", "choices": ["synthetic_engine", "numbered"]}
         with remote(engine) as client:
             client.post("/avatar/jobs", json={"job_id": "d" * 32, "avatar_id": "demo", "playback_id": "p4",
                                               "sample_rate": 16000}).raise_for_status()
@@ -125,7 +125,8 @@ def test_broken_engine_reports_failure_and_stop_ends_the_process(tmp_path):
     script = tmp_path / "broken_engine.py"
     script.write_text("raise RuntimeError('synthetic failure')\n", encoding="utf-8")
     engine, state = start(tmp_path, str(script))
-    assert state == {"state": "failed", "engine": "broken_engine", "reason": "worker_exited"}
+    assert state == {"state": "failed", "engine": "broken_engine", "reason": "worker_exited",
+                     "choices": ["broken_engine", "numbered"]}
     assert engine.link() is None
     healthy, _ = start(tmp_path)
     process = healthy.process
@@ -160,5 +161,132 @@ def test_hyde_starts_animates_and_stops_its_engine(tmp_path):
             assert process.poll() is not None
             _, voice = exchange(client)
             assert "avatar_url" not in voice
+    finally:
+        engine.stop()
+
+
+WARMING_ENGINE = '''
+import os, time
+
+class Engine:
+    FORMAT = "png"
+    STATE = {"state": "stopped"}
+
+    @classmethod
+    def warmup(cls, reference):
+        cls.STATE = {"state": "warming"}
+        while not os.path.exists(GATE):
+            time.sleep(0.05)
+        cls.STATE = {"state": "failed", "detail": "synthetic"} if open(GATE).read() == "fail" else \\
+            {"state": "ready", "warm_seconds": 1.5}
+
+    @classmethod
+    def status(cls):
+        return dict(cls.STATE)
+
+    def __init__(self, setup, reference, emit):
+        self.emit, self.rate, self.sent = emit, setup["sample_rate"], 0
+
+    def push(self, offset, samples, pcm, marks):
+        while self.sent * self.rate // 25 < offset + samples:
+            self.emit(self.sent * self.rate // 25, b"\\x89PNG\\r\\n\\x1a\\n" + b"synthetic")
+            self.sent += 1
+
+    def finish(self):
+        pass
+
+    def cancel(self):
+        pass
+'''
+
+
+def warming_engine(tmp_path):
+    gate = tmp_path / "gate.txt"
+    script = tmp_path / "slow_engine.py"
+    script.write_text(f"GATE = {str(gate)!r}\n" + WARMING_ENGINE, encoding="utf-8")
+    return AvatarEngine(tmp_path / "worker", sys.executable, str(script), startup_timeout=30), gate
+
+
+def wait_state(engine, wanted, seconds=10):
+    deadline = time.monotonic() + seconds
+    while (state := engine.status())["state"] != wanted and time.monotonic() < deadline:
+        time.sleep(0.1)
+    return state
+
+
+def test_warming_engine_refuses_jobs_until_ready(tmp_path):
+    engine, gate = warming_engine(tmp_path)
+    try:
+        assert engine.start() == {"state": "warming", "engine": "slow_engine", "choices": ["slow_engine", "numbered"]}
+        assert engine.link() is None
+        with remote(engine) as client:
+            assert client.get("/health").json()["engine_state"]["state"] in ("stopped", "warming")
+            refused = client.post("/avatar/jobs", json={"avatar_id": "demo", "playback_id": "w1", "sample_rate": 16000})
+            assert (refused.status_code, refused.json()["detail"]) == (503, "engine_warming")
+        gate.write_text("ok", encoding="utf-8")
+        assert wait_state(engine, "running") == {"state": "running", "engine": "slow_engine", "warm_seconds": 1.5,
+                                                 "choices": ["slow_engine", "numbered"]}
+        assert engine.link() is not None
+        with remote(engine) as client:
+            assert client.post("/avatar/jobs", json={"avatar_id": "demo", "playback_id": "w2",
+                                                      "sample_rate": 16000}).status_code == 201
+    finally:
+        engine.stop()
+
+
+def test_failed_warmup_stops_the_worker(tmp_path):
+    engine, gate = warming_engine(tmp_path)
+    try:
+        assert engine.start()["state"] == "warming"
+        process = engine.process
+        gate.write_text("fail", encoding="utf-8")
+        assert wait_state(engine, "failed")["reason"] == "engine_failed"
+        assert process.poll() is not None and engine.link() is None
+    finally:
+        engine.stop()
+
+
+def test_numbered_engine_stays_selectable_as_fallback(tmp_path):
+    engine, gate = warming_engine(tmp_path)
+    try:
+        assert engine.start("numbered") == {"state": "running", "engine": "numbered",
+                                            "choices": ["slow_engine", "numbered"]}
+        first = engine.process
+        assert engine.start("primary")["state"] == "warming"
+        assert first.poll() is not None and engine.process is not first
+        assert engine.start("numbered")["engine"] == "numbered"
+    finally:
+        engine.stop()
+
+
+def test_engine_environment_keeps_hyde_secrets_out_and_pins_the_card(tmp_path, monkeypatch):
+    monkeypatch.setenv("HYDE_TOKEN_FILE", "secret")
+    monkeypatch.setenv("AVATAR_ENGINE_ROOT", "inherited")
+    script = tmp_path / "engine.py"
+    script.write_text(WARMING_ENGINE, encoding="utf-8")
+    engine = AvatarEngine(tmp_path / "w", sys.executable, str(script), gpu="2", engine_root=str(tmp_path))
+    env = engine._environment()
+    assert "HYDE_TOKEN_FILE" not in env and env["AVATAR_ENGINE_ROOT"] == str(tmp_path)
+    assert (env["CUDA_VISIBLE_DEVICES"], env["CUDA_DEVICE_ORDER"], env["AVATAR_REQUIRE_GPU"]) == ("2", "PCI_BUS_ID", "1")
+    assert env["HF_HUB_OFFLINE"] == "1"
+    fallback = AvatarEngine(tmp_path / "w", sys.executable, str(script), engine_root=str(tmp_path))
+    fallback.engine = "numbered"
+    assert "AVATAR_ENGINE_ROOT" not in fallback._environment()
+    with pytest.raises(ValueError):
+        AvatarEngine(tmp_path / "w", sys.executable, str(script), engine_root=str(tmp_path / "missing"))
+
+
+def test_owner_reads_engine_status_and_picks_the_fallback(tmp_path):
+    engine, gate = warming_engine(tmp_path)
+    app = create_synthetic_app(tmp_path, avatar_engine=engine)
+    try:
+        with TestClient(app, base_url="http://127.0.0.1:17964", client=("127.0.0.1", 51000)) as client:
+            client.get("/api/session")
+            assert client.get("/api/avatar/engine", headers={"Authorization": "Bearer x"}).status_code == 401
+            assert client.get("/api/avatar/engine").json()["state"] == "stopped"
+            started = client.post("/api/avatar/engine", headers=OWNER, json={"action": "start", "engine": "numbered"})
+            assert started.json()["engine"] == "numbered" and started.json()["state"] == "running"
+            bad = client.post("/api/avatar/engine", headers=OWNER, json={"action": "start", "engine": "other"})
+            assert bad.status_code == 422
     finally:
         engine.stop()

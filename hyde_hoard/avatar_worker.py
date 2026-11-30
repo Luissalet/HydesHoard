@@ -337,10 +337,27 @@ class Worker:
         if len(self.jobs) + len(self.retired) >= MAX_TRACKED_IDS:
             raise Failure("identity_capacity", 429)
 
+    def engine_state(self) -> dict:
+        """``ready`` unless the engine reports otherwise (``warming`` while it loads, ``failed``)."""
+        report = getattr(self.engine_class, "status", None)
+        if report is None:
+            return {"state": "ready"}
+        try:
+            state = report()
+        except Exception:
+            return {"state": "failed", "detail": "status_unavailable"}
+        if not isinstance(state, dict) or state.get("state") not in ("stopped", "warming", "ready", "failed"):
+            return {"state": "failed", "detail": "invalid_status"}
+        return {key: value for key, value in state.items()
+                if key in ("state", "detail", "warm_seconds") and isinstance(value, (str, int, float))}
+
     def create(self, data) -> dict:
         setup = parse_start(data)
         if setup["avatar_id"] != "demo":
             raise Failure("avatar_missing", 404)
+        engine_state = self.engine_state()["state"]
+        if engine_state != "ready":
+            raise Failure("engine_failed" if engine_state == "failed" else "engine_warming", 503)
         with self.lock:
             now = monotonic()
             self.prune(now)
@@ -448,7 +465,8 @@ def make_handler(worker: Worker, engine_name: str):
                 raise Failure("unauthorized", 401)
             if method == "GET" and path == "/api/health":
                 return self.reply(200, {"service": "hyde-avatar-worker", "engine": engine_name,
-                                        "format": worker.engine_class.FORMAT})
+                                        "format": worker.engine_class.FORMAT,
+                                        "engine_state": worker.engine_state()})
             if method == "POST" and path == "/api/avatar/jobs":
                 return self.reply(201, worker.create(self.body()))
             match = _ROUTE.fullmatch(path)
@@ -516,6 +534,10 @@ def main(argv=None) -> int:
     if args.parent_pid:
         threading.Thread(target=_watch_parent, args=(args.parent_pid,), daemon=True).start()
     worker = Worker(token, engine_class, args.reference)
+    warmup = getattr(engine_class, "warmup", None)
+    if warmup is not None:
+        # Load models in the background: health answers at once and reports ``warming`` until ready.
+        threading.Thread(target=warmup, args=(args.reference,), name="avatar-warmup", daemon=True).start()
     name = "numbered" if args.engine == "numbered" else Path(args.engine).stem
     server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(worker, name))
     server.daemon_threads = True

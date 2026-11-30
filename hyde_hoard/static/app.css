@@ -228,6 +228,7 @@ textarea {
   display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-block-end: .4rem; font-weight: 650;
 }
 .avatar-engine-state { font-weight: 400; font-size: .85em; opacity: .75; }
+.avatar-engine-choice { font-size: .85em; max-inline-size: 14em; }
 .avatar-panel figcaption button { margin-inline-start: auto; }
 .avatar-stage {
   display: grid;

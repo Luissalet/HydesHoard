@@ -31,7 +31,7 @@ def test_composer_keeps_sent_and_next_drafts_separate():
                 })
             else:
                 assets = {"/": "index.html", "/static/app.js": "app.js", "/static/voice.js": "voice.js",
-                          "/static/app.css": "app.css"}
+                          "/static/avatar.js": "avatar.js", "/static/app.css": "app.css"}
                 if url.path in assets:
                     route.fulfill(path=STATIC / assets[url.path])
                 else:
@@ -95,7 +95,7 @@ def test_voice_grant_import_keeps_default_and_clears_the_key():
     grant = {"profile_id": profile_id, "app_id": "hyde", "key": key}
     settings = {"enabled": False, "profiles": ["default"], "voice_profile": "default", "acknowledge": True}
     assets = {"/": "index.html", "/static/app.js": "app.js", "/static/voice.js": "voice.js",
-              "/static/app.css": "app.css"}
+              "/static/avatar.js": "avatar.js", "/static/app.css": "app.css"}
 
     with playwright.sync_playwright() as agent:
         browser = agent.chromium.launch(channel="chrome", headless=True, args=["--mute-audio", "--disable-gpu"])
