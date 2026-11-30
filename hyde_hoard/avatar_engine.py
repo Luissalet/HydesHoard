@@ -45,6 +45,7 @@ class AvatarEngine:
         self.engine_root = engine_root
         self.token: str | None = None
         self.engine_state: dict | None = None
+        self.detail: str | None = None
         self.startup_timeout = startup_timeout
         self.transport = transport
         self.token_file = self.data_dir / "avatar-worker-token"
@@ -82,6 +83,8 @@ class AvatarEngine:
         result = {"state": self.state, "engine": self.name()}
         if self.reason:
             result["reason"] = self.reason
+        if self.detail and self.state == "failed":
+            result["detail"] = self.detail
         if self.primary != "numbered":
             # The numbered engine stays selectable as a fallback next to the real one.
             result["choices"] = [self._name(self.primary), "numbered"]
@@ -94,6 +97,7 @@ class AvatarEngine:
                 and self.state in ("running", "starting", "warming")):
             self.state, self.reason = "failed", "worker_exited"
             self.process = None
+            self.detail = self._last_log_line()
 
     def _environment(self) -> dict:
         env = {key: value for key, value in os.environ.items()
@@ -128,6 +132,8 @@ class AvatarEngine:
         elif engine_state.get("state") == "failed":
             self._terminate()
             self.state, self.reason = "failed", "engine_failed"
+            detail = engine_state.get("detail")
+            self.detail = detail[:300] if isinstance(detail, str) else None
         else:
             self.state, self.reason = "warming", None
 
@@ -156,7 +162,7 @@ class AvatarEngine:
                        "--parent-pid", str(os.getpid())]
             if self.reference and self.engine != "numbered":
                 command += ["--reference", self.reference]
-            self.state, self.reason, self.engine_state = "starting", None, None
+            self.state, self.reason, self.engine_state, self.detail = "starting", None, None, None
             with open(self.log_file, "ab") as log:
                 self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                                 cwd=str(self.data_dir), env=self._environment(),
@@ -165,6 +171,7 @@ class AvatarEngine:
             while time.monotonic() < deadline:
                 if self.process.poll() is not None:
                     self.state, self.reason, self.process = "failed", "worker_exited", None
+                    self.detail = self._last_log_line()
                     return self.status_locked()
                 health = self._health()
                 if health is not None:
@@ -187,10 +194,20 @@ class AvatarEngine:
             process.kill()
             process.wait(5)
 
+    def _last_log_line(self) -> str | None:
+        """The worker's last log line (usually the exception), so the owner sees why it stopped."""
+        try:
+            with open(self.log_file, "rb") as log:
+                log.seek(max(0, log.seek(0, 2) - 4096))
+                lines = [line.strip() for line in log.read().decode("utf-8", "replace").splitlines() if line.strip()]
+        except OSError:
+            return None
+        return lines[-1][:300] if lines else None
+
     def stop(self) -> dict:
         with self.lock:
             self._terminate()
-            self.state, self.reason, self.engine_state = "stopped", None, None
+            self.state, self.reason, self.engine_state, self.detail = "stopped", None, None, None
             return self.status_locked()
 
     def link(self) -> AvatarLink | None:
@@ -199,3 +216,27 @@ class AvatarEngine:
             if self.state != "running" or self.port is None:
                 return None
             return AvatarLink(f"http://127.0.0.1:{self.port}/api/avatar", self.token_file, transport=self.transport)
+
+
+class MisconfiguredEngine:
+    """Stands in when HYDE_AVATAR_* points at something missing: the panel says why, Hyde keeps working."""
+
+    def __init__(self, detail: str, engine: str = "numbered"):
+        self.detail = detail[:300]
+        self.engine = engine
+
+    def _status(self) -> dict:
+        name = "numbered" if self.engine == "numbered" else Path(self.engine).stem
+        return {"state": "failed", "engine": name, "reason": "engine_misconfigured", "detail": self.detail}
+
+    def status(self) -> dict:
+        return self._status()
+
+    def start(self, choice: str | None = None) -> dict:
+        return self._status()
+
+    def stop(self) -> dict:
+        return self._status()
+
+    def link(self) -> None:
+        return None

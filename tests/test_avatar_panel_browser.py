@@ -65,3 +65,34 @@ def test_panel_shows_warming_until_ready_and_offers_the_numbered_fallback():
         assert actions == [{"action": "stop"}, {"action": "start", "engine": "numbered"}]
         playwright.expect(choice).to_have_value("numbered")
         browser.close()
+
+
+def test_panel_says_why_the_engine_is_off():
+    detail = "The avatar engine folder does not exist."
+    with playwright.sync_playwright() as agent:
+        browser = agent.chromium.launch(channel="chrome", headless=True, args=["--mute-audio"])
+        page = browser.new_page()
+
+        def handle(route):
+            url = urlsplit(route.request.url)
+            if url.netloc != "127.0.0.1:17932":
+                return route.abort()
+            if url.path == "/api/session":
+                return route.fulfill(json={
+                    "name": "Synthetic demo", "enabled": True, "demo_setup": {"state": "ready"},
+                    "voice": {"enabled": False, "profiles": [], "voice_profile": "default", "acknowledge": True},
+                    "avatar": {"enabled": True, "engine": {"state": "failed", "engine": "avatar_ditto",
+                                                           "reason": "engine_misconfigured", "detail": detail}},
+                })
+            assets = {"/": "index.html", "/static/app.js": "app.js", "/static/voice.js": "voice.js",
+                      "/static/avatar.js": "avatar.js", "/static/app.css": "app.css"}
+            if url.path in assets:
+                return route.fulfill(path=STATIC / assets[url.path])
+            return route.fulfill(status=404)
+
+        page.route("**/*", handle)
+        page.goto(ORIGIN)
+        state = page.locator("#avatar-engine-state")
+        playwright.expect(state).to_have_text("El motor no arrancó (la configuración apunta a algo que no existe)")
+        playwright.expect(state).to_have_attribute("title", detail)
+        browser.close()

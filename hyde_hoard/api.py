@@ -3,6 +3,7 @@
 import asyncio
 from hmac import compare_digest
 import json
+import os
 from pathlib import Path
 from secrets import token_urlsafe
 from typing import Any, Literal
@@ -16,7 +17,7 @@ from pydantic import Field, ValidationError
 
 from . import DEFAULT_PORT, SERVICE, __version__, display_name, manifest_path
 from .avatar import AvatarLink
-from .avatar_engine import AvatarEngine
+from .avatar_engine import AvatarEngine, MisconfiguredEngine
 from .clients import DorianTools
 from .conversation import Audit, Conversation, TurnTiming
 from .demo import style_demo
@@ -75,8 +76,10 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
     if avatar_engine is None and avatar is None:
         try:
             avatar_engine = AvatarEngine.from_env(data_dir)
-        except ValueError:
-            avatar_engine = None
+        except ValueError as error:
+            # Configured but missing on disk: keep Hyde running and tell the owner why the avatar is off.
+            engine = os.environ.get("HYDE_AVATAR_ENGINE", "").strip() or "numbered"
+            avatar_engine = MisconfiguredEngine(str(error), engine)
     app.state.avatar_engine = avatar_engine
 
     def current_avatar() -> AvatarLink | None:

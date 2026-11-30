@@ -107,7 +107,8 @@ def test_adapter_streams_jpeg_frames_timed_by_source_sample(tmp_path):
                 assert image.startswith(b"\xff\xd8\xff") and len(image) <= 24 * 1024
                 assert jpeg_size(image) == (320, 240)
         done = probe(root)
-        assert done["chunks"] == 23 and done["frames"] == 55  # 12 silent chunks of context first and done["online"] is True and done["n_d"] == -1
+        # 12 silent chunks of context come first, then the audio.
+        assert done["chunks"] == 23 and done["frames"] == 55 and done["online"] is True and done["n_d"] == -1
         assert done["blend_ok"] is True and done["registrations"] == 1
         assert not list((tmp_path / "worker").glob("*.mp4"))
     finally:
@@ -122,7 +123,8 @@ def test_cancel_releases_the_engine_for_the_next_job(tmp_path):
         with remote(engine) as client:
             create(client, "c" * 32, 16000).raise_for_status()
             push_all(client, "c" * 32, tone(16000, 0.6), 16000, 3200)
-            assert create(client, "d" * 32, 16000).status_code == 502  # one job at a time
+            busy = create(client, "d" * 32, 16000)  # one job at a time, and that is not an engine failure
+            assert (busy.status_code, busy.json()["detail"]) == (409, "engine_busy")
             client.delete(f"/avatar/jobs/{'c' * 32}").raise_for_status()
             deadline = time.monotonic() + 10
             while (status := create(client, "e" * 32, 16000).status_code) != 201 and time.monotonic() < deadline:
@@ -137,6 +139,7 @@ def test_unsafe_pickles_fail_the_engine_without_running(tmp_path, mode, marker):
     root, reference = build_root(tmp_path, mode)
     engine, _, state = start(tmp_path, root, reference)
     try:
+        assert "UnpicklingError" in state.pop("detail")
         assert state == {"state": "failed", "engine": "avatar_ditto", "reason": "engine_failed",
                          "choices": ["avatar_ditto", "numbered"]}
         assert engine.process is None and engine.link() is None
@@ -171,3 +174,23 @@ print(json.dumps({{"len": len(one), "chunked_equal": bool(np.allclose(one, many,
     assert abs(result["len"] - 32000) <= 1
     assert result["chunked_equal"] and result["identity"]
     assert result["error"] < 0.02
+
+
+def test_jpeg_frames_always_fit_the_worker_limit(tmp_path):
+    script = tmp_path / "jpeg_check.py"
+    script.write_text(f"""
+import importlib.util, json, cv2, numpy as np
+spec = importlib.util.spec_from_file_location("adapter", {str(ADAPTER)!r})
+adapter = importlib.util.module_from_spec(spec); spec.loader.exec_module(adapter)
+noise = np.random.default_rng(7).integers(0, 256, (1024, 1024, 3), dtype=np.uint8)
+smooth = np.tile(np.linspace(0, 255, 1024, dtype=np.uint8)[None, :, None], (1024, 1, 3))
+result = {{}}
+for name, image in (("noise", noise), ("smooth", smooth)):
+    data = adapter.encode_jpeg(image, 512, 512)
+    decoded = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+    result[name] = [len(data), list(decoded.shape[:2])]
+print(json.dumps(result))
+""", encoding="utf-8")
+    result = json.loads(engine_python(script, cwd=tmp_path).strip().splitlines()[-1])
+    assert result["noise"][0] <= 24 * 1024 and result["smooth"][0] <= 24 * 1024
+    assert result["smooth"][1] == [512, 512]  # a picture that fits keeps the requested size

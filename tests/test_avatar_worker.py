@@ -125,6 +125,7 @@ def test_broken_engine_reports_failure_and_stop_ends_the_process(tmp_path):
     script = tmp_path / "broken_engine.py"
     script.write_text("raise RuntimeError('synthetic failure')\n", encoding="utf-8")
     engine, state = start(tmp_path, str(script))
+    assert "synthetic failure" in state.pop("detail")
     assert state == {"state": "failed", "engine": "broken_engine", "reason": "worker_exited",
                      "choices": ["broken_engine", "numbered"]}
     assert engine.link() is None
@@ -240,7 +241,8 @@ def test_failed_warmup_stops_the_worker(tmp_path):
         assert engine.start()["state"] == "warming"
         process = engine.process
         gate.write_text("fail", encoding="utf-8")
-        assert wait_state(engine, "failed")["reason"] == "engine_failed"
+        failed = wait_state(engine, "failed")
+        assert (failed["reason"], failed["detail"]) == ("engine_failed", "synthetic")
         assert process.poll() is not None and engine.link() is None
     finally:
         engine.stop()
@@ -290,3 +292,19 @@ def test_owner_reads_engine_status_and_picks_the_fallback(tmp_path):
             assert bad.status_code == 422
     finally:
         engine.stop()
+
+
+@pytest.mark.parametrize("variable", ["HYDE_AVATAR_PYTHON", "HYDE_AVATAR_ENGINE_ROOT"])
+def test_missing_engine_on_disk_is_reported_and_speech_continues(tmp_path, monkeypatch, variable):
+    monkeypatch.setenv("HYDE_AVATAR_PYTHON", sys.executable)
+    monkeypatch.setenv(variable, str(tmp_path / "missing"))
+    app = create_synthetic_app(tmp_path)
+    with TestClient(app, base_url="http://127.0.0.1:17964", client=("127.0.0.1", 51000)) as client:
+        status, voice = exchange(client)
+        engine = status["avatar"]["engine"]
+        assert (engine["state"], engine["reason"]) == ("failed", "engine_misconfigured")
+        assert "does not exist" in engine["detail"]
+        assert "avatar_url" not in voice
+        assert record_list(client.get(voice["stream_url"]))[1]["data_base64"] == PCM
+        started = client.post("/api/avatar/engine", headers=OWNER, json={"action": "start"})
+        assert started.status_code == 200 and started.json()["reason"] == "engine_misconfigured"

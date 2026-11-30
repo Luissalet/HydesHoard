@@ -191,13 +191,24 @@ def encode_jpeg(rgb, width: int, height: int) -> bytes | None:
     else:
         crop = w * height // width
         rgb = rgb[(h - crop) // 2:(h - crop) // 2 + crop]
-    small = cv2.resize(rgb, (width, height), interpolation=cv2.INTER_AREA)
-    bgr = cv2.cvtColor(small, cv2.COLOR_RGB2BGR)
-    for quality in (85, 75, 65, 55, 45):
-        ok, data = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, quality])
-        if ok and len(data) <= MAX_JPEG:
-            return data.tobytes()
-    return None
+    bgr = cv2.cvtColor(cv2.resize(rgb, (width, height), interpolation=cv2.INTER_AREA), cv2.COLOR_RGB2BGR)
+    # Detailed portraits at 512 px rarely fit at high quality: lower the quality first, then the size.
+    # Measured: stopping at quality 45 dropped 101 of 264 frames of a painted portrait.
+    while True:
+        for quality in (85, 75, 65, 55, 45, 35, 25):
+            ok, data = cv2.imencode(".jpg", bgr, [cv2.IMWRITE_JPEG_QUALITY, quality])
+            if ok and len(data) <= MAX_JPEG:
+                return data.tobytes()
+        h, w = bgr.shape[:2]
+        if w <= 96 or h <= 64:
+            return None
+        bgr = cv2.resize(bgr, (max(96, w * 4 // 5), max(64, h * 4 // 5)), interpolation=cv2.INTER_AREA)
+
+
+class EngineBusy(RuntimeError):
+    """One job at a time: the worker answers 409 engine_busy instead of an engine failure."""
+
+    avatar_code = "engine_busy"
 
 
 class Runtime:
@@ -316,7 +327,7 @@ class Engine:
         if not reference or not os.path.isfile(reference):
             raise FileNotFoundError("The avatar reference picture is missing")
         if not RUNTIME.busy.acquire(blocking=False):
-            raise RuntimeError("The engine is busy with another job")
+            raise EngineBusy("The engine is busy with another job")
         self.np = np
         self.emit = emit
         self.rate, self.fps = setup["sample_rate"], setup["fps"]

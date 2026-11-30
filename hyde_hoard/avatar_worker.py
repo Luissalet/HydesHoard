@@ -19,6 +19,7 @@ import re
 from struct import pack
 import sys
 import threading
+import traceback
 from time import monotonic
 from zlib import compress, crc32
 
@@ -255,6 +256,7 @@ class Job:
             try:
                 self.engine.push(chunk["offset_samples"], chunk["samples"], pcm, chunk["marks"])
             except Exception:
+                traceback.print_exc()
                 self.cancel("error")
                 raise Failure("engine_failed", 502) from None
             with self.cond:
@@ -274,6 +276,7 @@ class Job:
             try:
                 self.engine.finish()
             except Exception:
+                traceback.print_exc()
                 self.cancel("error")
                 raise Failure("engine_failed", 502) from None
             with self.cond:
@@ -385,7 +388,10 @@ class Worker:
                     self.retired[done] = (now + JOB_TTL, previous.setup, previous.state)
             try:
                 job = Job(setup, self.engine_class, self.reference)
-            except Exception:
+            except Exception as error:
+                if getattr(error, "avatar_code", None) == "engine_busy":
+                    raise Failure("engine_busy", 409) from None  # expected: one job at a time
+                traceback.print_exc()  # the worker log keeps the cause; the client gets a stable code
                 raise Failure("engine_failed", 502) from None
             self.jobs[job_id] = job
             return {"job_id": job_id, "state": job.state}

@@ -9,6 +9,8 @@ const COPY = {
     avatar_starting: "Arrancando motor…", avatar_running: "Motor listo", avatar_failed: "El motor no arrancó",
     avatar_warming: "Calentando el motor… la primera vez en una gráfica puede tardar más de un minuto",
     avatarEngineChoice: "Motor del avatar", avatarChoiceNumbered: "Motor de prueba (fotogramas numerados)",
+    avatarReason_engine_misconfigured: "la configuración apunta a algo que no existe", avatarReason_engine_failed: "falló al cargar",
+    avatarReason_worker_exited: "el proceso se cerró", avatarReason_startup_timeout: "no respondió a tiempo",
     chat: "Conversación", trial: "Ensayo de estilo", audit: "Registro", language: "Idioma", nav: "Secciones",
     demoOnly: "Archivo de demostración", enabled: "Doble activo", disabled: "Doble apagado",
     enable: "Activar", disable: "Apagar", audience: "Audiencia", owner: "Solo para mí", thirdParty: "Terceros",
@@ -90,6 +92,8 @@ const COPY = {
     avatar_starting: "Starting engine…", avatar_running: "Engine ready", avatar_failed: "The engine did not start",
     avatar_warming: "Warming up the engine… the first run on a graphics card can take over a minute",
     avatarEngineChoice: "Avatar engine", avatarChoiceNumbered: "Test engine (numbered frames)",
+    avatarReason_engine_misconfigured: "the configuration points to something missing", avatarReason_engine_failed: "it failed to load",
+    avatarReason_worker_exited: "the process closed", avatarReason_startup_timeout: "it did not answer in time",
     chat: "Conversation", trial: "Style trial", audit: "Activity log", language: "Language", nav: "Sections",
     demoOnly: "Demo archive", enabled: "Double on", disabled: "Double off",
     enable: "Turn on", disable: "Turn off", audience: "Audience", owner: "Just me", thirdParty: "Third parties",
@@ -259,7 +263,11 @@ function refreshSwitch() {
   $("avatar-engine-choice").hidden = !engine || choices.length < 2;
   if (engine) {
     const running = engine.state === "running" || engine.state === "warming";
-    $("avatar-engine-state").textContent = tr(state.avatarBusy ? "avatar_starting" : `avatar_${engine.state}`);
+    const reason = engine.state === "failed" && engine.reason ? COPY[state.lang][`avatarReason_${engine.reason}`] : "";
+    $("avatar-engine-state").textContent = tr(state.avatarBusy ? "avatar_starting" : `avatar_${engine.state}`)
+      + (reason && !state.avatarBusy ? ` (${reason})` : "");
+    // The technical cause (missing file, import error) stays one hover away for the owner.
+    $("avatar-engine-state").title = engine.state === "failed" ? engine.detail || "" : "";
     $("avatar-engine").textContent = tr(running ? "avatarStop" : "avatarStart");
     $("avatar-engine").disabled = state.avatarBusy;
     const select = $("avatar-engine-choice");
