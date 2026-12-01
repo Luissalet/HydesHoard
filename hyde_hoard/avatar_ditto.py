@@ -31,6 +31,7 @@ WINDOW = 10 * 640 + 80  # samples per chunk (6 480)
 MAX_JPEG = 24 * 1024
 IDLE_SIDE = 512        # resting loop: square frames, shown while the avatar is not speaking
 IDLE_SECONDS = 6
+IDLE_SETTLE_FRAMES = 10  # skip the first 400 ms of generated motion
 # Speech is turned into features only this far ahead of the frames already drawn. The voice arrives about four
 # times faster than it plays; processing all of it at once held the shared card while the first frames waited
 # (measured: first frame about 0.9 s later). Keeping a steady lead spreads that work along the reply.
@@ -394,37 +395,39 @@ class Runtime:
             self._rehearse(sdk, str(reference), np)
 
     def _rehearse(self, sdk, reference, np) -> None:
-        """Run one silent job through the whole pipeline while warming, frames discarded.
+        """Run one silent job through the whole pipeline while warming and capture the resting loop.
 
         The first job on a fresh process tunes the GPU kernels for every shape it meets; measured in Hyde that
         took the job's creation past the 12 s Hyde waits for it, and the reply played without its picture."""
         settings = self.tuning
-        idle, step, count = [], settings["every"], [0]
+        idle, step, number = [], settings["every"], 0
 
         def keep(rgb):
-            # The silent job's frames are the avatar at rest (it blinks and breathes): keep a few seconds of them
-            # at the speaking frame rate, so the page can loop them while the avatar is not talking.
-            number, count[0] = count[0], count[0] + 1
-            if number % step == 0 and len(idle) < IDLE_SECONDS * DITTO_FPS // step:
+            nonlocal number
+            offset = number - IDLE_SETTLE_FRAMES
+            number += 1
+            if 0 <= offset < IDLE_SECONDS * DITTO_FPS and offset % step == 0:
                 image = encode_jpeg(rgb, IDLE_SIDE, IDLE_SIDE)
                 if image is not None:
                     idle.append(image)
 
         FrameSink.target = keep
-        sdk.setup(reference, str(Path.cwd() / "avatar-frames.unused.mp4"), online_mode=True,
-                  max_size=settings["size"], sampling_timesteps=settings["steps"])
-        sdk.setup_Nd(N_d=-1, fade_in=-1, fade_out=-1, ctrl_info={})
-        context = (sdk.audio2motion.valid_clip_len - sdk.audio2motion.overlap_v2) * (DITTO_RATE // DITTO_FPS)
-        audio = np.zeros(LEAD + max(0, context) + (IDLE_SECONDS + 3) * DITTO_RATE, dtype=np.float32)
-        position = 0
-        while position < len(audio):
-            chunk = audio[position:position + WINDOW]
-            if len(chunk) < WINDOW:
-                chunk = np.pad(chunk, (0, WINDOW - len(chunk)))
-            sdk.run_chunk(chunk, (3, 5, 2))
-            position += HOP
-        sdk.close()
-        FrameSink.target = None
+        try:
+            sdk.setup(reference, str(Path.cwd() / "avatar-frames.unused.mp4"), online_mode=True,
+                      max_size=settings["size"], sampling_timesteps=settings["steps"])
+            sdk.setup_Nd(N_d=-1, fade_in=-1, fade_out=-1, ctrl_info={})
+            context = (sdk.audio2motion.valid_clip_len - sdk.audio2motion.overlap_v2) * (DITTO_RATE // DITTO_FPS)
+            audio = np.zeros(LEAD + max(0, context) + (IDLE_SECONDS + 3) * DITTO_RATE, dtype=np.float32)
+            position = 0
+            while position < len(audio):
+                chunk = audio[position:position + WINDOW]
+                if len(chunk) < WINDOW:
+                    chunk = np.pad(chunk, (0, WINDOW - len(chunk)))
+                sdk.run_chunk(chunk, (3, 5, 2))
+                position += HOP
+            sdk.close()
+        finally:
+            FrameSink.target = None
         if sdk.worker_exception is not None:
             raise RuntimeError("The engine pipeline failed while warming") from sdk.worker_exception
         self.idle = idle
