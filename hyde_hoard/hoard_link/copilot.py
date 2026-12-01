@@ -87,6 +87,25 @@ class CopilotClient:
                 yield line.decode("utf-8")
 
 
+def copilot_info(app_id, app_name, space_id, base):
+    """Describe the published endpoint for either HTTP transport."""
+    from ipaddress import ip_address
+    from urllib.parse import urlsplit
+
+    destination = "unknown"
+    if base:
+        host = urlsplit(base).hostname
+        try:
+            local = ip_address(host).is_loopback
+        except ValueError:
+            local = host in ("localhost", "localhost.")
+        destination = "pc" if local else "remote"
+    return {"app_id": app_id, "app_name": app_name or app_id, "data_space_id": space_id,
+            "panel_url": "/api/copilot/panel.js", "server": "/", "tool_server_id": app_id,
+            "settings_url": base + "/studio/settings" if base else None,
+            "destination": destination}
+
+
 def make_copilot_router(app_id, data_dir, *, faustus_urls=None, token=None, app_name=None):
     """Mount a thin local relay; all panel/chat/agent behavior stays in Faustus.
 
@@ -178,23 +197,8 @@ def make_copilot_router(app_id, data_dir, *, faustus_urls=None, token=None, app_
     @router.get("/info")
     async def info(recheck: bool = False):
         """Return the published destination, or probe again on an explicit recheck."""
-        from ipaddress import ip_address
-        from urllib.parse import urlsplit
-
         target = await locate(recheck=True) if recheck else selected
-        base = target["url"] if target else None
-        destination = "unknown"
-        if base:
-            host = urlsplit(base).hostname
-            try:
-                local = ip_address(host).is_loopback
-            except ValueError:
-                local = host in ("localhost", "localhost.")
-            destination = "pc" if local else "remote"
-        return {"app_id": app_id, "app_name": app_name or app_id, "data_space_id": space_id,
-                "panel_url": "/api/copilot/panel.js", "server": "/", "tool_server_id": app_id,
-                "settings_url": base + "/studio/settings" if base else None,
-                "destination": destination}
+        return copilot_info(app_id, app_name, space_id, target["url"] if target else None)
 
     @router.get("/panel.js")
     async def panel():
