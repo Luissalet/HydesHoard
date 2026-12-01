@@ -198,16 +198,18 @@ const node = (tag, text, className) => {
 };
 
 // The avatar at rest (blinking, breathing) replaces the waiting picture while the engine runs.
+// Each run of the engine gets its own request: a reply that arrives after the engine stopped, or from an
+// earlier run, is dropped whatever it carries.
 let idleFor = null;
+let idleRequest = 0;
 function syncIdleLoop(engine) {
   const key = engine?.state === "running" ? `${engine.engine}:${engine.warm_seconds ?? ""}` : null;
   if (key === idleFor) return;
   idleFor = key;
-  if (!key) {
-    avatarPanel.setIdle(null);
-    return;
-  }
-  api("/api/avatar/idle").then((loop) => { if (idleFor === key) avatarPanel.setIdle(loop); }).catch(() => {});
+  const request = ++idleRequest;
+  avatarPanel.setIdle(null);
+  if (!key) return;
+  api("/api/avatar/idle").then((loop) => { if (request === idleRequest) avatarPanel.setIdle(loop); }).catch(() => {});
 }
 
 async function api(path, method = "GET", body) {

@@ -96,3 +96,56 @@ def test_panel_says_why_the_engine_is_off():
         playwright.expect(state).to_have_text("El motor no arrancó (la configuración apunta a algo que no existe)")
         playwright.expect(state).to_have_attribute("title", detail)
         browser.close()
+
+
+def test_a_late_resting_loop_from_an_earlier_run_never_replaces_the_current_one():
+    """Stop and start the same engine (same warm-up time): the first run's loop answers last and is dropped."""
+    running = {"state": "running", "warm_seconds": 2.1, **ENGINE}
+    loops = {1: {"format": "jpeg", "frame_ms": 80, "frames": ["/9j/OLD1"]},
+             2: {"format": "jpeg", "frame_ms": 80, "frames": ["/9j/NEW2"]}}
+    with playwright.sync_playwright() as agent:
+        browser = agent.chromium.launch(channel="chrome", headless=True, args=["--mute-audio"])
+        page = browser.new_page()
+        held = []
+
+        def handle(route):
+            url = urlsplit(route.request.url)
+            if url.netloc != "127.0.0.1:17932":
+                return route.abort()
+            if url.path == "/api/session":
+                return route.fulfill(json={
+                    "name": "Synthetic demo", "enabled": True, "demo_setup": {"state": "ready"},
+                    "voice": {"enabled": False, "profiles": [], "voice_profile": "default", "acknowledge": True},
+                    "avatar": {"enabled": True, "engine": running},
+                })
+            if url.path == "/api/avatar/idle":
+                held.append(route)  # answered later, in reverse order
+                return None
+            if url.path == "/api/avatar/engine" and route.request.method == "POST":
+                body = route.request.post_data_json
+                return route.fulfill(json={"state": "stopped", **ENGINE} if body["action"] == "stop" else running)
+            assets = {"/": "index.html", "/static/app.js": "app.js", "/static/voice.js": "voice.js",
+                      "/static/avatar.js": "avatar.js", "/static/app.css": "app.css"}
+            if url.path in assets:
+                return route.fulfill(path=STATIC / assets[url.path])
+            return route.fulfill(status=404)
+
+        page.route("**/*", handle)
+        page.goto(ORIGIN)
+        button = page.locator("#avatar-engine")
+        playwright.expect(button).to_have_text("Apagar avatar")
+        page.wait_for_function("1", timeout=2000)
+        assert len(held) == 1
+        button.click()
+        playwright.expect(button).to_have_text("Encender avatar")
+        button.click()
+        playwright.expect(button).to_have_text("Apagar avatar")
+        page.wait_for_timeout(300)
+        assert len(held) == 2
+        held[1].fulfill(json=loops[2])
+        frame = page.locator("#avatar-frame")
+        playwright.expect(frame).to_have_attribute("src", "data:image/jpeg;base64,/9j/NEW2")
+        held[0].fulfill(json=loops[1])
+        page.wait_for_timeout(400)
+        playwright.expect(frame).to_have_attribute("src", "data:image/jpeg;base64,/9j/NEW2")
+        browser.close()

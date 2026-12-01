@@ -1,6 +1,7 @@
 """Mirror scheduled speech input to an optional local avatar worker."""
 
 import asyncio
+from base64 import b64decode
 from contextlib import suppress
 import json
 import os
@@ -20,6 +21,8 @@ _ENGINE_EVENTS = ("start", "audio", "end")
 FRAME_SIDE = 512
 _MAX_IDLE_FRAMES = 150
 _BASE64 = re.compile(r"[A-Za-z0-9+/]+=*")
+_MAX_IMAGE_BYTES = 24 * 1024  # the worker's frame limit
+_SIGNATURES = {"png": b"\x89PNG\r\n\x1a\n", "jpeg": b"\xff\xd8\xff"}
 
 
 class AvatarLink:
@@ -66,10 +69,18 @@ class AvatarLink:
             return None
         frames, frame_ms = data.get("frames"), data.get("frame_ms")
         if (type(frame_ms) is not int or not 40 <= frame_ms <= 200 or not isinstance(frames, list)
-                or not 1 <= len(frames) <= _MAX_IDLE_FRAMES
-                or not all(isinstance(item, str) and 0 < len(item) <= _MAX_FRAME_LINE and _BASE64.fullmatch(item)
-                           for item in frames)):
+                or not 1 <= len(frames) <= _MAX_IDLE_FRAMES):
             return None
+        signature = _SIGNATURES[data["format"]]
+        for item in frames:  # the same checks the worker applies to every frame, after decoding
+            if not isinstance(item, str) or not 0 < len(item) <= _MAX_FRAME_LINE or not _BASE64.fullmatch(item):
+                return None
+            try:
+                image = b64decode(item, validate=True)
+            except (ValueError, TypeError):
+                return None
+            if not 0 < len(image) <= _MAX_IMAGE_BYTES or not image.startswith(signature):
+                return None
         return {"format": data["format"], "frame_ms": frame_ms, "frames": frames}
 
 

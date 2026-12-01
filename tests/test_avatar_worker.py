@@ -402,7 +402,12 @@ def test_owner_gets_the_resting_loop_through_hyde(tmp_path):
         for bad in ({"format": "gif", "frame_ms": 80, "frames": ["/9j/AAAA"]},
                     {"format": "jpeg", "frame_ms": 500, "frames": ["/9j/AAAA"]},
                     {"format": "jpeg", "frame_ms": 80, "frames": ["not base64!"]},
-                    {"format": "jpeg", "frame_ms": 80, "frames": []}):
+                    {"format": "jpeg", "frame_ms": 80, "frames": []},
+                    {"format": "jpeg", "frame_ms": 80, "frames": ["AAAA"]},  # not a JPEG
+                    {"format": "png", "frame_ms": 80, "frames": ["/9j/AAAA"]},  # JPEG called PNG
+                    {"format": "jpeg", "frame_ms": 80, "frames": ["/9j/A"]},  # broken base64
+                    {"format": "jpeg", "frame_ms": 80,  # one byte over the worker's frame limit
+                     "frames": [base64.b64encode(b"\xff\xd8\xff" + b"x" * (24 * 1024 - 2)).decode()]}):
             replies["loop"] = bad
             assert client.get("/api/avatar/idle").status_code == 404, bad
     with TestClient(create_synthetic_app(tmp_path), base_url="http://127.0.0.1:17964",
