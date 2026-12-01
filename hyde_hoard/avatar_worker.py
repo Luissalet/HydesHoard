@@ -35,6 +35,7 @@ JPEG_MAX_RATIO = 3
 MAX_BODY = 256 * 1024
 JOB_TTL = 120
 STREAM_IDLE = 15
+STREAM_WRITE_TIMEOUT = 15
 SIGNATURES = {"png": b"\x89PNG\r\n\x1a\n", "jpeg": b"\xff\xd8\xff"}
 _ID = re.compile(r"[a-zA-Z0-9_-]{1,64}")
 _JOB = re.compile(r"[0-9a-f]{32}")
@@ -309,10 +310,16 @@ class Job:
                 self.wake()
                 return {"state": self.state}
 
-    def stream(self, write) -> None:
+    def stream(self, write, *, start_response=None) -> None:
         cursor = 0
         playback_id = self.setup["playback_id"]
+        with self.cond:
+            if self.streaming:
+                raise Failure("stream_in_use", 409)
+            self.streaming = True
         try:
+            if start_response is not None:
+                start_response()
             write(line({"type": "start", "playback_id": playback_id, "format": self.format,
                         "sample_rate": self.setup["sample_rate"], "fps": self.setup["fps"]}))
             while True:
@@ -334,10 +341,12 @@ class Job:
                     return
         finally:
             with self.cond:
-                self.streaming = False
                 still_open = self.state in _OPEN
+                if still_open:
+                    self._close("cancelled")
+                self.streaming = False
             if still_open:
-                self.cancel()
+                self._stop_engine()
 
 
 class Worker:
@@ -501,22 +510,20 @@ def make_handler(worker: Worker, engine_name: str):
                 raise Failure("invalid_json", 422) from None
 
         def frames(self, job: Job) -> None:
-            with job.cond:
-                if job.streaming:
-                    raise Failure("stream_in_use", 409)
-                job.streaming = True
-            self.send_response(200)
-            self.send_header("Content-Type", "application/x-ndjson")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Connection", "close")
-            self.end_headers()
+            def start_response() -> None:
+                self.connection.settimeout(STREAM_WRITE_TIMEOUT)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/x-ndjson")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Connection", "close")
+                self.end_headers()
 
             def write(data: bytes) -> None:
                 self.wfile.write(data)
                 self.wfile.flush()
 
             try:
-                job.stream(write)
+                job.stream(write, start_response=start_response)
             except OSError:
                 pass
 
