@@ -279,3 +279,81 @@ def check_resting_loop(avatar, failure_status=None):
             assert engine_requests == []
         finally:
             browser.close()
+
+
+@pytest.mark.parametrize("source", ["stage_stuck", "worker_exited", "session"])
+def test_a_ready_panel_observes_later_engine_failure_and_removes_idle(source):
+    running = {"state": "running", **ENGINE}
+    failed = {"state": "failed", "reason": "engine_failed", "detail": "stage_stuck", **ENGINE}
+    if source == "worker_exited":
+        failed = {"state": "failed", "reason": "worker_exited", **ENGINE}
+    assets = {"/": "index.html", "/static/app.js": "app.js", "/static/voice.js": "voice.js",
+              "/static/avatar.js": "avatar.js", "/static/app.css": "app.css"}
+    with playwright.sync_playwright() as agent:
+        browser = agent.chromium.launch(channel="chrome", headless=True, args=["--mute-audio", "--disable-gpu"])
+        try:
+            page = browser.new_page(locale="es-ES")
+            jpeg = page.evaluate("""() => {
+                const image = document.createElement('canvas');
+                image.width = image.height = 8;
+                image.getContext('2d').fillRect(0, 0, 8, 8);
+                return image.toDataURL('image/jpeg').split(',')[1];
+            }""")
+            session_reads, polls, actions = [], [], []
+
+            def handle(route):
+                url = urlsplit(route.request.url)
+                if url.netloc != "127.0.0.1:17932":
+                    return route.abort()
+                if url.path == "/api/session":
+                    session_reads.append(1)
+                    engine = failed if source == "session" and len(session_reads) > 1 else running
+                    return route.fulfill(json={
+                        "name": "Synthetic demo", "enabled": True, "demo_setup": {"state": "ready"},
+                        "voice": {"enabled": False, "profiles": [], "voice_profile": "default", "acknowledge": True},
+                        "avatar": {"enabled": True, "engine": engine},
+                    })
+                if url.path == "/api/reply":
+                    return route.fulfill(status=503, json={"code": "persona_unavailable"})
+                if url.path == "/api/avatar/idle":
+                    return route.fulfill(json={"format": "jpeg", "frame_ms": 80, "frames": [jpeg]})
+                if url.path == "/api/avatar/engine":
+                    if route.request.method == "GET":
+                        polls.append(1)
+                        return route.fulfill(json=running if source == "session" else failed)
+                    actions.append(route.request.post_data_json)
+                    return route.fulfill(json=running)
+                if url.path in assets:
+                    return route.fulfill(path=STATIC / assets[url.path])
+                return route.fulfill(status=404)
+
+            page.route("**/*", handle)
+            page.goto(ORIGIN)
+            panel = page.locator("#avatar-engine-state")
+            button = page.locator("#avatar-engine")
+            frame = page.locator("#avatar-frame")
+            playwright.expect(panel).to_have_text("Motor listo")
+            page.wait_for_function("document.querySelector('#avatar-frame').naturalWidth === 8")
+            if source == "session":
+                page.locator("#message").fill("Pregunta sintética")
+                with page.expect_response(ORIGIN + "/api/session"):
+                    page.locator("#send").click()
+                playwright.expect(page.locator("#chat-status")).to_have_attribute("data-key", "persona_unavailable")
+                playwright.expect(page.locator("#message")).to_have_value("Pregunta sintética")
+                assert len(session_reads) == 2
+
+            reason = "el proceso se cerró" if source == "worker_exited" else "una etapa dejó de responder"
+            playwright.expect(panel).to_have_text(f"El motor ha fallado ({reason})", timeout=12_000)
+            if source != "worker_exited":
+                playwright.expect(panel).to_have_attribute("title", "stage_stuck")
+            playwright.expect(frame).to_be_hidden()
+            playwright.expect(page.locator("#avatar-waiting")).to_be_visible()
+            playwright.expect(button).to_have_text("Encender avatar")
+            playwright.expect(button).to_be_enabled()
+            if source != "session":
+                assert polls
+            button.click()
+            assert actions == [{"action": "start", "engine": "primary"}]
+            playwright.expect(panel).to_have_text("Motor listo")
+        finally:
+            browser.close()
