@@ -9,7 +9,7 @@ Hyde es una aplicación local de navegador para probar un doble digital por escr
 ## Qué hace
 
 - **Conversación.** La persona titular activa las respuestas en el navegador y elige entre **Solo para mí** y **Terceros**. Hyde lee la ficha autorizada para ese público y la comprueba de nuevo antes de entregar la respuesta. Identifica las opiniones y las inferencias e incluye un aviso de doble digital en las respuestas para terceros.
-- **Dictado y lectura en voz alta.** Escribe o pulsa **Dictar con el micrófono** y termina la grabación para transcribirla en la caja del mensaje. Si la caja estaba vacía, se envía automáticamente. Activa **Leer respuestas en voz alta** para oír las respuestas a medida que se genera el audio. **Parar voz** corta la reproducción. Hyde recuerda el ajuste y el perfil elegido.
+- **Dictado y lectura en voz alta.** Escribe o pulsa **Dictar con el micrófono** y termina la grabación para transcribirla en la caja del mensaje. Hyde envía la transcripción automáticamente si la caja sigue vacía, el público y el idioma no han cambiado y el texto cabe. Ante un HTTP 503 con `transcription_retry`, Hyde avisa y reintenta la misma grabación una vez si el doble sigue activo. Si no puede transcribirla, puedes volver a dictar o escribir. Activa **Leer respuestas en voz alta** para oír las respuestas a medida que se genera el audio. **Parar voz** corta la reproducción. Hyde recuerda el ajuste y el perfil elegido.
 - **Aviso y acuse.** La voz de serie se presenta a terceros mientras Hyde prepara la respuesta. En **Solo para mí**, Hyde dice «Un momento» al recibir la pregunta. Puedes desactivar ese acuse en **Configurar perfil de voz**.
 - **Recuerdos con citas.** Hyde relaciona las preguntas en lenguaje natural con los recuerdos documentados y puede presentarse con hasta tres extractos. Las respuestas sobre recuerdos citan literalmente las pruebas autorizadas para ese público, incluidas las declaraciones que la persona titular comparte con terceros. Las referencias se consultan en **Citas de recuerdos**. Si faltan pruebas, Hyde dice que no lo recuerda.
 - **Registro de actividad.** La persona titular puede consultar las respuestas entregadas, el público al que iban dirigidas, la revisión de la ficha, las referencias y los tiempos por etapa. El registro guarda la respuesta sin copiar la petición escrita ni la ficha completa.
@@ -17,15 +17,15 @@ Hyde es una aplicación local de navegador para probar un doble digital por escr
 
 ## Límites
 
-- Las conversaciones solo usan el archivo de demostración. Necesitan una credencial de la ficha con permiso para el público seleccionado y acceso al modelo común a través de Hoard Hub. El interruptor de conversación empieza apagado en cada arranque.
+- Las conversaciones solo usan el archivo de demostración. Necesitan una credencial de la ficha con permiso para el público seleccionado y acceso al modelo común a través del Hub local. El interruptor de conversación empieza apagado en cada arranque.
 - La voz de serie lee el aviso de doble digital a terceros. Los perfiles autorizados se limitan a **Solo para mí** hasta que la síntesis entregue una marca de agua detectable y metadatos de origen sintético. Las respuestas escritas siguen disponibles si falla la voz.
-- Las evaluaciones a ciegas usan pares sintéticos escritos de forma independiente. Se guardan en memoria y pueden hacerse con la conversación apagada. Las respuestas entregadas se añaden al registro de actividad.
+- Las evaluaciones a ciegas usan pares sintéticos escritos de forma independiente. Se guardan en memoria y pueden hacerse con la conversación apagada. El registro de respuestas entregadas es de solo adición.
 
 ## Arrancar
 
-Abre **Hyde's Hoard** desde Hoard Hub. La dirección local predeterminada es `http://127.0.0.1:5254`.
+Abre **Hyde's Hoard** desde el Hub local. La dirección local predeterminada es `http://127.0.0.1:5254`.
 
-Arranca **Dorian Demo** desde el Hub y pulsa **Preparar la demostración** en Hyde. Puedes activar el doble antes o después de preparar la ficha. Si había un mensaje pendiente, Hyde lo reintenta al terminar. Para retirar el acceso que creó Hyde, abre **Ajustes de demostración** y pulsa **Deshacer la preparación de la demostración**. Los ejemplos sintéticos se conservan en el archivo.
+Arranca el archivo de demostración desde el Hub local y pulsa **Preparar la demostración** en Hyde. Puedes activar el doble antes o después de preparar la ficha. Si había un mensaje pendiente, Hyde lo reintenta al terminar. Para retirar el acceso que creó Hyde, abre **Ajustes de demostración** y pulsa **Deshacer la preparación de la demostración**. Los ejemplos sintéticos se conservan en el archivo.
 
 Para desarrollar desde el código fuente con Python 3.11 o posterior:
 
@@ -35,15 +35,15 @@ python -m venv .venv
 .venv\Scripts\python -m hyde_hoard --no-browser
 ```
 
-La preparación usa `HYDE_DORIAN_DEMO_URL`, que apunta por defecto a `http://127.0.0.1:18743`. Hyde guarda la credencial que crea en `<data_dir>/dorian-credential.json` y la renueva antes de que caduque mientras Dorian siga permitiendo el acceso. En desarrollo y pruebas se puede indicar `HYDE_DORIAN_CREDENTIAL_FILE` con una `url` de bucle local y un `token`. Ese fichero tiene prioridad y sus permisos quedan a cargo de quien lo configuró. La concesión requiere `persona.owner.read` para **Solo para mí** y `persona.third_party.read` para **Terceros**.
+La preparación usa `HYDE_DORIAN_DEMO_URL`, que apunta por defecto a `http://127.0.0.1:18743`. Hyde guarda la credencial que crea en `<data_dir>/dorian-credential.json` y comprueba su caducidad al usarla. Hyde puede renovarla si el archivo de demostración sigue autorizando el acceso. En desarrollo y pruebas se puede indicar `HYDE_DORIAN_CREDENTIAL_FILE` con una `url` de bucle local y un `token`. Ese fichero tiene prioridad cuando existe. Sus permisos quedan a cargo de quien lo configuró. La concesión requiere `persona.owner.read` para **Solo para mí** y `persona.third_party.read` para **Terceros**.
 
 Hyde usa el modelo común a través del Hub local y se autentica con la credencial de la propia aplicación. Configura `HOARD_HUB_URL` si el Hub usa otra dirección local. Si el fichero de credencial de demostración configurado no existe, Hyde avisa y permite preparar la demostración desde la página.
 
-La voz usa el servicio local configurado en `CYRANO_URL`. La conversación empieza con **Voz → Por defecto**. Para usar **Mi voz**, autoriza la aplicación `hyde` al crear el perfil en Boltagon. Copia las credenciales, pégalas en **Configurar perfil de voz** y pulsa **Guardar perfil**. Después elige **Mi voz**. Si el perfil deja de estar disponible, Hyde usa la voz por defecto y muestra un aviso. Si la respuesta ya está sonando, la voz por defecto se aplica al siguiente turno.
+La voz usa el servicio local configurado en `CYRANO_URL`. El perfil inicial es **Voz → Por defecto**. Hyde conserva tu selección. Para usar **Mi voz**, autoriza la aplicación `hyde` al crear el perfil y exporta su permiso en JSON. Abre **Configurar perfil de voz**, pulsa **Importar archivo…** y elige el fichero (hasta 64 KiB). Hyde encuentra el permiso para `hyde` y lo guarda sin mostrar la clave. También puedes pegar el permiso y pulsar **Guardar perfil**. Cuando Hyde confirme que ha guardado el perfil, elige **Mi voz**. Si el perfil deja de estar disponible antes de que Hyde reenvíe el primer bloque PCM, Hyde avisa y puede usar la voz por defecto en esa respuesta. Si ya ha reenviado algún bloque PCM, avisa de la interrupción y cierra ese flujo de audio. El siguiente turno puede usar la voz por defecto.
 
 La carpeta predeterminada de datos es `data/`. Usa `--port` y `--data-dir` para arrancar con otro puerto y otra carpeta.
 
-## Conexión con Faustus y Hoard Hub
+## Conexión para agentes
 
 El manifiesto registra la aplicación como `hyde`. Su puente MCP por stdio, `mcp_server.py`, se conecta a una instancia en marcha mediante `HYDE_URL` y `HYDE_TOKEN_FILE` (normalmente `<data>/mcp-token`).
 
@@ -56,7 +56,7 @@ El manifiesto registra la aplicación como `hyde`. Su puente MCP por stdio, `mcp
 | `hyde_trial_read` | Consulta la evaluación a ciegas o el resultado revelado tras el envío de las puntuaciones. |
 | `hyde_trial_undo` | Descarta una evaluación con su token para deshacerla. |
 
-La persona titular controla el interruptor, consulta la actividad y envía las puntuaciones en el navegador. Consulta los contratos para agentes en [FAUSTUS.md](FAUSTUS.md).
+La persona titular controla el interruptor, consulta la actividad y envía las puntuaciones en el navegador. Consulta el [contrato para agentes](FAUSTUS.md).
 
 ## Estructura del proyecto
 
@@ -69,6 +69,26 @@ La persona titular controla el interruptor, consulta la actividad y envía las p
 
 ## Panel opcional del avatar
 
-La conversación del propietario puede mostrar fotogramas sincronizados con el audio existente. Activa HYDE_AVATAR_ENABLED=1 y configura HYDE_AVATAR_URL con el prefijo del relé (http://127.0.0.1:<puerto-hub>/api/apps/<id-avatar>/stream/avatar). Para el doble aislado se admite un /api/avatar de bucle local. HYDE_AVATAR_TOKEN_FILE permite indicar su credencial. Por defecto se usa el token de la aplicación. El panel está oculto hasta que se configura. Ante un retraso o fallo del vídeo, la imagen de espera conserva su sitio y siguen el texto y la voz. Las pruebas usan audio sintético.
+Con el avatar configurado, en **Solo para mí** aparece un recuadro cuadrado junto a la conversación. En pantallas estrechas queda encima. Cuando el motor o el relé ofrece una animación de reposo, el panel la reproduce hacia delante y aplica fundidos de hasta 160 ms en el empalme del bucle y en los cambios entre reposo y habla. En un hueco breve entre bloques de audio se puede mantener el último fotograma de habla hasta 160 ms. Durante un bloque, la muestra de origen y el reloj de salida del audio determinan el fotograma. Si no hay ninguno válido, el panel muestra la animación de reposo o la imagen de espera.
 
-Hyde también puede gestionar el motor. Configura HYDE_AVATAR_PYTHON con el intérprete del entorno del motor y HYDE_AVATAR_ENGINE con un fichero de motor. Hyde lanza `hyde_hoard/avatar_worker.py` con ese intérprete como proceso hijo oculto. El hijo escucha en bucle local, usa un token propio y prioridad baja, y termina con Hyde. En el panel, **Encender avatar** arranca el motor y **Apagar avatar** lo detiene. `hyde_hoard/avatar_ditto.py` es el motor de cabeza parlante (Ditto, modo en línea). Necesita HYDE_AVATAR_ENGINE_ROOT (carpeta con `code` y `checkpoints`), HYDE_AVATAR_REFERENCE (el retrato) y HYDE_AVATAR_GPU (índice de la tarjeta en orden PCI o su UUID). Carga los modelos en segundo plano, y el panel muestra **Calentando el motor** hasta que está listo. La primera vez en una tarjeta nueva compila kernels y puede tardar más de un minuto. El adaptador fuerza cargas con `weights_only`, abre el pickle de configuración con un deserializador que solo admite numpy, rechaza conexiones salientes, mantiene los fotogramas en memoria y envía fotogramas JPEG fechados por muestra de origen. Con un motor real configurado, el motor de prueba numerado sigue disponible en el panel como reserva. Algunos pesos auxiliares de detección que usa el motor tienen licencia solo para investigación no comercial. Las pruebas del adaptador usan un doble del pipeline y se ejecutan si HYDE_TEST_ENGINE_PYTHON apunta al intérprete del motor. Si falta el intérprete o la carpeta del motor configurados, el panel indica que el motor está mal configurado y por qué, y el texto y la voz siguen. Un calentamiento fallido muestra su último error. Un segundo trabajo de avatar mientras hay otro en curso recibe 409 `engine_busy`. Los motores que envían JPEG admiten tamaños con los dos lados de al menos 128 px y una proporción dentro de 1:3; el resto recibe 422 `unsupported_frame_size` con un mensaje. Un fotograma que supera el límite de 24 KiB del trabajador se envía con menos calidad y, si no basta, más pequeño y con la misma proporción, de modo que no se pierde ninguno. Un error del motor al cancelar un trabajo queda en el log del trabajador. Ajustes de velocidad del motor real: HYDE_AVATAR_STEPS (pasos de difusión, de 1 a 50, 10 por defecto), HYDE_AVATAR_SIZE (tamaño de trabajo en píxeles, de 256 a 1920, 512 por defecto) y HYDE_AVATAR_EVERY (pinta un fotograma de cada N, de 1 a 3, 2 por defecto; el movimiento se sigue calculando 25 veces por segundo). Medido en una tarjeta de 16 GB, los valores por defecto siguen el ritmo de la voz a 12,5 fotogramas por segundo. Un valor fuera de rango se ignora y queda en el log. Mientras calienta, el motor hace un trabajo en silencio para que la primera respuesta no espere al ajuste de kernels. Con el avatar encendido, la voz de una respuesta espera a su primer fotograma y 0,8 s más (como mucho 12 s; después suena sola), para que imagen y voz empiecen juntas; el acuse suena en el acto. El motor convierte la voz en movimiento solo unos segundos por delante de lo ya dibujado, para que el primer fotograma no espere a toda la respuesta, y envía un fotograma solo si puede mostrarse a tiempo: en una tarjeta que no da abasto, la imagen tiene menos fotogramas en vez de retrasarse respecto a la voz (HYDE_AVATAR_ADAPT=0 lo desactiva y dibuja siempre uno de cada HYDE_AVATAR_EVERY). Una respuesta puede durar hasta 120 segundos.
+Hyde puede ejecutar un motor local de cabeza parlante como proceso oculto en segundo plano. Pulsa **Encender avatar** o **Apagar avatar** en el panel. El motor local de cabeza parlante puede preparar una animación de reposo durante el calentamiento si hay un retrato configurado. El primer calentamiento en una tarjeta nueva puede tardar más de un minuto. Si no se configura ni el motor local ni el relé externo, el panel queda oculto. Si configuras un motor gestionado distinto del numerado, el selector también ofrece el motor numerado.
+
+El panel consulta el estado del motor gestionado durante el arranque, el calentamiento y mientras está en marcha. Si una etapa sigue atascada unos 60 segundos después de detener el trabajo, el trabajador puede indicar `failed` con el detalle `stage_stuck`. Puede recuperarse si la etapa termina antes de que Hyde detecte el fallo. Cuando Hyde detecta el fallo, detiene el trabajador gestionado y el panel muestra **El motor ha fallado**, con la causa si está disponible. Pulsa **Encender avatar** para iniciar otro trabajador. Si falta un fichero o una carpeta, corrige la configuración antes de reiniciar Hyde. Se puede seguir usando el texto y la voz.
+
+| Ajuste | Qué controla |
+| --- | --- |
+| `HYDE_AVATAR_PYTHON` | Intérprete de Python del motor gestionado. |
+| `HYDE_AVATAR_ENGINE` | Fichero Python que implementa el motor, como `hyde_hoard/avatar_ditto.py`. Por defecto usa el motor de prueba numerado. |
+| `HYDE_AVATAR_ENGINE_ROOT` | Carpeta que contiene `code` y `checkpoints` del motor local de cabeza parlante. |
+| `HYDE_AVATAR_REFERENCE` | Retrato que utiliza el motor local. |
+| `HYDE_AVATAR_GPU` | Índice de la tarjeta gráfica en orden PCI o su UUID. |
+| `HYDE_AVATAR_STEPS` | Pasos de difusión, de 1 a 50. Por defecto, 10. |
+| `HYDE_AVATAR_SIZE` | Tamaño de trabajo en píxeles, de 256 a 1920. Por defecto, 512. |
+| `HYDE_AVATAR_EVERY` | Intervalo mínimo entre dibujos, de 1 a 3 fotogramas de movimiento. Por defecto, 2. Con la adaptación desactivada, el intervalo es fijo. El movimiento se calcula a 25 fotogramas por segundo. |
+| `HYDE_AVATAR_ADAPT` | Cadencia adaptativa, activada por defecto (`1`). Usa `0` para mantener la cadencia fija de `HYDE_AVATAR_EVERY`. |
+
+El motor registra los valores de ajuste inválidos y usa los predeterminados. Consulta las licencias de los pesos que instales.
+
+Para usar el relé externo, establece `HYDE_AVATAR_ENABLED=1` y configura `HYDE_AVATAR_URL` con el prefijo del relé local, `http://127.0.0.1:<puerto>/api/apps/<id-avatar>/stream/avatar`. También se admite un endpoint `/api/avatar` de bucle local. Usa `HYDE_AVATAR_TOKEN_FILE` para indicar su credencial. Por defecto Hyde usa la credencial de la aplicación. Un relé habilitado con una URL válida tiene prioridad sobre el motor gestionado.
+
+Con la cadencia adaptativa activada, el motor estima cuándo estarán listos los fotogramas con un margen de antelación. Puede omitir incluso un fotograma de rescate si estima que estaría listo más de 150 ms después de su instante de presentación. Hyde deja 0,8 segundos de margen al motor tras recibir el primer fotograma, dentro de una espera total de hasta 12 segundos. Si el vídeo falla, la respuesta puede seguir reproduciéndose en voz alta junto al texto. El proceso del avatar acepta hasta 120 segundos de audio de voz por trabajo. Un atasco o una cancelación pueden hacer que el vídeo termine antes.
