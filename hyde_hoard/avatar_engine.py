@@ -14,7 +14,7 @@ from .avatar import AvatarLink
 from .hoard_link.atomic import write_bytes_atomic
 
 WORKER = Path(__file__).with_name("avatar_worker.py")
-TUNING_NAMES = ("STEPS", "SIZE", "EVERY")
+TUNING_NAMES = ("STEPS", "SIZE", "EVERY", "ADAPT")
 _FLAGS = (getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
           if os.name == "nt" else 0)
 

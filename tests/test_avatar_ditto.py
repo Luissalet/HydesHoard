@@ -50,7 +50,7 @@ def start(tmp_path, root, reference, tuning=None):
     # Most checks follow every frame at 25 per second; the shipped defaults are checked on their own.
     engine = AvatarEngine(tmp_path / "worker", ENGINE_PYTHON, str(ADAPTER), reference=str(reference),
                           engine_root=str(root), startup_timeout=120,
-                          tuning={"EVERY": "1"} if tuning is None else tuning)
+                          tuning={"EVERY": "1", "ADAPT": "0"} if tuning is None else tuning)
     first = engine.start()
     deadline = time.monotonic() + 180
     state = first
@@ -334,7 +334,7 @@ def test_default_speed_settings_draw_one_frame_in_two_on_the_25_grid(tmp_path):
         assert state["state"] == "running", engine.log_file.read_text(errors="replace")
         with remote(engine) as client:
             health = client.get("/health").json()["engine_state"]
-            assert health["tuning"] == {"steps": 10, "size": 512, "every": 2}
+            assert health["tuning"] == {"steps": 10, "size": 512, "every": 2, "adapt": 1}
             assert create(client, "c" * 32, rate).status_code == 201
             push_all(client, "c" * 32, tone(rate, 2.0), rate, 4800)
             assert client.post(f"/avatar/jobs/{'c' * 32}/input-end", json={}).json() == {"state": "complete"}
@@ -353,7 +353,8 @@ def test_speed_settings_reach_the_engine_and_bad_values_fall_back(tmp_path):
     try:
         assert state["state"] == "running", engine.log_file.read_text(errors="replace")
         with remote(engine) as client:
-            assert client.get("/health").json()["engine_state"]["tuning"] == {"steps": 20, "size": 512, "every": 2}
+            assert client.get("/health").json()["engine_state"]["tuning"] == {"steps": 20, "size": 512, "every": 2,
+                                                                              "adapt": 1}
         log = engine.log_file.read_text(errors="replace")
         assert "AVATAR_SIZE='abc' ignored" in log and "AVATAR_EVERY='9' ignored" in log
     finally:
@@ -381,7 +382,7 @@ def test_frames_keep_their_source_sample_at_any_fps_and_cadence(tmp_path, every)
     """Whole grid of accepted cadences x job fps. A drawn frame shows motion frame g = n * every of the engine's
     25 fps grid, so its sample is that instant; the job's fps only thins frames to one per slot."""
     root, reference = build_root(tmp_path)
-    engine, _, state = start(tmp_path, root, reference, tuning={"EVERY": str(every)})
+    engine, _, state = start(tmp_path, root, reference, tuning={"EVERY": str(every), "ADAPT": "0"})
     rate, step = 24000, 4800
     try:
         assert state["state"] == "running", engine.log_file.read_text(errors="replace")
@@ -431,3 +432,45 @@ def test_warming_records_a_square_resting_loop(tmp_path):
             assert jpeg_dimensions(image) == (512, 512)
     finally:
         engine.stop()
+
+
+def test_cadence_sends_a_frame_only_if_it_can_be_shown_in_time(tmp_path):
+    """The drawing cadence, run in the engine's interpreter on a fake clock: never denser than one in ``every``,
+    the first frames at that rate, a frame skipped when the ones already on their way would make it late, and
+    never more than MAX_STEP motion frames without a picture."""
+    script = tmp_path / "cadence_check.py"
+    script.write_text(f"""
+import importlib.util, json
+spec = importlib.util.spec_from_file_location("adapter", {str(ADAPTER)!r})
+adapter = importlib.util.module_from_spec(spec); spec.loader.exec_module(adapter)
+now = [100.0]
+adapter.time.monotonic = lambda: now[0]
+class Queue:
+    def __init__(self): self.items = []
+    def put(self, item, *a, **k): self.items.append(item)
+state = {{"first": None, "per_frame": 0.08, "margin": 0.3}}
+target = Queue()
+cadence = adapter.Cadence(target, 2, lambda: (state["first"], state["per_frame"], state["margin"]))
+sent = lambda n: [cadence.put(("motion", k)) for k in range(n)] and None
+sent(10)  # before the first frame: one in two
+result = {{"before": [item[1] for item in target.items]}}
+target.items.clear(); cadence.sent.clear()
+state["first"] = now[0]  # first frame drawn now; frame g is shown at first + 0.8 + g / 25
+for k in range(10, 60):  # plenty of time: still one in two
+    cadence.put(("motion", k))
+result["ahead"] = [item[1] for item in target.items]
+target.items.clear(); cadence.sent.clear()
+now[0] += 10.0  # far behind: every frame would be late
+for k in range(60, 80):
+    cadence.put(("motion", k))
+result["behind"] = [item[1] for item in target.items]
+cadence.put(None)
+result["end"] = target.items[-1] is None
+print(json.dumps(result))
+""", encoding="utf-8")
+    result = json.loads(engine_python(script, cwd=tmp_path).strip().splitlines()[-1])
+    assert result["before"] == [0, 2, 4, 6, 8]
+    assert result["ahead"] == list(range(10, 60, 2))
+    behind = result["behind"]
+    assert all(b - a == 4 for a, b in zip(behind, behind[1:]))  # skipped, but never more than MAX_STEP apart
+    assert result["end"]  # the end of the motion always reaches the drawing stages

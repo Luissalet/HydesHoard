@@ -47,7 +47,8 @@ WEIGHTS_DIR = "ditto_pytorch"
 # Speed settings (environment of the engine process, set by Hyde from HYDE_AVATAR_STEPS / _SIZE / _EVERY).
 # Measured on one 16 GB card at 512 px: 50 diffusion steps draw about 9 frames per second, 10 steps about 11;
 # drawing one frame in two (motion still computed at 25 per second) is what keeps up with the voice.
-TUNING = {"steps": (10, 1, 50), "size": (512, 256, 1920), "every": (2, 1, 3)}
+TUNING = {"steps": (10, 1, 50), "size": (512, 256, 1920), "every": (2, 1, 3), "adapt": (1, 0, 1)}
+# adapt=1: draw fewer frames when they would be late (the default); adapt=0: always one in ``every``.
 _LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 _PICKLE_GLOBALS = {
     ("numpy._core.multiarray", "_reconstruct"),
@@ -257,8 +258,8 @@ class Cadence:
     behind the voice (measured: at one in two, a 32 s reply ended 3.8 s late). After MAX_STEP skipped frames one
     is sent anyway, so the face never freezes for long."""
 
-    def __init__(self, target, every: int, clock):
-        self.every, self.clock = every, clock  # clock(): (first frame, seconds per drawn frame, margin in s)
+    def __init__(self, target, every: int, clock, adapt: bool = True):
+        self.every, self.clock, self.adapt = every, clock, adapt  # clock(): (first frame, seconds per drawn frame, margin in s)
         self.count, self.last = 0, None
         self.sent = collections.deque()
         self.put_original = target.put
@@ -269,6 +270,8 @@ class Cadence:
         gap = number - self.last
         if gap < self.every:
             return False
+        if not self.adapt:
+            return True
         first_at, per_frame, margin = self.clock()
         if first_at is None or gap >= MAX_STEP:
             return True
@@ -485,7 +488,8 @@ class Engine:
             self.sdk.setup(str(reference), str(Path.cwd() / "avatar-frames.unused.mp4"), online_mode=True,
                            max_size=settings["size"], sampling_timesteps=settings["steps"])
             queue = self.sdk.warp_f3d_queue
-            self.cadence = Cadence(queue, self.every, lambda: (self.first_at, self.per_frame, self.margin_ms / 1000))
+            self.cadence = Cadence(queue, self.every, lambda: (self.first_at, self.per_frame, self.margin_ms / 1000),
+                                   adapt=bool(settings["adapt"]))
             queue.put = self.cadence.put
             self.sdk.setup_Nd(N_d=-1, fade_in=-1, fade_out=-1, ctrl_info={})
         except BaseException:

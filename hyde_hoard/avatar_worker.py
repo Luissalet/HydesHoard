@@ -369,7 +369,7 @@ class Worker:
         tuning = state.get("tuning")
         if isinstance(tuning, dict):  # the engine's speed settings, shown to the owner as they are in use
             result["tuning"] = {key: value for key, value in tuning.items()
-                                if key in ("steps", "size", "every") and type(value) is int}
+                                if key in ("steps", "size", "every", "adapt") and type(value) is int}
         return result
 
     def idle(self) -> dict:
