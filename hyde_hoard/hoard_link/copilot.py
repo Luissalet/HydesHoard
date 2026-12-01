@@ -116,31 +116,39 @@ def make_copilot_router(app_id, data_dir, *, faustus_urls=None, token=None, app_
         pass
     space_id = space_file.read_text(encoding="utf-8").strip()
     selected = None
+    started_check = completed_check = 0
 
     async def locate(*, recheck=False):
         import asyncio
         import time
         from . import where
 
-        nonlocal selected
-        previous = selected
-        if not recheck and previous and time.monotonic() < previous["until"]:
-            return previous
+        nonlocal selected, started_check, completed_check
+        if not recheck and selected and time.monotonic() < selected["until"]:
+            return selected
+        started_check += 1
+        check = started_check
         # Faustus may have been moved to a Spark by the Hub's "Run on": the placed address is tried after the
         # configured ones (they refuse at once when it is off here). The choice is re-checked every few seconds.
         candidates = await asyncio.to_thread(where.faustus_urls, urls, None, hub=config.hub_url)
+        target = None
         async with httpx.AsyncClient(timeout=3, trust_env=False) as client:
             for base in candidates:
                 try:
                     response = await client.get(base.rstrip("/") + "/api/hoard-copilot/capabilities", headers=headers,
                                                 timeout=3 if base.startswith("http://127.") else 8)
                     if response.status_code == 200 and response.json().get("contract_version"):
-                        selected = {"url": base.rstrip("/"), "until": time.monotonic() + 20}
-                        return selected
+                        target = {"url": base.rstrip("/"), "until": time.monotonic() + 20}
+                        break
                 except (httpx.HTTPError, ValueError):
                     continue
-        if selected is previous:
-            selected = None
+        # Checks can finish out of order. An older success reports the current publication, which a newer failure
+        # may already have cleared. An older failure still fails its own request.
+        if check > completed_check:
+            completed_check = check
+            selected = target
+        if target is not None and selected is not None:
+            return selected
         raise HTTPException(503, "Faustus copilot is unavailable on the configured endpoints")
 
     async def relay(path, method="GET", body=None, content_type="application/json", extra_headers=None):
