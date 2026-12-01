@@ -1,13 +1,16 @@
 """The avatar worker contract and the child process Hyde owns, with synthetic PCM only."""
 import base64
 import json
+import socket
 import sys
+import threading
 import time
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 
+from hyde_hoard import avatar_worker
 from hyde_hoard.avatar_engine import AvatarEngine
 from .test_avatar import OWNER, PCM, create_synthetic_app, exchange, record_list
 
@@ -419,8 +422,6 @@ def test_owner_gets_the_resting_loop_through_hyde(tmp_path):
 def test_a_job_that_ends_in_error_on_its_own_stops_its_engine_once(monkeypatch):
     """A rejected frame or a stream left without frames ends the job in error with nobody calling cancel or
     finish: the worker still stops the engine (which gives the card back), once, and a later cancel adds nothing."""
-    from hyde_hoard import avatar_worker
-
     class Engine:
         FORMAT = "png"
         cancels = []
@@ -479,3 +480,77 @@ def test_a_load_that_hangs_while_warming_fails_at_the_start_deadline(tmp_path):
     engine.deadline = time.monotonic() - 1  # the clock moved past the deadline
     status = engine.status()
     assert (status["state"], status["reason"]) == ("failed", "startup_timeout") and ended == [True]
+
+
+def frame_handler(connection):
+    handler_class = avatar_worker.make_handler(None, "numbered")
+    handler = object.__new__(handler_class)
+    handler.request = connection
+    handler.setup()
+    handler.request_version = "HTTP/1.0"
+    handler.requestline = "GET /frames HTTP/1.0"
+    handler.command = "GET"
+    return handler
+
+
+@pytest.mark.parametrize("finished", [False, True])
+def test_frame_stream_releases_its_job_when_headers_fail(monkeypatch, finished):
+    registry = avatar_worker.Worker("synthetic", avatar_worker.NumberedFrames)
+    receipt = registry.create({"avatar_id": "demo", "playback_id": "pheaders", "sample_rate": 8000})
+    job = registry.get(receipt["job_id"])
+    if finished:
+        job.finish()
+
+    def failed_headers():
+        raise BrokenPipeError("reader disconnected while sending headers")
+
+    sender, peer = socket.socketpair()
+    with sender, peer:
+        handler = frame_handler(sender)
+        monkeypatch.setattr(handler, "end_headers", failed_headers)
+        try:
+            handler.frames(job)
+        finally:
+            handler.finish()
+
+    expected_state = "complete" if finished else "cancelled"
+    assert not job.streaming
+    assert job.state == expected_state
+    assert job.engine_stopped == (not finished)
+
+    written = []
+    job.stream(written.append)
+    assert json.loads(written[-1])["state"] == expected_state
+    with registry.lock:
+        registry.prune(job.touched + avatar_worker.JOB_TTL + 1)
+    assert receipt["job_id"] not in registry.jobs
+
+
+def test_frame_stream_times_out_when_the_peer_stops_reading(monkeypatch):
+    monkeypatch.setattr(avatar_worker, "STREAM_WRITE_TIMEOUT", 0.1, raising=False)
+    setup = {"playback_id": "pblocked", "sample_rate": 8000, "fps": 25, "width": 96, "height": 64}
+    job = avatar_worker.Job(setup, avatar_worker.NumberedFrames, None)
+    # Reuse a wire-sized packet to fill the socket buffers without holding 16 MiB in Python.
+    packet = avatar_worker.line({"type": "frame", "data_base64": "A" * 32768})
+    job.frames.extend([packet] * 512)
+
+    sender, peer = socket.socketpair()
+    with sender, peer:
+        sender.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+        peer.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+        peer.settimeout(5)
+        handler = frame_handler(sender)
+        thread = threading.Thread(target=handler.frames, args=(job,), daemon=True)
+        thread.start()
+        try:
+            assert peer.recv(1) == b"H"  # HTTP response has started, and the peer reads nothing further.
+            thread.join(5)
+            assert not thread.is_alive()
+            assert sender.gettimeout() == pytest.approx(0.1)
+            assert not job.streaming
+            assert job.state == "cancelled"
+            assert job.engine_stopped
+        finally:
+            peer.close()
+            thread.join(5)
+            handler.finish()
