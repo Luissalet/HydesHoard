@@ -27,7 +27,7 @@ test("presentation uses sample offsets, output time, gaps and late frames", () =
   assert.equal(video.frameAt(1.1), null);
   assert.equal(video.frameAt(1.205).sequence, 2);
   assert.equal(video.frameAt(1.25).sequence, 3);
-  assert.equal(video.frameAt(1.39).sequence, 3); // 150 ms after the last frame: still within the 160 ms hold
+  assert.equal(video.frameAt(1.39).sequence, 3); // 150 ms after the last frame: still within the 200 ms hold
   assert.equal(outputTime({ currentTime: 9, getOutputTimestamp: () => ({ performanceTime: 0 }) }), 9);
 });
 
@@ -118,7 +118,7 @@ test("with a hold, no voice plays until the video is ready, then all of it plays
   }
 });
 
-test("a frame is held for 160 ms so one drawn frame in three still covers the gap", () => {
+test("a frame is held for 200 ms so one drawn frame in four still covers the gap", () => {
   const video = new FrameTimeline("reply");
   video.event({ type: "start", playback_id: "reply", format: "png", sample_rate: 8000, fps: 25 });
   video.event(frame(0, 0));
@@ -126,8 +126,8 @@ test("a frame is held for 160 ms so one drawn frame in three still covers the ga
   video.schedule({ start: 1, end: 2, frames: 8000, offsetFrames: 0, sampleRate: 8000 });
   assert.equal(video.frameAt(1.079).sequence, 0);
   assert.equal(video.frameAt(1.081).sequence, 1);
-  assert.equal(video.frameAt(1.239).sequence, 1);
-  assert.equal(video.frameAt(1.25), null);
+  assert.equal(video.frameAt(1.279).sequence, 1);
+  assert.equal(video.frameAt(1.29), null);
 });
 
 for (const ending of ["error", "abort"]) {

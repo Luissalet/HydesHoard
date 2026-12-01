@@ -472,15 +472,16 @@ print(json.dumps(result))
     assert result["before"] == [0, 2, 4, 6, 8]
     assert result["ahead"] == list(range(10, 60, 2))
     behind = result["behind"]
-    assert all(b - a == 3 for a, b in zip(behind, behind[1:]))  # skipped, but never more than MAX_STEP apart
+    assert all(b - a == 4 for a, b in zip(behind, behind[1:]))  # skipped, but never more than MAX_STEP apart
     assert result["end"]  # the end of the motion always reaches the drawing stages
 
 
 def test_a_cancelled_job_never_touches_the_engine_after_releasing_it(tmp_path):
-    """Run in the engine's interpreter on a pipeline stand-in: a cancel while speech is being fed, or while the end
-    of a long reply waits for frames, hands the shared engine to the next job only after this job stopped feeding
-    it, and nothing of the cancelled job feeds or closes it afterwards. A drawn frame starts a feeding thread only
-    when speech is waiting that now fits in the lead."""
+    """Run in the engine's interpreter on a pipeline stand-in: a cancel while speech is being fed, while the end
+    of a long reply waits for frames, or while its last chunk is going in, hands the shared engine to the next job
+    only after this job stopped feeding it and every stage of it has ended (also a stage stuck on a full queue or
+    slow to stop), and nothing of the cancelled job feeds or closes it afterwards. A drawn frame starts a feeding
+    thread only when speech is waiting that now fits in the lead."""
     script = tmp_path / "cancel_check.py"
     script.write_text(f"""
 import collections, importlib.util, json, threading, time
@@ -502,16 +503,16 @@ class Pipeline:
         self.closed.append(time.monotonic())
 
 class Busy:
-    def __init__(self, check): self.check, self.at = check, None
+    def __init__(self, check): self.check, self.at, self.state = check, None, None
     def release(self): self.at, self.state = time.monotonic(), self.check()
 
 def job(pipeline, audio_windows, horizon):
     item = object.__new__(adapter.Engine)
     item.np, item.sdk = np, pipeline
     item.lock = threading.Lock(); item.run_lock = threading.Lock(); item.fed = threading.Condition(item.lock)
-    item.feeding = item.closed = item.released = False
+    item.feeding = item.closed = item.released = item.flushed = False
     item.processed, item.drawn_until, item.horizon, item.produced = 0, -1, horizon, 0
-    item.audio = np.zeros(adapter.WINDOW * audio_windows, dtype=np.float32)
+    item.audio = np.zeros(int(adapter.WINDOW * audio_windows), dtype=np.float32)
     item.resampler = type("R", (), {{"flush": lambda self: np.zeros(0, dtype=np.float32)}})()
     return item
 
@@ -568,6 +569,61 @@ drawing.audio = np.zeros(adapter.WINDOW * 2, dtype=np.float32)
 drawing._frame(None)
 time.sleep(0.2)
 result["spawn"] = {{"without_speech": idle, "with_speech": len(started_threads) - idle}}
+
+# 4. cancelled while the last chunk is going in: the chunk lands after the stop and fills the first queue
+import queue
+class Bounded(Pipeline):
+    def __init__(self):
+        super().__init__()
+        self.audio2motion_queue = queue.Queue(maxsize=1)
+        self.entered = threading.Event()
+    def run_chunk(self, chunk, size):
+        self.calls.append(time.monotonic())
+        self.entered.set()
+        self.stop_event.wait(5)
+        time.sleep(0.3)  # lands after the release had a first look at the queues
+        self.audio2motion_queue.put_nowait("late chunk")
+    def close(self):
+        self.closed.append(time.monotonic())
+        self.audio2motion_queue.put(None)  # like the engine: waits for room
+pipeline = Bounded()
+last = job(pipeline, 0.5, 10 ** 9)  # under one window: only the final flush feeds it
+adapter.RUNTIME.busy = Busy(lambda: None)
+finisher = threading.Thread(target=last.finish, daemon=True); finisher.start()
+pipeline.entered.wait(5)
+last.cancel()
+deadline = time.monotonic() + 4
+while adapter.RUNTIME.busy.at is None and time.monotonic() < deadline:
+    time.sleep(0.02)
+result["last_chunk"] = {{"released": adapter.RUNTIME.busy.at is not None, "closed": len(pipeline.closed),
+                        "finished": not finisher.is_alive()}}
+
+# 5. a stopped stage stuck putting into a full queue, then one that takes a while to end
+class Staged(Pipeline):
+    def __init__(self):
+        super().__init__()
+        self.writer_queue = queue.Queue(maxsize=1)
+        self.writer_queue.put_nowait("frame")
+        self.slow = threading.Event()
+        def stuck():
+            self.writer_queue.put("frame of the stopped job")  # its reader has stopped
+        def slow():
+            self.slow.wait(5)
+        self.thread_list = [threading.Thread(target=stuck, daemon=True), threading.Thread(target=slow, daemon=True)]
+        for thread in self.thread_list:
+            thread.start()
+pipeline = Staged()
+stage = job(pipeline, 0, 10 ** 9)
+adapter.RUNTIME.busy = Busy(lambda: [thread.is_alive() for thread in pipeline.thread_list])
+stage.cancel()
+time.sleep(1.0)
+early = adapter.RUNTIME.busy.at is not None
+pipeline.slow.set()
+deadline = time.monotonic() + 4
+while adapter.RUNTIME.busy.at is None and time.monotonic() < deadline:
+    time.sleep(0.02)
+result["stages"] = {{"released_while_running": early, "released": adapter.RUNTIME.busy.at is not None,
+                    "alive_at_release": adapter.RUNTIME.busy.state}}
 print(json.dumps(result))
 """, encoding="utf-8")
     result = json.loads(engine_python(script, cwd=tmp_path).strip().splitlines()[-1])
@@ -575,3 +631,6 @@ print(json.dumps(result))
     finish = result["finish"]
     assert finish["seconds"] < 2 and finish["calls"] == 0 and finish["closed"] == 0 and finish["released"], result
     assert result["spawn"] == {"without_speech": 0, "with_speech": 1}, result
+    assert result["last_chunk"] == {"released": True, "closed": 0, "finished": True}, result
+    assert result["stages"] == {"released_while_running": False, "released": True,
+                                "alive_at_release": [False, False]}, result

@@ -38,13 +38,17 @@ AHEAD_SECONDS = 3.6
 FEED_WAIT = 15
 # A frame is drawn only if it can be ready CADENCE_MARGIN_MS before the moment it will be shown; the page starts
 # the voice PLAYBACK_LEAD_MS after the first frame (Hyde's VIDEO_LEAD_MS). Never more than MAX_STEP motion frames
-# (120 ms) without a picture: the page keeps each frame up a little longer (HOLD_SECONDS in static/avatar.js).
+# (160 ms) without a picture: the page keeps each frame up a little longer (HOLD_SECONDS in static/avatar.js).
 PLAYBACK_LEAD_MS = 800
 CADENCE_MARGIN_MS = 300  # starting margin; it grows when a frame comes close and shrinks slowly when all is early
 CADENCE_MARGIN_MAX_MS = 1500
-MAX_STEP = 3
+MAX_STEP = 4
 CFG_NAME = ("ditto_cfg", "v0.4_hubert_cfg_pytorch.pkl")
 WEIGHTS_DIR = "ditto_pytorch"
+# The pipeline's queues, first to last: a stopped stage may be stuck putting into one of them.
+PIPELINE_QUEUES = ("audio2motion_queue", "motion_stitch_queue", "warp_f3d_queue", "decode_f3d_queue",
+                   "putback_queue", "writer_queue")
+SETTLE_NOTICE_SECONDS = 60
 # Speed settings (environment of the engine process, set by Hyde from HYDE_AVATAR_STEPS / _SIZE / _EVERY).
 # Measured on one 16 GB card at 512 px: 50 diffusion steps draw about 9 frames per second, 10 steps about 11;
 # drawing one frame in two (motion still computed at 25 per second) is what keeps up with the voice.
@@ -480,6 +484,7 @@ class Engine:
         self.produced = 0
         self.last_index = -1
         self.closed = False
+        self.flushed = False  # drawn to the end and the pipeline closed: nothing of it is left running
         self.released = False
         self.sdk = RUNTIME.sdk
         try:
@@ -522,20 +527,41 @@ class Engine:
             if self.released:
                 return
             self.released = True
-            stopped = self.closed
+            stopped = self.closed and not self.flushed
         if stopped:
-            for thread in getattr(self.sdk, "thread_list", ()):
-                thread.join(30)
-            # A close that was flushing when the job stopped may wait for room in the first queue, which the
-            # stopped stages no longer empty: make room so it returns.
-            entry = getattr(self.sdk, "audio2motion_queue", None)
-            while entry is not None:
-                try:
-                    entry.get_nowait()
-                except QueueEmpty:
-                    break
+            threading.Thread(target=self._settle, name="avatar-settle", daemon=True).start()
+            return
         with self.run_lock:
-            pass  # a feed or close in progress ends first (a feed stops at the next chunk once the job is closed)
+            pass  # a feed in progress ends first
+        self._hand_over()
+
+    def _settle(self) -> None:
+        """After a stop: wait until no stage, feed or close of this job is left, then hand the engine over.
+
+        A stopped stage can be stuck putting into a queue whose reader has stopped, and a close can be stuck
+        putting its end mark into the first queue: emptying every queue, as often as needed, lets all of them end.
+        There is no time limit on purpose: a stage still running could hand a frame to the next job."""
+        sdk = self.sdk
+        queues = [entry for entry in (getattr(sdk, name, None) for name in PIPELINE_QUEUES) if entry is not None]
+        threads = list(getattr(sdk, "thread_list", ()))
+        started, noticed = time.monotonic(), False
+        while True:
+            for entry in queues:
+                while True:
+                    try:
+                        entry.get_nowait()
+                    except QueueEmpty:
+                        break
+            if not any(thread.is_alive() for thread in threads) and self.run_lock.acquire(timeout=0.05):
+                self.run_lock.release()
+                break
+            time.sleep(0.02)
+            if not noticed and time.monotonic() - started > SETTLE_NOTICE_SECONDS:
+                noticed = True
+                print("avatar engine: a stopped stage has not ended yet; the engine stays busy", file=sys.stderr)
+        self._hand_over()
+
+    def _hand_over(self) -> None:
         if FrameSink.target == self._frame:
             FrameSink.target = None
         RUNTIME.busy.release()
@@ -652,9 +678,11 @@ class Engine:
                 if self.closed:
                     return  # cancelled meanwhile: the pipeline is stopping, nothing to flush
                 self._run_locked(final=True)
+                if self.closed:
+                    return  # stopped while flushing: the stopped stages are settled on release, never closed
                 self.sdk.close()  # returns after the last frame went through the sink
                 with self.lock:
-                    self.closed = True  # drawn to the end: nothing may feed this pipeline again
+                    self.closed = self.flushed = True  # drawn to the end: nothing may feed this pipeline again
         except BaseException:
             with self.lock:
                 self._stop()  # a failed flush leaves no stage running for the next job
