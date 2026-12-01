@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 import types
+import collections
 
 DITTO_RATE = 16_000
 DITTO_FPS = 25
@@ -29,6 +30,18 @@ WINDOW = 10 * 640 + 80  # samples per chunk (6 480)
 MAX_JPEG = 24 * 1024
 IDLE_SIDE = 512        # resting loop: square frames, shown while the avatar is not speaking
 IDLE_SECONDS = 6
+# Speech is turned into features only this far ahead of the frames already drawn. The voice arrives about four
+# times faster than it plays; processing all of it at once held the shared card while the first frames waited
+# (measured: first frame about 0.9 s later). Keeping a steady lead spreads that work along the reply.
+AHEAD_SECONDS = 3.6
+FEED_WAIT = 15
+# Drawn frames are compared with the moment they will be shown: the page starts the voice this long after the
+# first frame (Hyde's VIDEO_LEAD_MS). Below CADENCE_AHEAD_MS of margin one more frame is skipped, below
+# CADENCE_TIGHT_MS two more, up to one frame in MAX_STEP.
+PLAYBACK_LEAD_MS = 800
+CADENCE_AHEAD_MS = 600
+CADENCE_TIGHT_MS = 250
+MAX_STEP = 4
 CFG_NAME = ("ditto_cfg", "v0.4_hubert_cfg_pytorch.pkl")
 WEIGHTS_DIR = "ditto_pytorch"
 # Speed settings (environment of the engine process, set by Hyde from HYDE_AVATAR_STEPS / _SIZE / _EVERY).
@@ -234,21 +247,35 @@ def tuning(environ=os.environ) -> dict:
     return result
 
 
-class EveryOther:
-    """Wraps the queue into the drawing stages so only one motion frame in ``every`` is drawn.
+class Cadence:
+    """Wraps the queue into the drawing stages and decides which motion frames are drawn.
 
-    Motion is still computed for every frame (it carries per-frame state such as blinks), so the frames
-    that are drawn sit exactly where they would at 25 per second."""
+    Motion is still computed for every frame (it carries per-frame state such as blinks), so a drawn frame sits
+    exactly where it would at 25 per second; the engine records which ones it sent. Normally one frame in ``every``
+    is drawn. When the drawn frames fall behind the time they will be shown, it draws fewer until they are ahead
+    again, so a long reply never drifts behind its voice (measured: at one in two, a 32 s reply ended 3.8 s late)."""
 
-    def __init__(self, target, every: int):
-        self.target, self.every, self.count = target, every, 0
+    def __init__(self, target, every: int, behind):
+        self.every, self.behind = every, behind
+        self.count, self.last = 0, None
+        self.sent = collections.deque()
         self.put_original = target.put
+
+    def step(self) -> int:
+        late = self.behind()  # milliseconds the last drawn frame was behind its showing time (None: none yet)
+        if late is None or late <= -CADENCE_AHEAD_MS:
+            return self.every
+        if late <= -CADENCE_TIGHT_MS:
+            return min(MAX_STEP, self.every + 1)
+        return min(MAX_STEP, self.every + 2)
 
     def put(self, item, *args, **kwargs):
         if item is not None:
             number, self.count = self.count, self.count + 1
-            if number % self.every:
+            if self.last is not None and number - self.last < self.step():
                 return None
+            self.last = number
+            self.sent.append(number)
         return self.put_original(item, *args, **kwargs)
 
 
@@ -428,6 +455,13 @@ class Engine:
         self.rate, self.fps = setup["sample_rate"], setup["fps"]
         self.width, self.height = setup["width"], setup["height"]
         self.lock = threading.Lock()
+        self.run_lock = threading.Lock()  # one feeder at a time: the request thread or the backlog thread
+        self.fed = threading.Condition(self.lock)
+        self.feeding = False
+        self.processed = 0  # engine-rate samples already turned into features
+        self.first_at = None  # when the first frame was drawn
+        self.late_ms = None  # how late the last drawn frame is for its showing time (negative: early)
+        self.drawn_until = -1  # motion frame of the last drawn picture
         self.received = 0
         self.produced = 0
         self.last_index = -1
@@ -440,9 +474,9 @@ class Engine:
             self.every = settings["every"]
             self.sdk.setup(str(reference), str(Path.cwd() / "avatar-frames.unused.mp4"), online_mode=True,
                            max_size=settings["size"], sampling_timesteps=settings["steps"])
-            if self.every > 1:
-                queue = self.sdk.warp_f3d_queue
-                queue.put = EveryOther(queue, self.every).put
+            queue = self.sdk.warp_f3d_queue
+            self.cadence = Cadence(queue, self.every, lambda: self.late_ms)
+            queue.put = self.cadence.put
             self.sdk.setup_Nd(N_d=-1, fade_in=-1, fade_out=-1, ctrl_info={})
         except BaseException:
             self._release()
@@ -453,6 +487,7 @@ class Engine:
         audio2motion = self.sdk.audio2motion
         context = (audio2motion.valid_clip_len - audio2motion.overlap_v2) * (DITTO_RATE // DITTO_FPS)
         self.audio = np.zeros(LEAD + max(0, context), dtype=np.float32)
+        self.horizon = len(self.audio) + int(AHEAD_SECONDS * DITTO_RATE)
         try:
             self._run(final=False)  # the silence is known now: process it before the first word arrives
         except BaseException:
@@ -471,9 +506,19 @@ class Engine:
     def _frame(self, rgb) -> None:
         with self.lock:
             number, self.produced = self.produced, self.produced + 1
+            self.fed.notify_all()
+            if not self.feeding and not self.closed:
+                self.feeding = True
+                threading.Thread(target=self._backlog, name="avatar-feed", daemon=True).start()
             if self.closed:
                 return
-            generated = number * self.every  # position of this frame on the engine's 25 fps motion grid
+            # position of this frame on the engine's 25 fps motion grid, as the cadence sent it
+            generated = self.cadence.sent.popleft() if self.cadence.sent else number * self.every
+            now = time.monotonic()
+            if self.first_at is None:
+                self.first_at = now
+            self.late_ms = (now - self.first_at - PLAYBACK_LEAD_MS / 1000) * 1000 - generated * 1000 / DITTO_FPS
+            self.drawn_until = generated
             index = generated * self.fps // DITTO_FPS  # slot on the job's own fps: at most one frame per slot
             sample = generated * self.rate // DITTO_FPS  # the source sample this frame shows
             if index <= self.last_index or sample >= self.received:
@@ -488,16 +533,40 @@ class Engine:
             with self.lock:
                 self.closed = True
 
-    def _run(self, final: bool) -> None:
+    def _limit(self) -> int:
+        """Engine-rate samples that may be turned into features now: the lead plus what is already drawn."""
+        return self.horizon + (self.drawn_until + 1) * (DITTO_RATE // DITTO_FPS)
+
+    def _backlog(self) -> None:
+        """As frames are drawn, turn the speech that was held back into features."""
+        try:
+            self._run(final=False)
+        except Exception:
+            pass  # a pipeline failure is reported by the next push or by finish
+        finally:
+            with self.lock:
+                self.feeding = False
+
+    def _run(self, final: bool, more=None) -> None:
+        with self.run_lock:
+            if more is not None:
+                self.audio = self.np.concatenate([self.audio, more])
+            self._run_locked(final)
+
+    def _run_locked(self, final: bool) -> None:
         np = self.np
         position = 0
         while len(self.audio) - position >= WINDOW or (final and position < len(self.audio)):
+            if not final and self.processed + position + WINDOW > self._limit():
+                break  # the drawn frames come first: the rest of the speech waits for them
             chunk = self.audio[position:position + WINDOW]
             if len(chunk) < WINDOW:
                 chunk = np.pad(chunk, (0, WINDOW - len(chunk)))
             self.sdk.run_chunk(chunk, (3, 5, 2))
             position += HOP
-        self.audio = self.audio[min(position, len(self.audio)):]
+        done = min(position, len(self.audio))
+        self.processed += done
+        self.audio = self.audio[done:]
         if self.sdk.worker_exception is not None:
             raise RuntimeError("The engine pipeline failed") from self.sdk.worker_exception
 
@@ -508,12 +577,25 @@ class Engine:
                 raise RuntimeError("The job is closed")
             self.received = offset + samples
         source = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
-        self.audio = np.concatenate([self.audio, self.resampler.feed(source)])
-        self._run(final=False)
+        self._run(final=False, more=self.resampler.feed(source))
 
     def finish(self) -> None:
         try:
-            self.audio = self.np.concatenate([self.audio, self.resampler.flush()])
+            self._run(final=False, more=self.resampler.flush())
+            # The reply may end long before it is drawn: keep the same lead until the rest fits, then close it.
+            while True:
+                with self.lock:
+                    if self.closed or self.released:
+                        break
+                    left = self.processed + len(self.audio) - self._limit()
+                    if left <= WINDOW:
+                        break
+                    drawn = self.produced
+                    self.fed.wait_for(lambda: self.produced != drawn or self.closed, FEED_WAIT)
+                    stalled = self.produced == drawn
+                if stalled:
+                    break  # no frame for FEED_WAIT seconds: process the rest anyway
+                self._run(final=False)
             self._run(final=True)
             self.sdk.close()  # returns after the last frame went through the sink
         finally:
