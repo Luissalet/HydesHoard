@@ -507,19 +507,21 @@ async function saveVoiceSettings() {
   }
 }
 
-async function saveVoiceGrant() {
+// `text` comes from an imported file: it is parsed in memory and never written to the page.
+async function saveVoiceGrant(text) {
   if (!state.voice || state.savingVoice) return;
   const input = $("voice-grant");
+  const fromFile = typeof text === "string";
   let grant;
   try {
-    const data = JSON.parse(input.value);
+    const data = JSON.parse(fromFile ? text : input.value);
     const selected = Array.isArray(data?.grants) ? data.grants.find((item) => item?.app_id === "hyde") : data;
     if (selected?.app_id !== "hyde" || !/^[0-9a-f]{32}$/.test(selected.profile_id) ||
         !/^[A-Za-z0-9_-]{43}$/.test(selected.key)) throw new Error();
     grant = { profile_id: selected.profile_id, app_id: selected.app_id, key: selected.key };
   } catch {
     notice("voice-status", "voice_grant_invalid", true);
-    input.focus();
+    if (!fromFile) input.focus();
     return;
   }
   stopVoice();
@@ -843,17 +845,21 @@ $("voice-ack").addEventListener("change", saveVoiceSettings);
 $("save-voice-grant").addEventListener("click", saveVoiceGrant);
 // The grant file exported from Boltagon goes through the same checks as a pasted one, without showing the key.
 $("import-voice-grant").addEventListener("click", () => $("voice-grant-file").click());
+// Only the latest choice counts: a file whose reading finishes after a newer choice is dropped.
+let grantChoice = 0;
 $("voice-grant-file").addEventListener("change", async (event) => {
   const [file] = event.target.files || [];
   event.target.value = "";
+  const choice = ++grantChoice;
   if (!file) return;
   if (file.size > 65536) {
     notice("voice-status", "voice_grant_invalid", true);
     return;
   }
-  $("voice-grant").value = await file.text().catch(() => "");
-  await saveVoiceGrant();
-  $("voice-grant").value = "";  // a rejected file never stays on the page
+  const text = await file.text().catch(() => "");
+  while (state.savingVoice && choice === grantChoice) await new Promise((resolve) => setTimeout(resolve, 50));
+  if (choice !== grantChoice) return;
+  await saveVoiceGrant(text);
 });
 $("voice-grant").addEventListener("keydown", (event) => {
   if (event.key === "Enter") {

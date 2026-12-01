@@ -199,3 +199,60 @@ def test_voice_grant_file_import_uses_the_same_checks_and_never_keeps_the_key(tm
             assert key not in page.content()
         finally:
             browser.close()
+
+def test_voice_grant_files_latest_choice_wins_and_keys_never_reach_the_page(tmp_path):
+    """Two files chosen one after the other, the first one slower to read and its save still pending: only the
+    last choice is saved, and no key from either file is ever written to the page."""
+    other = {"profile_id": "c" * 32, "app_id": "other", "key": "d" * 43}
+    grants = {name: {"profile_id": digit * 32, "app_id": "hyde", "key": letter * 43}
+              for name, digit, letter in (("a", "1", "x"), ("b", "2", "y"))}
+    files = {}
+    for name, grant in grants.items():
+        files[name] = tmp_path / f"{name}-grant.json"
+        files[name].write_text(json.dumps({"grants": [other, grant]}), encoding="utf-8")
+    keys = [other["key"]] + [grant["key"] for grant in grants.values()]
+    settings = {"enabled": False, "profiles": ["default"], "voice_profile": "default", "acknowledge": True}
+    assets = {"/": "index.html", "/static/app.js": "app.js", "/static/voice.js": "voice.js",
+              "/static/app.css": "app.css"}
+    with playwright.sync_playwright() as agent:
+        browser = agent.chromium.launch(channel="chrome", headless=True, args=["--mute-audio", "--disable-gpu"])
+        try:
+            page = browser.new_page(locale="es-ES")
+            # the first file takes longer to read than the second
+            page.add_init_script("""(() => { const read = File.prototype.text;
+                File.prototype.text = function () { const wait = this.name.startsWith('a') ? 600 : 0;
+                  return new Promise((done) => setTimeout(done, wait)).then(() => read.call(this)); }; })()""")
+            sent, held = [], []
+
+            def handle(route):
+                url = urlsplit(route.request.url)
+                if url.netloc != "127.0.0.1:17931":
+                    return route.abort()
+                if url.path == "/api/session":
+                    return route.fulfill(json={"name": "Synthetic demo", "enabled": True,
+                                               "demo_setup": {"state": "ready"}, "voice": settings})
+                if url.path == "/api/voice/profile" and route.request.method == "PUT":
+                    sent.append(route.request.post_data_json)
+                    held.append(route)  # answered later, after checking the page while it waits
+                    return None
+                if url.path in assets:
+                    return route.fulfill(path=STATIC / assets[url.path])
+                return route.fulfill(status=404)
+
+            page.route("**/*", handle)
+            page.goto(ORIGIN)
+            page.get_by_text("Configurar perfil de voz", exact=True).click()
+            chooser = page.locator("#voice-grant-file")
+            chooser.set_input_files(str(files["a"]))
+            chooser.set_input_files(str(files["b"]))
+            page.wait_for_timeout(1200)
+            assert len(sent) == 1 and sent[0]["profile_id"] == grants["b"]["profile_id"]
+            assert page.locator("#voice-grant").input_value() == ""
+            content = page.content()
+            assert not any(key in content for key in keys)
+            held.pop().fulfill(json={**settings, "profiles": ["default", grants["b"]["profile_id"]]})
+            playwright.expect(page.locator("#voice-status")).to_contain_text("Perfil guardado.")
+            page.wait_for_timeout(800)
+            assert len(sent) == 1  # the slower, older file never overwrites the newer one
+        finally:
+            browser.close()
