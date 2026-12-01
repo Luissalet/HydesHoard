@@ -306,6 +306,11 @@ def test_engine_environment_keeps_hyde_secrets_out_and_pins_the_card(tmp_path, m
     fallback = AvatarEngine(tmp_path / "w", sys.executable, str(script), engine_root=str(tmp_path))
     fallback.engine = "numbered"
     assert "AVATAR_ENGINE_ROOT" not in fallback._environment()
+    pinned = AvatarEngine(tmp_path / "w", sys.executable, str(script), gpu="2", engine_root=str(tmp_path),
+                          tuning={"STEPS": "5", "EVERY": "1"})
+    pinned.engine = "numbered"  # the test engine runs on the CPU: no engine setting reaches it
+    env = pinned._environment()
+    assert not any(key.startswith("AVATAR_") for key in env) and env.get("CUDA_VISIBLE_DEVICES") != "2"
     with pytest.raises(ValueError):
         AvatarEngine(tmp_path / "w", sys.executable, str(script), engine_root=str(tmp_path / "missing"))
 

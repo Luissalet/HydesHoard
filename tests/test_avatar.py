@@ -207,3 +207,33 @@ def test_voice_faster_than_real_time_keeps_its_whole_picture(tmp_path, numbered_
         picture = record_list(client.get(voice["avatar_url"]))
         assert picture[-1]["state"] == "complete"
         assert [item["sample"] for item in picture[1:-1]] == [320 * k for k in range(2 * blocks)]
+
+
+@pytest.mark.parametrize("where", ["first", "middle", "both"])
+def test_voice_warnings_never_stop_the_picture(numbered_worker, where):
+    """Hyde's voice stream carries notices (for example before a fallback voice) as warning lines: they are not
+    audio and not an end, so the picture must carry on through them."""
+    blocks = 12
+    audio = [{"type": "audio", "offset_frames": 640 * k, "frames": 640, "data_base64": PCM} for k in range(blocks)]
+    warning = {"type": "warning", "warning": {"code": "voice_fallback"}}
+    speech = [SPEECH[0]] + audio + [SPEECH[-1]]
+    if where in ("first", "both"):
+        speech = [warning] + speech
+    if where in ("middle", "both"):
+        speech.insert(len(speech) // 2, warning)
+    link = AvatarLink(f"http://127.0.0.1:{numbered_worker.port}/api/avatar", numbered_worker.token_file)
+
+    async def run():
+        session = link.session("pwarnings")
+
+        async def records():
+            for event in speech:
+                yield (json.dumps(event) + "\n").encode()
+        passed = [line async for line in session.tap(records())]
+        picture = [json.loads(line) async for line in session.frames()]
+        return passed, picture
+
+    passed, picture = asyncio.run(run())
+    assert len(passed) == len(speech)  # the voice itself is untouched
+    assert picture[-1]["state"] == "complete", picture[-1]
+    assert [item["sample"] for item in picture[1:-1]] == [320 * k for k in range(2 * blocks)]

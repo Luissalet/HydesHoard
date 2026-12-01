@@ -27,6 +27,8 @@ export async function* readEvents(response) {
 // with the first video frame instead of running ahead of a picture that is still being drawn.
 export async function playSpeech(url, context, signal, onTiming, onWarning, onScheduled, hold = null) {
   const sources = new Set();
+  // Closed when this playback returns for any reason: a hold that settles later can never schedule audio.
+  let open = true;
   const stop = () => {
     for (const source of sources) source.stop();
   };
@@ -65,10 +67,11 @@ export async function playSpeech(url, context, signal, onTiming, onWarning, onSc
     let wanted = false;
     const released = held ? Promise.resolve(hold).catch(() => {}).then(() => {
       held = false;
-      if (wanted && !signal.aborted) flush();
+      if (wanted && open && !signal.aborted) flush();
     }) : null;
     let last;
     function flush() {
+      if (!open) return;
       if (held) {
         wanted = true;
         return;
@@ -129,6 +132,7 @@ export async function playSpeech(url, context, signal, onTiming, onWarning, onSc
     if (end?.state !== "succeeded" || !last) throw new Error(end?.reason || "voice_unavailable");
     if (end.truncated) throw new Error("voice_truncated");
   } finally {
+    open = false;
     signal.removeEventListener("abort", stop);
     stop();
   }

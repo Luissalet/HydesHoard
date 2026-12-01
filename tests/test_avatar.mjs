@@ -129,3 +129,55 @@ test("a frame is held for 120 ms so one drawn frame in two still covers the gap"
   assert.equal(video.frameAt(1.19).sequence, 1);
   assert.equal(video.frameAt(1.21), null);
 });
+
+for (const ending of ["error", "abort"]) {
+  test(`a hold that settles after the voice ended (${ending}) never schedules audio`, async () => {
+    const realFetch = globalThis.fetch;
+    const samples = "\0\0\x00\x60";
+    const records = [
+      { type: "start", encoding: "pcm_s16le", channels: 1, sample_rate: 8000, buffer_target_ms: 1 },
+      ...Array.from({ length: 8 }, (_, k) => ({ type: "audio", frames: 2, offset_frames: 2 * k, data_base64: btoa(samples) })),
+      ...(ending === "error" ? [{ type: "end", state: "error", reason: "voice_unavailable" }] : []),
+    ];
+    const controller = new AbortController();
+    globalThis.fetch = async () => {
+      if (ending === "error") return new Response(records.map((event) => JSON.stringify(event)).join("\n") + "\n");
+      // abort case: the stream stays open after its blocks until the owner stops the voice
+      const body = new ReadableStream({ start(stream) {
+        stream.enqueue(new TextEncoder().encode(records.map((event) => JSON.stringify(event)).join("\n") + "\n"));
+        controller.signal.addEventListener("abort", () => stream.error(new DOMException("aborted", "AbortError")));
+      } });
+      return new Response(body);
+    };
+    let started = 0;
+    const context = {
+      currentTime: 3, destination: {},
+      createBuffer(_count, length, sampleRate) {
+        const channel = new Float32Array(length);
+        return { length, sampleRate, duration: length / sampleRate, getChannelData: () => channel };
+      },
+      createBufferSource() {
+        const source = new EventTarget();
+        source.connect = () => {};
+        source.disconnect = () => {};
+        source.stop = () => {};
+        source.start = () => { started += 1; };
+        return source;
+      },
+    };
+    let open;
+    const hold = new Promise((resolve) => { open = resolve; });
+    try {
+      const done = playSpeech("/synthetic", context, controller.signal, null, null, null, hold)
+        .then(() => null, (error) => error);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      if (ending === "abort") controller.abort();
+      assert.ok(await done instanceof Error);
+      open(true);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      assert.equal(started, 0);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+}

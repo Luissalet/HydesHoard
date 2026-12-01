@@ -451,8 +451,9 @@ class Engine:
             number, self.produced = self.produced, self.produced + 1
             if self.closed:
                 return
-            index = number * self.every * self.fps // DITTO_FPS
-            sample = index * self.rate // self.fps
+            generated = number * self.every  # position of this frame on the engine's 25 fps motion grid
+            index = generated * self.fps // DITTO_FPS  # slot on the job's own fps: at most one frame per slot
+            sample = generated * self.rate // DITTO_FPS  # the source sample this frame shows
             if index <= self.last_index or sample >= self.received:
                 return
             self.last_index = index

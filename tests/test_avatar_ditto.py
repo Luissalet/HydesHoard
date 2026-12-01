@@ -374,3 +374,42 @@ def test_hyde_reads_speed_settings_only_for_the_real_engine(tmp_path, monkeypatc
     assert not any(key.startswith("HYDE_") for key in env)
     engine.engine = "numbered"
     assert not any(key in engine._environment() for key in ("AVATAR_STEPS", "AVATAR_EVERY"))
+
+
+@pytest.mark.parametrize("every", [1, 2, 3])
+def test_frames_keep_their_source_sample_at_any_fps_and_cadence(tmp_path, every):
+    """Whole grid of accepted cadences x job fps. A drawn frame shows motion frame g = n * every of the engine's
+    25 fps grid, so its sample is that instant; the job's fps only thins frames to one per slot."""
+    root, reference = build_root(tmp_path)
+    engine, _, state = start(tmp_path, root, reference, tuning={"EVERY": str(every)})
+    rate, step = 24000, 4800
+    try:
+        assert state["state"] == "running", engine.log_file.read_text(errors="replace")
+        with remote(engine) as client:
+            for number, fps in enumerate((25, 24, 20, 12, 7, 1)):
+                job_id = f"{every:x}{number:031x}"
+                response = client.post("/avatar/jobs", json={"job_id": job_id, "avatar_id": "demo",
+                                                             "playback_id": "pgrid", "sample_rate": rate,
+                                                             "fps": fps, "width": 320, "height": 240})
+                deadline = time.monotonic() + 15
+                while response.status_code == 409 and time.monotonic() < deadline:
+                    time.sleep(0.2)
+                    response = client.post("/avatar/jobs", json={"job_id": job_id, "avatar_id": "demo",
+                                                                 "playback_id": "pgrid", "sample_rate": rate,
+                                                                 "fps": fps, "width": 320, "height": 240})
+                assert response.status_code == 201, response.text
+                push_all(client, job_id, tone(rate, 2.0), rate, step)
+                assert client.post(f"/avatar/jobs/{job_id}/input-end", json={}).json() == {"state": "complete"}
+                events = frames(client, job_id)
+                assert events[-1]["state"] == "complete"
+                samples = [item["sample"] for item in events[1:-1]]
+                grid = rate // 25
+                generated = [s // grid for s in samples]
+                slots = [g * fps // 25 for g in generated]
+                expected = sorted({g * fps // 25: g for g in reversed(range(0, 50, every))}.values())
+                assert all(s % grid == 0 and s < 2 * rate for s in samples), (every, fps, samples)
+                assert all(g % every == 0 for g in generated), (every, fps, generated)
+                assert slots == sorted(set(slots)), (every, fps, slots)  # one frame per slot, in order
+                assert generated == expected, (every, fps, generated, expected)  # first frame of each slot
+    finally:
+        engine.stop()

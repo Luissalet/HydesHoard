@@ -108,12 +108,12 @@ class AvatarEngine:
         env = {key: value for key, value in os.environ.items()
                if not key.startswith(("HYDE_", "HOARD_", "BOLTAGON_", "CYRANO_", "DORIAN_", "AVATAR_"))}
         env.update({"HF_HUB_OFFLINE": "1", "TRANSFORMERS_OFFLINE": "1", "PYTHONUTF8": "1"})
-        if self.gpu:
-            env.update({"CUDA_VISIBLE_DEVICES": self.gpu, "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
-                        "AVATAR_REQUIRE_GPU": "1"})
-        if self.engine_root and self.engine != "numbered":
-            env["AVATAR_ENGINE_ROOT"] = str(self.engine_root)
-        if self.engine != "numbered":
+        if self.engine != "numbered":  # the numbered test engine runs on the CPU with no engine settings
+            if self.gpu:
+                env.update({"CUDA_VISIBLE_DEVICES": self.gpu, "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
+                            "AVATAR_REQUIRE_GPU": "1"})
+            if self.engine_root:
+                env["AVATAR_ENGINE_ROOT"] = str(self.engine_root)
             env.update({f"AVATAR_{name}": value for name, value in self.tuning.items()})
         return env
 

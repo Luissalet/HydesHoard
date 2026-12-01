@@ -88,6 +88,8 @@ class AvatarSession:
         try:
             async with self.link.client() as client:
                 start = await self.events.get()
+                while start["type"] == "warning":  # a notice before the voice (for example, a fallback voice)
+                    start = await self.events.get()
                 if start["type"] != "start" or start["encoding"] != "pcm_s16le" or start["channels"] != 1:
                     return
                 self.create_started = True
@@ -109,6 +111,8 @@ class AvatarSession:
                             (await client.post(f"jobs/{job_id}/input-end", json={})).raise_for_status()
                             done = True
                         return
+                    if event["type"] == "warning":
+                        continue  # notices travel with the voice; the picture keeps going
                     if event["type"] != "audio":
                         return
                     result = await client.post(f"jobs/{job_id}/chunks", json={
