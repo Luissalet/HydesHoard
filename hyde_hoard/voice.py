@@ -32,8 +32,6 @@ RECORDING_SUFFIXES = {
 }
 _JOB_TTL = 1800
 _JOB_ID = re.compile(r"^[0-9a-f]{32}$")
-_SPOKEN_IDS = re.compile(r"\b(?:[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}|[0-9a-f]{32})\b", re.I)
-_BRACKETS = str.maketrans("", "", "[]［］")
 _ACKNOWLEDGEMENT = {"es": "Un momento.", "en": "One moment."}
 _AUDIBLE_RMS = 104  # About -50 dBFS in signed PCM16.
 _STREAM_FIELDS = {
@@ -181,11 +179,18 @@ class Voice:
         return {**settings, "available": state in ("ready", "cold", "loading", "busy"), "state": state}
 
     def queue(self, turn: Turn, reply: dict, channel: str, *, timing=None, disclosed=False) -> dict:
-        text = reply.get("display_text", reply["text"])
+        text = reply.get("display_text")
+        if text is None:
+            text = reply["text"]
+            # Older replies can carry evidence labels inline at the ends of quote paragraphs.
+            for reference in reply.get("evidence", ()):
+                reference_id = reference.get("claim_id") or reference.get("card_id")
+                source_id = reference.get("source_id")
+                if reference_id and source_id:
+                    label = f" [{reference_id} · {source_id}]"
+                    text = re.sub(re.escape(label) + r"(?=\n\n|\Z)", "", text, count=1)
         if disclosed:
             text = text.removeprefix(COPY[turn.lang]["double"] + "\n\n")
-        # Evidence labels and presentation delimiters have no spoken form.
-        text = _SPOKEN_IDS.sub("", text.translate(_BRACKETS))
         return self._queue(turn, channel, text, reply["id"], timing)
 
     def queue_lead(self, turn: Turn, channel: str, kind: str, timing: TurnTiming) -> dict:

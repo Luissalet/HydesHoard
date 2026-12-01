@@ -188,6 +188,7 @@ const demoMessages = {
   archive_stopped: "demo_archive_stopped", archive_not_demo: "demo_archive_not_demo",
 };
 const demoActions = { not_prepared: "demoPrepare", expired: "demoPrepare", archive_stopped: "demoRetry" };
+const demoArchiveStates = { demo_archive_stopped: "archive_stopped", demo_archive_not_demo: "archive_not_demo" };
 const demoTurnErrors = new Set([
   "persona_unconfigured", "persona_unavailable", "persona_denied", "demo_archive_stopped", "demo_archive_not_demo",
 ]);
@@ -341,21 +342,35 @@ function renderDemoSetup() {
   $("demo-undo").disabled = !state.sessionReady || state.demoBusy || state.sending || state.dictating;
 }
 
+let demoStatusRequest = 0;
+
 async function readDemoStatus() {
-  state.demoSetup = (await api("/api/session")).demo_setup;
+  return (await api("/api/session")).demo_setup;
+}
+
+async function refreshDemoAfterTurnError(request, code, pendingTurn) {
+  let setup;
+  try { setup = await readDemoStatus(); }
+  catch { return; }
+  if (request !== demoStatusRequest) return;
+  state.demoSetup = setup;
+  state.pendingDemoTurn = demoActions[setup?.state] ? pendingTurn : null;
+  if (demoMessages[setup?.state] && $("chat-status").dataset.key === code) notice("chat-status");
+  renderDemoSetup();
 }
 
 async function changeDemoSetup(undo = false) {
   if (state.demoBusy || state.sending || state.dictating) return;
   const retry = state.demoSetup?.state === "archive_stopped";
   if (!undo && !demoActions[state.demoSetup?.state]) return;
+  demoStatusRequest += 1;
   if (!undo && state.pendingDemoTurn && state.voice?.enabled) unlockAudio();
   state.demoBusy = true;
   refreshSwitch();
   let resume;
   let noticeKey = "";
   try {
-    if (!undo && retry) await readDemoStatus();
+    if (!undo && retry) state.demoSetup = await readDemoStatus();
     else state.demoSetup = await api("/api/demo-setup", undo ? "DELETE" : "POST");
     if (undo) {
       state.pendingDemoTurn = null;
@@ -371,8 +386,7 @@ async function changeDemoSetup(undo = false) {
     }
     notice("chat-status", noticeKey);
   } catch (error) {
-    if (error.message === "demo_archive_stopped") state.demoSetup = { state: "archive_stopped" };
-    else if (error.message === "demo_archive_not_demo") state.demoSetup = { state: "archive_not_demo" };
+    if (Object.hasOwn(demoArchiveStates, error.message)) state.demoSetup = { state: demoArchiveStates[error.message] };
     else notice("chat-status", error.message, true);
   } finally {
     state.demoBusy = false;
@@ -503,6 +517,10 @@ async function liveReply(data, playback, showReply) {
     }
   }
   if (!reply) throw new Error("network");
+  if (state.playback === playback && !playback.voice) {
+    stopVoice();
+    notice("voice-status", "voice_unavailable", true);
+  }
 }
 
 async function saveVoiceSettings() {
@@ -981,6 +999,7 @@ $("composer").addEventListener("submit", (event) => {
 async function sendTurn(submission) {
   const { turn, draft } = submission;
   const { message, audience } = turn;
+  const demoRequest = ++demoStatusRequest;
   stopVoice();
   const speak = Boolean(state.voice?.enabled && !state.savingVoice);
   if (speak) unlockAudio();
@@ -1012,15 +1031,21 @@ async function sendTurn(submission) {
         state.unsent[audience].push(submission);
       }
     }
-    if (error.message === "disabled") state.enabled = false;
+    const code = error.message;
+    if (code === "disabled") state.enabled = false;
     if (playback && state.playback === playback) stopVoice();
-    if (demoTurnErrors.has(error.message)) {
-      if (error.message === "demo_archive_stopped") state.demoSetup = { state: "archive_stopped" };
-      else if (error.message === "demo_archive_not_demo") state.demoSetup = { state: "archive_not_demo" };
-      else await readDemoStatus().catch(() => {});
-      if (!delivered && demoActions[state.demoSetup?.state]) state.pendingDemoTurn = submission;
+    let noticeKey = code;
+    if (demoTurnErrors.has(code)) {
+      const archiveState = demoArchiveStates[code];
+      if (archiveState) {
+        state.demoSetup = { state: archiveState };
+        if (!delivered && demoActions[archiveState]) state.pendingDemoTurn = submission;
+        noticeKey = "";
+      } else {
+        void refreshDemoAfterTurnError(demoRequest, code, delivered ? null : submission);
+      }
     }
-    notice("chat-status", demoTurnErrors.has(error.message) && demoMessages[state.demoSetup?.state] ? "" : error.message, true);
+    notice("chat-status", noticeKey, true);
   } finally { state.sending = false; renderChat(); }
 }
 $("trial-start").addEventListener("click", async () => {
