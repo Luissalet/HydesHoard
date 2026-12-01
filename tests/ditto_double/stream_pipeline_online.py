@@ -107,13 +107,16 @@ class StreamSDK:
         return {"source": source}
 
     def setup(self, source_path, output_path, **kwargs):
-        self.source_info = self.avatar_registrar(source_path, max_dim=1920, n_frames=-1, crop_scale=2.3,
+        probe(setup_kwargs={key: kwargs[key] for key in ("max_size", "sampling_timesteps") if key in kwargs})
+        self.source_info = self.avatar_registrar(source_path, max_dim=kwargs.get("max_size", 1920), n_frames=-1,
+                                                 crop_scale=2.3,
                                                  crop_vx_ratio=0, crop_vy_ratio=-0.125, crop_flag_do_rot=True)
         self.online_mode = kwargs.get("online_mode", False)
         self.writer = VideoWriterByImageIO(output_path + ".tmp.mp4")
         self.stop_event = threading.Event()
         self.worker_exception = None
-        self.frames = queue.Queue()
+        # Like the real pipeline: motion goes through this queue on its way to the drawing stages.
+        self.warp_f3d_queue = queue.Queue()
         self.chunks = 0
         self.made = 0
         self.features = self.audio2motion.overlap_v2
@@ -139,14 +142,14 @@ class StreamSDK:
             # valid_clip_len features only give context, so they never become frames.
             self.features += 1
             if self.features > self.audio2motion.valid_clip_len:
-                self.frames.put(self.made)
+                self.warp_f3d_queue.put(self.made)
                 self.made += 1
 
     def _writer_worker(self):
         try:
             while not self.stop_event.is_set():
                 try:
-                    item = self.frames.get(timeout=0.2)
+                    item = self.warp_f3d_queue.get(timeout=0.2)
                 except queue.Empty:
                     continue
                 if item is None:
@@ -162,7 +165,7 @@ class StreamSDK:
             self.stop_event.set()
 
     def close(self):
-        self.frames.put(None)
+        self.warp_f3d_queue.put(None)
         for thread in self.thread_list:
             thread.join()
         probe(chunks=self.chunks, frames=self.made, online=self.online_mode, n_d=self.N_d, blend_ok=self.blend_ok)

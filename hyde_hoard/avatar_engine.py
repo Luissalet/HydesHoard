@@ -14,6 +14,7 @@ from .avatar import AvatarLink
 from .hoard_link.atomic import write_bytes_atomic
 
 WORKER = Path(__file__).with_name("avatar_worker.py")
+TUNING_NAMES = ("STEPS", "SIZE", "EVERY")
 _FLAGS = (getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
           if os.name == "nt" else 0)
 
@@ -29,7 +30,7 @@ class AvatarEngine:
 
     def __init__(self, data_dir: Path, python: str, engine: str = "numbered", *, reference: str | None = None,
                  gpu: str | None = None, engine_root: str | None = None, startup_timeout: float = 180,
-                 transport=None):
+                 transport=None, tuning: dict | None = None):
         if not Path(python).is_file():
             raise ValueError("The avatar interpreter does not exist.")
         if engine != "numbered" and not Path(engine).is_file():
@@ -43,6 +44,8 @@ class AvatarEngine:
         self.reference = reference
         self.gpu = gpu
         self.engine_root = engine_root
+        # Speed settings for the real engine (STEPS, SIZE, EVERY); the engine checks the ranges itself.
+        self.tuning = {name: str(value) for name, value in (tuning or {}).items() if name in TUNING_NAMES}
         self.token: str | None = None
         self.engine_state: dict | None = None
         self.detail: str | None = None
@@ -64,7 +67,9 @@ class AvatarEngine:
         return cls(data_dir, python, os.environ.get("HYDE_AVATAR_ENGINE", "numbered").strip() or "numbered",
                    reference=os.environ.get("HYDE_AVATAR_REFERENCE") or None,
                    gpu=os.environ.get("HYDE_AVATAR_GPU") or None,
-                   engine_root=os.environ.get("HYDE_AVATAR_ENGINE_ROOT") or None)
+                   engine_root=os.environ.get("HYDE_AVATAR_ENGINE_ROOT") or None,
+                   tuning={name: os.environ[f"HYDE_AVATAR_{name}"].strip() for name in TUNING_NAMES
+                           if os.environ.get(f"HYDE_AVATAR_{name}", "").strip()})
 
     @staticmethod
     def _name(engine: str) -> str:
@@ -108,6 +113,8 @@ class AvatarEngine:
                         "AVATAR_REQUIRE_GPU": "1"})
         if self.engine_root and self.engine != "numbered":
             env["AVATAR_ENGINE_ROOT"] = str(self.engine_root)
+        if self.engine != "numbered":
+            env.update({f"AVATAR_{name}": value for name, value in self.tuning.items()})
         return env
 
     def _health(self) -> dict | None:

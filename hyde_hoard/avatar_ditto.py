@@ -29,6 +29,10 @@ WINDOW = 10 * 640 + 80  # samples per chunk (6 480)
 MAX_JPEG = 24 * 1024
 CFG_NAME = ("ditto_cfg", "v0.4_hubert_cfg_pytorch.pkl")
 WEIGHTS_DIR = "ditto_pytorch"
+# Speed settings (environment of the engine process, set by Hyde from HYDE_AVATAR_STEPS / _SIZE / _EVERY).
+# Measured on one 16 GB card at 512 px: 50 diffusion steps draw about 9 frames per second, 10 steps about 11;
+# drawing one frame in two (motion still computed at 25 per second) is what keeps up with the voice.
+TUNING = {"steps": (10, 1, 50), "size": (512, 256, 1920), "every": (2, 1, 3)}
 _LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 _PICKLE_GLOBALS = {
     ("numpy._core.multiarray", "_reconstruct"),
@@ -209,6 +213,43 @@ def encode_jpeg(rgb, width: int, height: int) -> bytes | None:
         bgr = cv2.resize(full, size, interpolation=cv2.INTER_AREA)
 
 
+def tuning(environ=os.environ) -> dict:
+    """Whole numbers within their range; anything else keeps the default (and says so in the log)."""
+    result = {}
+    for name, (default, low, high) in TUNING.items():
+        raw = environ.get(f"AVATAR_{name.upper()}", "").strip()
+        value = default
+        if raw:
+            try:
+                value = int(raw)
+            except ValueError:
+                value = None
+            if value is None or not low <= value <= high:
+                print(f"AVATAR_{name.upper()}={raw!r} ignored: whole number from {low} to {high}; "
+                      f"using {default}", file=sys.stderr, flush=True)
+                value = default
+        result[name] = value
+    return result
+
+
+class EveryOther:
+    """Wraps the queue into the drawing stages so only one motion frame in ``every`` is drawn.
+
+    Motion is still computed for every frame (it carries per-frame state such as blinks), so the frames
+    that are drawn sit exactly where they would at 25 per second."""
+
+    def __init__(self, target, every: int):
+        self.target, self.every, self.count = target, every, 0
+        self.put_original = target.put
+
+    def put(self, item, *args, **kwargs):
+        if item is not None:
+            number, self.count = self.count, self.count + 1
+            if number % self.every:
+                return None
+        return self.put_original(item, *args, **kwargs)
+
+
 class EngineBusy(RuntimeError):
     """One job at a time: the worker answers 409 engine_busy instead of an engine failure."""
 
@@ -223,12 +264,13 @@ class Runtime:
         self.detail = None
         self.warm_seconds = None
         self.sdk = None
+        self.tuning = tuning()
         self.busy = threading.Lock()
         self.guard = threading.Lock()
         self.sources = {}
 
     def status(self) -> dict:
-        result = {"state": self.state}
+        result = {"state": self.state, "tuning": dict(self.tuning)}
         if self.detail:
             result["detail"] = self.detail
         if self.warm_seconds is not None:
@@ -263,6 +305,8 @@ class Runtime:
         import numpy as np
 
         force_weights_only(torch)
+        if torch.cuda.is_available():
+            torch.backends.cudnn.benchmark = True  # measured: about 17 % more frames per second
         if os.environ.get("AVATAR_REQUIRE_GPU") == "1" and not torch.cuda.is_available():
             raise RuntimeError("The configured GPU is not available")
         if str(code) not in sys.path:
@@ -290,13 +334,38 @@ class Runtime:
             defaults = sdk.default_kwargs
             frames = defaults.get("template_n_frames", -1)
             self._register(register, str(reference), {
-                "max_dim": defaults.get("max_size", 1920),
+                "max_dim": self.tuning["size"],
                 "n_frames": frames if frames > 0 else defaults.get("N_d", -1),
                 "crop_scale": defaults.get("crop_scale", 2.3),
                 "crop_vx_ratio": defaults.get("crop_vx_ratio", 0),
                 "crop_vy_ratio": defaults.get("crop_vy_ratio", -0.125),
                 "crop_flag_do_rot": defaults.get("crop_flag_do_rot", True),
             })
+            self._rehearse(sdk, str(reference), np)
+
+    def _rehearse(self, sdk, reference, np) -> None:
+        """Run one silent job through the whole pipeline while warming, frames discarded.
+
+        The first job on a fresh process tunes the GPU kernels for every shape it meets; measured in Hyde that
+        took the job's creation past the 12 s Hyde waits for it, and the reply played without its picture."""
+        FrameSink.target = None
+        settings = self.tuning
+        sdk.setup(reference, str(Path.cwd() / "avatar-frames.unused.mp4"), online_mode=True,
+                  max_size=settings["size"], sampling_timesteps=settings["steps"])
+        sdk.setup_Nd(N_d=-1, fade_in=-1, fade_out=-1, ctrl_info={})
+        context = (sdk.audio2motion.valid_clip_len - sdk.audio2motion.overlap_v2) * (DITTO_RATE // DITTO_FPS)
+        audio = np.zeros(LEAD + max(0, context) + 2 * sdk.audio2motion.valid_clip_len * (DITTO_RATE // DITTO_FPS),
+                         dtype=np.float32)
+        position = 0
+        while position < len(audio):
+            chunk = audio[position:position + WINDOW]
+            if len(chunk) < WINDOW:
+                chunk = np.pad(chunk, (0, WINDOW - len(chunk)))
+            sdk.run_chunk(chunk, (3, 5, 2))
+            position += HOP
+        sdk.close()
+        if sdk.worker_exception is not None:
+            raise RuntimeError("The engine pipeline failed while warming") from sdk.worker_exception
 
     def _register(self, register, source, kwargs):
         stat = os.stat(source)
@@ -345,7 +414,13 @@ class Engine:
         self.sdk = RUNTIME.sdk
         try:
             FrameSink.target = self._frame
-            self.sdk.setup(str(reference), str(Path.cwd() / "avatar-frames.unused.mp4"), online_mode=True)
+            settings = RUNTIME.tuning
+            self.every = settings["every"]
+            self.sdk.setup(str(reference), str(Path.cwd() / "avatar-frames.unused.mp4"), online_mode=True,
+                           max_size=settings["size"], sampling_timesteps=settings["steps"])
+            if self.every > 1:
+                queue = self.sdk.warp_f3d_queue
+                queue.put = EveryOther(queue, self.every).put
             self.sdk.setup_Nd(N_d=-1, fade_in=-1, fade_out=-1, ctrl_info={})
         except BaseException:
             self._release()
@@ -376,7 +451,7 @@ class Engine:
             number, self.produced = self.produced, self.produced + 1
             if self.closed:
                 return
-            index = number * self.fps // DITTO_FPS
+            index = number * self.every * self.fps // DITTO_FPS
             sample = index * self.rate // self.fps
             if index <= self.last_index or sample >= self.received:
                 return

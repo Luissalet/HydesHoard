@@ -363,8 +363,13 @@ class Worker:
             return {"state": "failed", "detail": "status_unavailable"}
         if not isinstance(state, dict) or state.get("state") not in ("stopped", "warming", "ready", "failed"):
             return {"state": "failed", "detail": "invalid_status"}
-        return {key: value for key, value in state.items()
-                if key in ("state", "detail", "warm_seconds") and isinstance(value, (str, int, float))}
+        result = {key: value for key, value in state.items()
+                  if key in ("state", "detail", "warm_seconds") and isinstance(value, (str, int, float))}
+        tuning = state.get("tuning")
+        if isinstance(tuning, dict):  # the engine's speed settings, shown to the owner as they are in use
+            result["tuning"] = {key: value for key, value in tuning.items()
+                                if key in ("steps", "size", "every") and type(value) is int}
+        return result
 
     def create(self, data) -> dict:
         setup = parse_start(data)

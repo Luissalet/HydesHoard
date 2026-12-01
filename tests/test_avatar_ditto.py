@@ -46,9 +46,11 @@ def probe(root):
     return json.loads((root / "probe.json").read_text(encoding="utf-8"))
 
 
-def start(tmp_path, root, reference):
+def start(tmp_path, root, reference, tuning=None):
+    # Most checks follow every frame at 25 per second; the shipped defaults are checked on their own.
     engine = AvatarEngine(tmp_path / "worker", ENGINE_PYTHON, str(ADAPTER), reference=str(reference),
-                          engine_root=str(root), startup_timeout=120)
+                          engine_root=str(root), startup_timeout=120,
+                          tuning={"EVERY": "1"} if tuning is None else tuning)
     first = engine.start()
     deadline = time.monotonic() + 180
     state = first
@@ -321,3 +323,54 @@ def test_jpeg_contract_holds_for_sizes_textures_and_endings(tmp_path):
         assert "synthetic engine failure" in engine.log_file.read_text(errors="replace")
     finally:
         engine.stop()
+
+
+def test_default_speed_settings_draw_one_frame_in_two_on_the_25_grid(tmp_path):
+    """Shipped defaults: 10 diffusion steps, 512 px, one frame in two drawn, each at its own audio sample."""
+    root, reference = build_root(tmp_path)
+    engine, _, state = start(tmp_path, root, reference, tuning={})
+    rate = 24000
+    try:
+        assert state["state"] == "running", engine.log_file.read_text(errors="replace")
+        with remote(engine) as client:
+            health = client.get("/health").json()["engine_state"]
+            assert health["tuning"] == {"steps": 10, "size": 512, "every": 2}
+            assert create(client, "c" * 32, rate).status_code == 201
+            push_all(client, "c" * 32, tone(rate, 2.0), rate, 4800)
+            assert client.post(f"/avatar/jobs/{'c' * 32}/input-end", json={}).json() == {"state": "complete"}
+            final, samples = check_frames(frames(client, "c" * 32), 320, 240, rate, 2 * rate)
+            assert final == "complete" and samples == [1920 * k for k in range(25)]
+        loaded = probe(root)
+        assert loaded["setup_kwargs"] == {"max_size": 512, "sampling_timesteps": 10}
+        assert loaded["registrations"] == 1  # the warm-up registration is reused by the job
+    finally:
+        engine.stop()
+
+
+def test_speed_settings_reach_the_engine_and_bad_values_fall_back(tmp_path):
+    root, reference = build_root(tmp_path)
+    engine, _, state = start(tmp_path, root, reference, tuning={"STEPS": "20", "SIZE": "abc", "EVERY": "9"})
+    try:
+        assert state["state"] == "running", engine.log_file.read_text(errors="replace")
+        with remote(engine) as client:
+            assert client.get("/health").json()["engine_state"]["tuning"] == {"steps": 20, "size": 512, "every": 2}
+        log = engine.log_file.read_text(errors="replace")
+        assert "AVATAR_SIZE='abc' ignored" in log and "AVATAR_EVERY='9' ignored" in log
+    finally:
+        engine.stop()
+
+
+def test_hyde_reads_speed_settings_only_for_the_real_engine(tmp_path, monkeypatch):
+    python = tmp_path / "python.exe"
+    python.write_bytes(b"")
+    monkeypatch.setenv("HYDE_AVATAR_PYTHON", str(python))
+    monkeypatch.setenv("HYDE_AVATAR_ENGINE", str(ADAPTER))
+    monkeypatch.setenv("HYDE_AVATAR_STEPS", " 15 ")
+    monkeypatch.setenv("HYDE_AVATAR_EVERY", "1")
+    monkeypatch.delenv("HYDE_AVATAR_SIZE", raising=False)
+    engine = AvatarEngine.from_env(tmp_path / "data")
+    env = engine._environment()
+    assert env["AVATAR_STEPS"] == "15" and env["AVATAR_EVERY"] == "1" and "AVATAR_SIZE" not in env
+    assert not any(key.startswith("HYDE_") for key in env)
+    engine.engine = "numbered"
+    assert not any(key in engine._environment() for key in ("AVATAR_STEPS", "AVATAR_EVERY"))
