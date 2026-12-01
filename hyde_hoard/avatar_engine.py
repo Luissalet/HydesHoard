@@ -58,6 +58,7 @@ class AvatarEngine:
         self.port: int | None = None
         self.state = "stopped"
         self.reason: str | None = None
+        self.deadline: float | None = None  # the start, warming included, must end by then
 
     @classmethod
     def from_env(cls, data_dir: Path):
@@ -150,6 +151,10 @@ class AvatarEngine:
         health = self._health()
         if health is not None:
             self._apply(health)
+        if self.state == "warming" and self.deadline is not None and time.monotonic() > self.deadline:
+            # A load that hangs without failing must not hold the card and the panel forever.
+            self._terminate()
+            self.state, self.reason = "failed", "startup_timeout"
 
     def start(self, choice: str | None = None) -> dict:
         with self.lock:
@@ -174,7 +179,7 @@ class AvatarEngine:
                 self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                                 cwd=str(self.data_dir), env=self._environment(),
                                                 creationflags=_FLAGS, close_fds=True)
-            deadline = time.monotonic() + self.startup_timeout
+            deadline = self.deadline = time.monotonic() + self.startup_timeout
             while time.monotonic() < deadline:
                 if self.process.poll() is not None:
                     self.state, self.reason, self.process = "failed", "worker_exited", None

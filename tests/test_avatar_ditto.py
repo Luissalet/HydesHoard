@@ -469,6 +469,13 @@ now[0] += 10.0  # far behind: every frame would be late
 for k in range(60, 80):
     cadence.put(("motion", k))
 result["behind"] = [item[1] for item in target.items]
+target.items.clear(); cadence.sent.clear()
+state["margin"] = 1.0  # a wide margin refuses the ordinary frames, the forced ones still fit within 150 ms
+now[0] = state["first"] + 0.8 + cadence.count / 25 - 0.05  # the next motion frame is due in 50 ms
+for k in range(100, 120):
+    now[0] += 0.04
+    cadence.put(("motion", k))
+result["slightly"] = [item[1] for item in target.items]
 cadence.put(None)
 result["end"] = target.items[-1] is None
 print(json.dumps(result))
@@ -476,8 +483,9 @@ print(json.dumps(result))
     result = json.loads(engine_python(script, cwd=tmp_path).strip().splitlines()[-1])
     assert result["before"] == [0, 2, 4, 6, 8]
     assert result["ahead"] == list(range(10, 60, 2))
-    behind = result["behind"]
-    assert all(b - a == 4 for a, b in zip(behind, behind[1:]))  # skipped, but never more than MAX_STEP apart
+    assert result["behind"] == []  # far behind: no frame at all rather than lips that trail the voice
+    slightly = result["slightly"]
+    assert slightly and all(b - a == 4 for a, b in zip(slightly, slightly[1:]))  # no margin, still in time
     assert result["end"]  # the end of the motion always reaches the drawing stages
 
 
@@ -648,6 +656,57 @@ deadline = time.monotonic() + 3
 while adapter.RUNTIME.busy.at is None and time.monotonic() < deadline:
     time.sleep(0.02)
 result["rejected"] = {{"stopped": pipeline.stop_event.is_set(), "released": adapter.RUNTIME.busy.at is not None}}
+
+# 7. a setup that fails after starting a stage: the stage ends before the engine is handed over
+class Admission(Busy):
+    def acquire(self, blocking=True): return True
+class Failing(Pipeline):
+    def setup(self, *a, **k):
+        self.stop_event = threading.Event()
+        self.marked = []
+        def stage():
+            self.stop_event.wait(5)
+            time.sleep(0.3)  # still finishing a frame after the stop
+            target = adapter.FrameSink.target
+            if target is not None:
+                self.marked.append(target)
+        self.thread_list = [threading.Thread(target=stage, daemon=True)]
+        self.thread_list[0].start()
+        self.warp_f3d_queue = queue.Queue()
+    def setup_Nd(self, **kwargs):
+        raise RuntimeError("synthetic setup failure")
+pipeline = Failing()
+adapter.RUNTIME.state, adapter.RUNTIME.sdk = "ready", pipeline
+adapter.RUNTIME.tuning = {{"steps": 10, "size": 512, "every": 2, "adapt": 1}}
+adapter.RUNTIME.busy = Admission(lambda: [thread.is_alive() for thread in pipeline.thread_list])
+picture = __import__("pathlib").Path("synthetic-reference.png"); picture.write_bytes(b"synthetic")
+failed = None
+try:
+    adapter.Engine({{"sample_rate": 16000, "fps": 25, "width": 64, "height": 64}}, str(picture), lambda s, i: None)
+except RuntimeError as error:
+    failed = str(error)
+deadline = time.monotonic() + 3
+while adapter.RUNTIME.busy.at is None and time.monotonic() < deadline:
+    time.sleep(0.02)
+result["setup"] = {{"failed": failed, "stopped": pipeline.stop_event.is_set(), "released": adapter.RUNTIME.busy.at is not None,
+                   "alive_at_release": adapter.RUNTIME.busy.state}}
+
+# 8. a frame widens the lead while the feeder is deciding to stop: the feeder takes the new speech itself
+pipeline = Pipeline()
+pipeline.run_chunk = lambda chunk, size: pipeline.calls.append(time.monotonic())
+widen = job(pipeline, 3, 0)
+widen.horizon = adapter.WINDOW  # exactly one window fits for now
+runs, original = [], widen._run
+def run(final, more=None):
+    runs.append(final)
+    original(final, more)
+    if len(runs) == 1:
+        with widen.lock:
+            widen.drawn_until += 40  # drawn meanwhile; it saw a feeder running and started none
+widen._run = run
+widen.feeding = True
+widen._backlog()
+result["widen"] = {{"runs": len(runs), "chunks": len(pipeline.calls), "feeding": widen.feeding}}
 print(json.dumps(result))
 """, encoding="utf-8")
     result = json.loads(engine_python(script, cwd=tmp_path).strip().splitlines()[-1])
@@ -659,3 +718,6 @@ print(json.dumps(result))
     assert result["stages"] == {"released_while_running": False, "released": True,
                                 "alive_at_release": [False, False]}, result
     assert result["rejected"] == {"stopped": True, "released": True}, result
+    assert result["setup"] == {"failed": "synthetic setup failure", "stopped": True, "released": True,
+                               "alive_at_release": [False]}, result
+    assert result["widen"]["runs"] >= 2 and result["widen"]["chunks"] >= 2 and not result["widen"]["feeding"], result

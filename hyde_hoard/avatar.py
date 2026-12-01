@@ -109,7 +109,16 @@ class AvatarSession:
         self.ready.set()
         if self.sender is not None and not self.sender.done():
             self.sender.cancel()
+        self._drop_queued()
         self._cancel_if_started()
+
+    def _drop_queued(self) -> None:
+        """A stopped picture keeps none of the voice blocks it was given (they can add up to a whole reply)."""
+        while True:
+            try:
+                self.events.get_nowait()
+            except asyncio.QueueEmpty:
+                return
 
     def _cancel_if_started(self) -> None:
         if self.create_started and self.canceller is None:
@@ -167,6 +176,7 @@ class AvatarSession:
         finally:
             if not done:
                 self.stopped = True
+                self._drop_queued()
             self.ready.set()
             if not done:
                 self._cancel_if_started()

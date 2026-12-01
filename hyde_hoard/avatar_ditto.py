@@ -43,6 +43,7 @@ PLAYBACK_LEAD_MS = 800
 CADENCE_MARGIN_MS = 300  # starting margin; it grows when a frame comes close and shrinks slowly when all is early
 CADENCE_MARGIN_MAX_MS = 1500
 MAX_STEP = 4
+LATE_LIMIT_MS = 150  # the most a drawn frame may trail its voice
 CFG_NAME = ("ditto_cfg", "v0.4_hubert_cfg_pytorch.pkl")
 WEIGHTS_DIR = "ditto_pytorch"
 # The pipeline's queues, first to last: a stopped stage may be stuck putting into one of them.
@@ -261,7 +262,9 @@ class Cadence:
     is drawn, and a frame is sent only if, behind the frames already on their way, it can be drawn before the
     moment it will be shown. When the card cannot keep up the picture gets fewer frames instead of falling
     behind the voice (measured: at one in two, a 32 s reply ended 3.8 s late). After MAX_STEP skipped frames one
-    is sent anyway, so the face never freezes for long."""
+    is sent even without the margin, so the face keeps moving, but never one that would be more than LATE_LIMIT_MS
+    late: with the machine starved the forced frames alone outran it (measured: a 63 s reply ended minutes
+    behind), and a still face is better than lips that do not match the voice."""
 
     def __init__(self, target, every: int, clock, adapt: bool = True):
         self.every, self.clock, self.adapt = every, clock, adapt  # clock(): (first frame, seconds per drawn frame, margin in s)
@@ -278,10 +281,12 @@ class Cadence:
         if not self.adapt:
             return True
         first_at, per_frame, margin = self.clock()
-        if first_at is None or gap >= MAX_STEP:
+        if first_at is None:
             return True
         ready = time.monotonic() + (len(self.sent) + 1) * per_frame
         shown = first_at + PLAYBACK_LEAD_MS / 1000 + number / DITTO_FPS
+        if gap >= MAX_STEP:
+            return ready <= shown + LATE_LIMIT_MS / 1000
         return ready <= shown - margin
 
     def put(self, item, *args, **kwargs):
@@ -487,6 +492,7 @@ class Engine:
         self.flushed = False  # drawn to the end and the pipeline closed: nothing of it is left running
         self.released = False
         self.sdk = RUNTIME.sdk
+        self.audio = np.zeros(0, dtype=np.float32)
         try:
             FrameSink.target = self._frame
             settings = RUNTIME.tuning
@@ -498,36 +504,38 @@ class Engine:
                                    adapt=bool(settings["adapt"]))
             queue.put = self.cadence.put
             self.sdk.setup_Nd(N_d=-1, fade_in=-1, fade_out=-1, ctrl_info={})
-        except BaseException:
-            self._release()
-            raise
-        self.resampler = Resampler(self.rate)
-        # In online mode the first window only gives context: its frames are never drawn. Feeding that much
-        # silence first makes frame 0 match audio sample 0 (measured: without it, lips ran 2.4 s ahead).
-        audio2motion = self.sdk.audio2motion
-        context = (audio2motion.valid_clip_len - audio2motion.overlap_v2) * (DITTO_RATE // DITTO_FPS)
-        self.audio = np.zeros(LEAD + max(0, context), dtype=np.float32)
-        self.horizon = len(self.audio) + int(AHEAD_SECONDS * DITTO_RATE)
-        try:
+            self.resampler = Resampler(self.rate)
+            # In online mode the first window only gives context: its frames are never drawn. Feeding that much
+            # silence first makes frame 0 match audio sample 0 (measured: without it, lips ran 2.4 s ahead).
+            audio2motion = self.sdk.audio2motion
+            context = (audio2motion.valid_clip_len - audio2motion.overlap_v2) * (DITTO_RATE // DITTO_FPS)
+            self.audio = np.zeros(LEAD + max(0, context), dtype=np.float32)
+            self.horizon = len(self.audio) + int(AHEAD_SECONDS * DITTO_RATE)
             self._run(final=False)  # the silence is known now: process it before the first word arrives
         except BaseException:
-            self._release()
+            self._release()  # not flushed: the stages this setup started are stopped and settled first
             raise
 
     def _stop(self) -> None:
         """Close the job and stop the pipeline (the caller holds ``self.lock``)."""
         self.closed = True
-        if not self.released:  # once released the engine belongs to the next job
-            self.sdk.stop_event.set()
+        event = getattr(self.sdk, "stop_event", None)
+        if event is not None and not self.released:  # once released the engine belongs to the next job
+            event.set()
         self.fed.notify_all()
 
     def _release(self) -> None:
-        """Hand the shared engine to the next job, once nothing of this one can touch it any more."""
+        """Hand the shared engine to the next job, once nothing of this one can touch it any more.
+
+        The only direct hand-over is after a flush that closed the pipeline; every other way out (cancel, error,
+        a failed setup) stops the pipeline and settles it first."""
         with self.lock:
             if self.released:
                 return
+            stopped = not self.flushed
+            if stopped:
+                self._stop()
             self.released = True
-            stopped = self.closed and not self.flushed
         if stopped:
             threading.Thread(target=self._settle, name="avatar-settle", daemon=True).start()
             return
@@ -559,6 +567,13 @@ class Engine:
             if not noticed and time.monotonic() - started > SETTLE_NOTICE_SECONDS:
                 noticed = True
                 print("avatar engine: a stopped stage has not ended yet; the engine stays busy", file=sys.stderr)
+                with RUNTIME.guard:
+                    if RUNTIME.state == "ready":  # visible to the owner, who can restart the engine
+                        RUNTIME.state, RUNTIME.detail = "failed", "stage_stuck"
+        if noticed:
+            with RUNTIME.guard:
+                if RUNTIME.state == "failed" and RUNTIME.detail == "stage_stuck":
+                    RUNTIME.state, RUNTIME.detail = "ready", None
         self._hand_over()
 
     def _hand_over(self) -> None:
@@ -613,14 +628,21 @@ class Engine:
         return self.horizon + (self.drawn_until + 1) * (DITTO_RATE // DITTO_FPS)
 
     def _backlog(self) -> None:
-        """As frames are drawn, turn the speech that was held back into features."""
-        try:
-            self._run(final=False)
-        except Exception:
-            pass  # a pipeline failure is reported by the next push or by finish
-        finally:
+        """As frames are drawn, turn the speech that was held back into features.
+
+        The decision to stop is taken under the same lock a drawn frame uses to start a feeder, so a frame that
+        widens the lead while this one is finishing is never lost."""
+        while True:
+            try:
+                self._run(final=False)
+            except Exception:
+                with self.lock:
+                    self.feeding = False
+                return  # a pipeline failure is reported by the next push or by finish
             with self.lock:
-                self.feeding = False
+                if self.closed or len(self.audio) < WINDOW or self.processed + WINDOW > self._limit():
+                    self.feeding = False
+                    return
 
     def _run(self, final: bool, more=None) -> None:
         with self.run_lock:

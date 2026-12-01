@@ -455,3 +455,27 @@ def test_a_job_that_ends_in_error_on_its_own_stops_its_engine_once(monkeypatch):
     assert json.loads(written[-1])["state"] == "error"
     silent.cancel()
     assert Engine.cancels == [True]
+
+
+def test_a_load_that_hangs_while_warming_fails_at_the_start_deadline(tmp_path):
+    """The worker answers "warming" and never gets further: once the start deadline passes, status reports the
+    failure and the worker process is ended, instead of warming forever."""
+    engine = AvatarEngine(tmp_path, sys.executable, startup_timeout=10)
+    ended = []
+
+    class Process:
+        def poll(self):
+            return None if not ended else 0
+
+        def terminate(self):
+            ended.append(True)
+
+        def wait(self, timeout=None):
+            return 0
+
+    engine.process, engine.state, engine.deadline = Process(), "warming", time.monotonic() + 10
+    engine._health = lambda: {"service": "hyde-avatar-worker", "engine_state": {"state": "warming"}}
+    assert engine.status()["state"] == "warming" and not ended
+    engine.deadline = time.monotonic() - 1  # the clock moved past the deadline
+    status = engine.status()
+    assert (status["state"], status["reason"]) == ("failed", "startup_timeout") and ended == [True]

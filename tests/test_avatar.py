@@ -344,3 +344,32 @@ def test_long_drawing_after_the_voice_does_not_cancel_the_picture(tmp_path):
     passed = asyncio.run(run())
     assert len(passed) == len(SPEECH)
     assert len(ended) == 1 and deleted == []
+
+def test_a_failed_picture_keeps_none_of_the_voice_blocks(tmp_path):
+    """The job cannot be created while the voice keeps coming: the voice passes untouched and the session holds
+    no queued block afterwards, so finished replies do not keep their audio around."""
+    speech = [SPEECH[0]] + [{"type": "audio", "offset_frames": 64 * k, "frames": 64, "data_base64": "AAAA"}
+                            for k in range(12)] + [SPEECH[-1]]
+
+    async def worker(request):
+        if request.method == "DELETE":
+            return httpx.Response(200, json={"state": "cancelled"})
+        raise httpx.ConnectError("worker gone", request=request)
+
+    async def run():
+        key = tmp_path / "key"
+        key.write_text("synthetic", encoding="utf8")
+        link = AvatarLink("http://127.0.0.1:9/api/avatar", key, transport=httpx.MockTransport(worker))
+        session = link.session("pfailed")
+
+        async def records():
+            for event in speech:
+                yield (json.dumps(event) + "\n").encode()
+        passed = [line async for line in session.tap(records())]
+        await asyncio.gather(session.sender, return_exceptions=True)
+        await asyncio.sleep(0.05)
+        return passed, session
+
+    passed, session = asyncio.run(run())
+    assert len(passed) == len(speech) and session.stopped
+    assert session.events.qsize() == 0
