@@ -186,6 +186,14 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
             return await run_in_threadpool(avatar_engine.stop)
         return await run_in_threadpool(avatar_engine.start, data.engine)
 
+    @app.get("/api/avatar/idle", dependencies=[Depends(owner)])
+    async def avatar_idle():
+        link = current_avatar()
+        loop = await link.idle() if link is not None else None
+        if loop is None:
+            raise DomainError("avatar_idle_missing", 404)
+        return loop
+
     @app.get("/api/avatar/engine", dependencies=[Depends(owner)])
     async def avatar_engine_status():
         if avatar_engine is None:

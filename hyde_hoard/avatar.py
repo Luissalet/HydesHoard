@@ -17,6 +17,9 @@ _ROUTE = re.compile(r"/(?:api/avatar|api/apps/[a-z0-9_-]{1,64}/stream/avatar)")
 _MAX_FRAME_LINE = 40 * 1024
 _MAX_EVENTS = 4096 + 2  # start, the worker's block limit, end
 _ENGINE_EVENTS = ("start", "audio", "end")
+FRAME_SIDE = 512
+_MAX_IDLE_FRAMES = 150
+_BASE64 = re.compile(r"[A-Za-z0-9+/]+=*")
 
 
 class AvatarLink:
@@ -48,6 +51,26 @@ class AvatarLink:
 
     def session(self, playback_id: str):
         return AvatarSession(self, playback_id)
+
+    async def idle(self) -> dict | None:
+        """The engine's resting loop (the avatar blinking and breathing), checked before it reaches the page."""
+        try:
+            async with self.client() as client:
+                response = await client.get("idle", timeout=httpx.Timeout(2, read=10))
+                if response.status_code != 200:
+                    return None
+                data = response.json()
+        except (OSError, ValueError, httpx.HTTPError):
+            return None
+        if not isinstance(data, dict) or data.get("format") not in ("jpeg", "png"):
+            return None
+        frames, frame_ms = data.get("frames"), data.get("frame_ms")
+        if (type(frame_ms) is not int or not 40 <= frame_ms <= 200 or not isinstance(frames, list)
+                or not 1 <= len(frames) <= _MAX_IDLE_FRAMES
+                or not all(isinstance(item, str) and 0 < len(item) <= _MAX_FRAME_LINE and _BASE64.fullmatch(item)
+                           for item in frames)):
+            return None
+        return {"format": data["format"], "frame_ms": frame_ms, "frames": frames}
 
 
 class AvatarSession:
@@ -98,6 +121,8 @@ class AvatarSession:
                 created = await client.post("jobs", json={
                     "job_id": job_id,
                     "avatar_id": "demo", "playback_id": self.playback_id, "sample_rate": start["sample_rate"],
+                    # Square frames at the engine's working size: the panel shows the whole face, not a crop.
+                    "width": FRAME_SIDE, "height": FRAME_SIDE,
                 })
                 receipt = created.raise_for_status().json()
                 if receipt["job_id"] != job_id or receipt["state"] != "open":

@@ -197,6 +197,19 @@ const node = (tag, text, className) => {
   return el;
 };
 
+// The avatar at rest (blinking, breathing) replaces the waiting picture while the engine runs.
+let idleFor = null;
+function syncIdleLoop(engine) {
+  const key = engine?.state === "running" ? `${engine.engine}:${engine.warm_seconds ?? ""}` : null;
+  if (key === idleFor) return;
+  idleFor = key;
+  if (!key) {
+    avatarPanel.setIdle(null);
+    return;
+  }
+  api("/api/avatar/idle").then((loop) => { if (idleFor === key) avatarPanel.setIdle(loop); }).catch(() => {});
+}
+
 async function api(path, method = "GET", body) {
   const response = await fetch(path, {
     method,
@@ -261,6 +274,7 @@ function refreshSwitch() {
   $("avatar-engine").hidden = $("avatar-engine-state").hidden = !engine;
   const choices = engine?.choices || [];
   $("avatar-engine-choice").hidden = !engine || choices.length < 2;
+  syncIdleLoop(engine);
   if (engine) {
     const running = engine.state === "running" || engine.state === "warming";
     const reason = engine.state === "failed" && engine.reason ? COPY[state.lang][`avatarReason_${engine.reason}`] : "";

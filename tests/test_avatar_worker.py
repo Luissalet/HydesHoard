@@ -345,3 +345,67 @@ def test_missing_engine_on_disk_is_reported_and_speech_continues(tmp_path, monke
         assert record_list(client.get(voice["stream_url"]))[1]["data_base64"] == PCM
         started = client.post("/api/avatar/engine", headers=OWNER, json={"action": "start"})
         assert started.status_code == 200 and started.json()["reason"] == "engine_misconfigured"
+
+
+IDLE_ENGINE = JPEG_ENGINE.replace("class Engine:", "class Engine:\n    LOOP = LOOP_VALUE\n\n    @classmethod\n    def idle(cls):\n        return cls.LOOP\n")
+
+
+@pytest.mark.parametrize(("loop", "served"), [
+    ('{"format": "jpeg", "frame_ms": 80, "frames": [b"\\xff\\xd8\\xff" + bytes([n]) for n in range(3)]}', True),
+    ('{"format": "png", "frame_ms": 80, "frames": [b"\\xff\\xd8\\xffx"]}', False),
+    ('{"format": "jpeg", "frame_ms": 39, "frames": [b"\\xff\\xd8\\xffx"]}', False),
+    ('{"format": "jpeg", "frame_ms": 80, "frames": [b"\\xff\\xd8\\xffx"] * 151}', False),
+    ('{"format": "jpeg", "frame_ms": 80, "frames": [b"not-a-jpeg"]}', False),
+    ('{"format": "jpeg", "frame_ms": 80, "frames": [b"\\xff\\xd8\\xff" + b"x" * 24 * 1024]}', False),
+    ("None", False),
+])
+def test_worker_serves_only_a_valid_resting_loop(tmp_path, loop, served):
+    script = tmp_path / "idle_engine.py"
+    script.write_text("REAL = True\nLOOP_VALUE = " + loop + "\n" + IDLE_ENGINE.replace("LOOP_VALUE", "LOOP_VALUE"),
+                      encoding="utf-8")
+    engine, state = start(tmp_path, str(script))
+    try:
+        assert state["state"] == "running", engine.log_file.read_text(errors="replace")
+        with remote(engine) as client:
+            response = client.get("/avatar/idle")
+            assert client.get("/avatar/idle", headers={"Authorization": "Bearer wrong"}).status_code == 401
+        if served:
+            body = response.json()
+            assert body["format"] == "jpeg" and body["frame_ms"] == 80
+            assert [base64.b64decode(item)[-1] for item in body["frames"]] == [0, 1, 2]
+        else:
+            assert (response.status_code, response.json()["detail"]) == (404, "idle_unavailable")
+    finally:
+        engine.stop()
+
+
+def test_numbered_engine_has_no_resting_loop(worker):
+    with remote(worker) as client:
+        assert client.get("/avatar/idle").status_code == 404
+
+
+def test_owner_gets_the_resting_loop_through_hyde(tmp_path):
+    from hyde_hoard.avatar import AvatarLink
+    key = tmp_path / "synthetic-token"
+    key.write_text("synthetic", encoding="utf8")
+    replies = {"loop": {"format": "jpeg", "frame_ms": 80, "frames": ["/9j/AAAA", "/9j/BBBB"]}}
+
+    def upstream(request):
+        assert request.url.path.endswith("/api/avatar/idle") and request.headers["Authorization"] == "Bearer synthetic"
+        return httpx.Response(200, json=replies["loop"])
+
+    link = AvatarLink("http://127.0.0.1:9/api/avatar", key, transport=httpx.MockTransport(upstream))
+    with TestClient(create_synthetic_app(tmp_path, link), base_url="http://127.0.0.1:17964",
+                    client=("127.0.0.1", 51000)) as client:
+        client.get("/api/session")
+        assert client.get("/api/avatar/idle").json() == replies["loop"]
+        for bad in ({"format": "gif", "frame_ms": 80, "frames": ["/9j/AAAA"]},
+                    {"format": "jpeg", "frame_ms": 500, "frames": ["/9j/AAAA"]},
+                    {"format": "jpeg", "frame_ms": 80, "frames": ["not base64!"]},
+                    {"format": "jpeg", "frame_ms": 80, "frames": []}):
+            replies["loop"] = bad
+            assert client.get("/api/avatar/idle").status_code == 404, bad
+    with TestClient(create_synthetic_app(tmp_path), base_url="http://127.0.0.1:17964",
+                    client=("127.0.0.1", 51000)) as client:
+        client.get("/api/session")
+        assert client.get("/api/avatar/idle").status_code == 404  # no avatar configured

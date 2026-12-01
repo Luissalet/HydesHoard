@@ -413,3 +413,21 @@ def test_frames_keep_their_source_sample_at_any_fps_and_cadence(tmp_path, every)
                 assert generated == expected, (every, fps, generated, expected)  # first frame of each slot
     finally:
         engine.stop()
+
+
+def test_warming_records_a_square_resting_loop(tmp_path):
+    """The silent rehearsal leaves a few seconds of the avatar at rest, square, at the speaking frame rate."""
+    root, reference = build_root(tmp_path)
+    engine, _, state = start(tmp_path, root, reference, tuning={})
+    try:
+        assert state["state"] == "running", engine.log_file.read_text(errors="replace")
+        with remote(engine) as client:
+            loop = client.get("/avatar/idle").json()
+        assert loop["format"] == "jpeg" and loop["frame_ms"] == 80
+        assert 2 <= len(loop["frames"]) <= 75
+        for item in loop["frames"]:
+            image = base64.b64decode(item)
+            assert image.startswith(b"\xff\xd8\xff") and len(image) <= 24 * 1024
+            assert jpeg_dimensions(image) == (512, 512)
+    finally:
+        engine.stop()

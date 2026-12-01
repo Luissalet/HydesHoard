@@ -80,8 +80,20 @@ export class FrameTimeline {
 
 export function createAvatarPanel({ image, waiting }) {
   let active;
+  let idle = null;
+  let idleTimer = 0;
+
+  // The resting loop plays forwards and backwards so it never jumps; it fills every moment without speech.
+  function idleFrame(now) {
+    const count = idle.frames.length;
+    const period = Math.max(1, 2 * count - 2);
+    const step = Math.floor(now / idle.frameMs) % period;
+    const index = step < count ? step : period - step;
+    return { sequence: `idle-${index}`, mime: idle.mime, data_base64: idle.frames[index] };
+  }
 
   function display(frame) {
+    if (!frame && idle) frame = idleFrame(performance.now());
     if (frame) {
       if (image.dataset.sequence !== String(frame.sequence)) {
         image.src = `data:${frame.mime};base64,${frame.data_base64}`;
@@ -153,5 +165,18 @@ export function createAvatarPanel({ image, waiting }) {
     return scheduleBlock;
   }
 
-  return { start, stop };
+  function setIdle(loop) {
+    clearInterval(idleTimer);
+    idle = null;
+    const signature = loop && SIGNATURES[loop.format];
+    if (signature && Number.isInteger(loop.frame_ms) && loop.frame_ms >= 40 && loop.frame_ms <= 200 &&
+        Array.isArray(loop.frames) && loop.frames.length > 0 && loop.frames.length <= 150 &&
+        loop.frames.every((item) => typeof item === "string" && item.startsWith(signature.prefix))) {
+      idle = { frames: loop.frames, frameMs: loop.frame_ms, mime: signature.mime };
+      idleTimer = setInterval(() => { if (!active) display(null); }, loop.frame_ms);
+    }
+    if (!active) display(null);
+  }
+
+  return { start, stop, setIdle };
 }

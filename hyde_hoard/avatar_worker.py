@@ -29,6 +29,7 @@ MAX_CHUNKS = 4096
 MAX_CHUNK_SAMPLES = 65_536
 MAX_SECONDS = 45
 MAX_FRAME_BYTES = 24 * 1024
+MAX_IDLE_FRAMES = 150
 JPEG_MIN_SIDE = 128
 JPEG_MAX_RATIO = 3
 MAX_BODY = 256 * 1024
@@ -371,6 +372,27 @@ class Worker:
                                 if key in ("steps", "size", "every") and type(value) is int}
         return result
 
+    def idle(self) -> dict:
+        """The engine's resting loop, checked like any frame; 404 when the engine has none."""
+        report = getattr(self.engine_class, "idle", None)
+        try:
+            loop = report() if report is not None else None
+        except Exception:
+            loop = None
+        if not isinstance(loop, dict) or loop.get("format") != self.engine_class.FORMAT:
+            raise Failure("idle_unavailable", 404)
+        frames, frame_ms = loop.get("frames"), loop.get("frame_ms")
+        if (type(frame_ms) is not int or not 40 <= frame_ms <= 200 or not isinstance(frames, list)
+                or not 1 <= len(frames) <= MAX_IDLE_FRAMES):
+            raise Failure("idle_unavailable", 404)
+        encoded, signature = [], SIGNATURES[self.engine_class.FORMAT]
+        for image in frames:
+            if (not isinstance(image, (bytes, bytearray)) or not 0 < len(image) <= MAX_FRAME_BYTES
+                    or bytes(image[:len(signature)]) != signature):
+                raise Failure("idle_unavailable", 404)
+            encoded.append(b64encode(bytes(image)).decode("ascii"))
+        return {"format": loop["format"], "frame_ms": frame_ms, "frames": encoded}
+
     def create(self, data) -> dict:
         setup = parse_start(data)
         if self.engine_class.FORMAT == "jpeg":
@@ -492,6 +514,8 @@ def make_handler(worker: Worker, engine_name: str):
                 return self.reply(200, {"service": "hyde-avatar-worker", "engine": engine_name,
                                         "format": worker.engine_class.FORMAT,
                                         "engine_state": worker.engine_state()})
+            if method == "GET" and path == "/api/avatar/idle":
+                return self.reply(200, worker.idle())
             if method == "POST" and path == "/api/avatar/jobs":
                 return self.reply(201, worker.create(self.body()))
             match = _ROUTE.fullmatch(path)

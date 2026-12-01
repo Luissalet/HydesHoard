@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { FrameTimeline, outputTime } from "../hyde_hoard/static/avatar.js";
+import { createAvatarPanel, FrameTimeline, outputTime } from "../hyde_hoard/static/avatar.js";
 import { playSpeech } from "../hyde_hoard/static/voice.js";
 
 const png = "iVBORw0KGgo=";
@@ -181,3 +181,35 @@ for (const ending of ["error", "abort"]) {
     }
   });
 }
+
+test("at rest the panel loops the resting frames forwards and backwards, and live frames take over", () => {
+  const nodes = {};
+  const element = () => ({ hidden: false, dataset: {}, removeAttribute() {}, src: "" });
+  const image = element(), waiting = element();
+  const panel = createAvatarPanel({ image, waiting });
+  const realNow = performance.now;
+  try {
+    let now = 0;
+    performance.now = () => now;
+    panel.setIdle({ format: "jpeg", frame_ms: 80, frames: ["/9j/A", "/9j/B", "/9j/C"] });
+    const shown = [];
+    for (let step = 0; step < 6; step++) {
+      now = step * 80;
+      panel.stop();
+      shown.push(image.src.slice(-1));
+      assert.equal(image.hidden, false);
+      assert.equal(waiting.hidden, true);
+    }
+    assert.deepEqual(shown, ["A", "B", "C", "B", "A", "B"]);
+    panel.setIdle(null);
+    panel.stop();
+    assert.equal(image.hidden, true);
+    assert.equal(waiting.hidden, false);
+    panel.setIdle({ format: "jpeg", frame_ms: 80, frames: ["not-a-jpeg"] });
+    panel.stop();
+    assert.equal(image.hidden, true);  // an invalid loop is ignored: the waiting picture stays
+  } finally {
+    performance.now = realNow;
+    panel.setIdle(null);
+  }
+});

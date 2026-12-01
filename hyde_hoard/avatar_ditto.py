@@ -27,6 +27,8 @@ LEAD = 3 * 640          # silent context the pipeline expects before the first c
 HOP = 5 * 640           # new audio per chunk
 WINDOW = 10 * 640 + 80  # samples per chunk (6 480)
 MAX_JPEG = 24 * 1024
+IDLE_SIDE = 512        # resting loop: square frames, shown while the avatar is not speaking
+IDLE_SECONDS = 6
 CFG_NAME = ("ditto_cfg", "v0.4_hubert_cfg_pytorch.pkl")
 WEIGHTS_DIR = "ditto_pytorch"
 # Speed settings (environment of the engine process, set by Hyde from HYDE_AVATAR_STEPS / _SIZE / _EVERY).
@@ -268,6 +270,7 @@ class Runtime:
         self.busy = threading.Lock()
         self.guard = threading.Lock()
         self.sources = {}
+        self.idle: list[bytes] = []
 
     def status(self) -> dict:
         result = {"state": self.state, "tuning": dict(self.tuning)}
@@ -348,14 +351,24 @@ class Runtime:
 
         The first job on a fresh process tunes the GPU kernels for every shape it meets; measured in Hyde that
         took the job's creation past the 12 s Hyde waits for it, and the reply played without its picture."""
-        FrameSink.target = None
         settings = self.tuning
+        idle, step, count = [], settings["every"], [0]
+
+        def keep(rgb):
+            # The silent job's frames are the avatar at rest (it blinks and breathes): keep a few seconds of them
+            # at the speaking frame rate, so the page can loop them while the avatar is not talking.
+            number, count[0] = count[0], count[0] + 1
+            if number % step == 0 and len(idle) < IDLE_SECONDS * DITTO_FPS // step:
+                image = encode_jpeg(rgb, IDLE_SIDE, IDLE_SIDE)
+                if image is not None:
+                    idle.append(image)
+
+        FrameSink.target = keep
         sdk.setup(reference, str(Path.cwd() / "avatar-frames.unused.mp4"), online_mode=True,
                   max_size=settings["size"], sampling_timesteps=settings["steps"])
         sdk.setup_Nd(N_d=-1, fade_in=-1, fade_out=-1, ctrl_info={})
         context = (sdk.audio2motion.valid_clip_len - sdk.audio2motion.overlap_v2) * (DITTO_RATE // DITTO_FPS)
-        audio = np.zeros(LEAD + max(0, context) + 2 * sdk.audio2motion.valid_clip_len * (DITTO_RATE // DITTO_FPS),
-                         dtype=np.float32)
+        audio = np.zeros(LEAD + max(0, context) + (IDLE_SECONDS + 3) * DITTO_RATE, dtype=np.float32)
         position = 0
         while position < len(audio):
             chunk = audio[position:position + WINDOW]
@@ -364,8 +377,10 @@ class Runtime:
             sdk.run_chunk(chunk, (3, 5, 2))
             position += HOP
         sdk.close()
+        FrameSink.target = None
         if sdk.worker_exception is not None:
             raise RuntimeError("The engine pipeline failed while warming") from sdk.worker_exception
+        self.idle = idle
 
     def _register(self, register, source, kwargs):
         stat = os.stat(source)
@@ -391,6 +406,13 @@ class Engine:
     @classmethod
     def status(cls) -> dict:
         return RUNTIME.status()
+
+    @classmethod
+    def idle(cls) -> dict | None:
+        """The resting loop recorded while warming: JPEG frames and how long each one stays on screen."""
+        if RUNTIME.state != "ready" or not RUNTIME.idle:
+            return None
+        return {"format": "jpeg", "frame_ms": 1000 * RUNTIME.tuning["every"] // DITTO_FPS, "frames": list(RUNTIME.idle)}
 
     def __init__(self, setup: dict, reference, emit):
         import numpy as np
