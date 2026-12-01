@@ -329,3 +329,72 @@ test("speech fades in on its first presented frame, holds through a gap and fade
   assert.equal(outgoing.hidden, true);
   assert.equal(image.hidden, true);
 });
+
+
+async function sparseVideoReply(t, panel, context) {
+  const events = [
+    { type: "start", playback_id: "reply", format: "png", sample_rate: 8000, fps: 25 },
+    frame(0, 0),
+    { type: "end", playback_id: "reply", state: "complete" },
+  ];
+  t.mock.method(globalThis, "fetch", async () =>
+    new Response(events.map((event) => JSON.stringify(event)).join("\n") + "\n"));
+  panel.setIdle(resting);
+  const schedule = panel.start({ avatar_url: "/synthetic", job_id: "reply" }, context, new AbortController().signal);
+  assert.equal(await schedule.ready, true);
+  await new Promise(setImmediate);
+  return schedule;
+}
+
+test("continuous audio does not display an expired speech frame", async (t) => {
+  const { panel, advance, image, outgoing } = panelClock(t);
+  const context = { currentTime: 0 };
+  const schedule = await sparseVideoReply(t, panel, context);
+  schedule({ start: 1, end: 2, frames: 8000, offsetFrames: 0, sampleRate: 8000 });
+
+  context.currentTime = 1.199;
+  advance(199);
+  assert.equal(image.dataset.sequence, 0);
+
+  context.currentTime = 1.201;
+  advance(201);
+  assert.match(image.dataset.sequence, /^idle-/);
+  assert.equal(outgoing.hidden, true);
+  assert.equal(outgoing.src, "");
+});
+
+for (const gapMs of [40, 200]) {
+  test("resumed audio discards an expired speech frame after a " + gapMs + " ms gap", async (t) => {
+    const { panel, advance, image, outgoing } = panelClock(t);
+    const context = { currentTime: 0 };
+    const schedule = await sparseVideoReply(t, panel, context);
+    const resumeAt = 1.2 + gapMs / 1000;
+    schedule({ start: 1, end: 1.2, frames: 1600, offsetFrames: 0, sampleRate: 8000 });
+    schedule({ start: resumeAt, end: resumeAt + .02, frames: 160, offsetFrames: 1600, sampleRate: 8000 });
+
+    context.currentTime = 1.199;
+    advance(199);
+    assert.equal(image.dataset.sequence, 0);
+
+    context.currentTime = 1.22;
+    advance(220);
+    assert.equal(image.dataset.sequence, 0);
+
+    if (gapMs === 200) {
+      context.currentTime = 1.37;
+      advance(370);
+      assert.match(image.dataset.sequence, /^idle-/);
+      assert.match(outgoing.src, /^data:image\/png;/);
+    }
+
+    context.currentTime = resumeAt + .001;
+    advance(201 + gapMs);
+    assert.match(image.dataset.sequence, /^idle-/);
+    assert.equal(outgoing.hidden, true);
+    assert.equal(outgoing.src, "");
+
+    context.currentTime = resumeAt + .021;
+    advance(221 + gapMs);
+    assert.match(image.dataset.sequence, /^idle-/);
+  });
+}
