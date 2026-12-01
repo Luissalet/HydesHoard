@@ -1,6 +1,13 @@
 import { readEvents } from "./voice.js";
 
 const MAX_FRAMES = 25 * 45;
+// A frame stays on screen this long after its sample: covers engines that draw one frame in two.
+const HOLD_SECONDS = .12;
+// The voice waits for the first video frame at most this long, then plays without the picture.
+export const VIDEO_WAIT_MS = 12000;
+// After the first frame the voice waits this much more, so frames drawn a little slower than the voice
+// still arrive before their audio (measured drift on one card: under 0.3 s over 10 s of speech).
+export const VIDEO_LEAD_MS = 800;
 // Synthetic engines send PNG; photographic engines send JPEG.
 const SIGNATURES = {
   png: { prefix: "iVBORw0KGgo", mime: "image/png" },
@@ -67,7 +74,7 @@ export class FrameTimeline {
     if (sample === null || !this.fps) return null;
     while (this.frames.length > 1 && this.frames[1].sample <= sample) this.frames.shift();
     const frame = this.frames[0];
-    return frame && frame.sample <= sample && sample - frame.sample <= this.sampleRate * .08 ? frame : null;
+    return frame && frame.sample <= sample && sample - frame.sample <= this.sampleRate * HOLD_SECONDS ? frame : null;
   }
 }
 
@@ -106,8 +113,11 @@ export function createAvatarPanel({ image, waiting }) {
       timeline: new FrameTimeline(voice.job_id),
       controller: new AbortController(), raf: 0,
     };
+    // Resolves when the first frame is in hand (true) or the video ended or failed without one (false).
+    let settle;
+    const ready = new Promise((resolve) => { settle = resolve; });
     active = session;
-    const cancel = () => { if (active === session) stop(); };
+    const cancel = () => { settle(false); if (active === session) stop(); };
     signal.addEventListener("abort", cancel, { once: true });
     session.controller.signal.addEventListener("abort", () => signal.removeEventListener("abort", cancel), { once: true });
 
@@ -123,7 +133,9 @@ export function createAvatarPanel({ image, waiting }) {
         if (!response.ok) return cancel();
         for await (const event of readEvents(response)) {
           if (active !== session || !session.timeline.event(event)) return cancel();
+          if (event.type === "frame") settle(true);
           if (event.type === "end") {
+            settle(false);
             if (event.state !== "complete") cancel();
             return;
           }
@@ -134,9 +146,11 @@ export function createAvatarPanel({ image, waiting }) {
       }
     })();
 
-    return (block) => {
+    const scheduleBlock = (block) => {
       if (active === session) session.timeline.schedule(block);
     };
+    scheduleBlock.ready = ready;
+    return scheduleBlock;
   }
 
   return { start, stop };

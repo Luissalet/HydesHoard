@@ -23,7 +23,9 @@ export async function* readEvents(response) {
 }
 
 // Play the voice service's mono PCM16 blocks as they arrive.
-export async function playSpeech(url, context, signal, onTiming, onWarning, onScheduled) {
+// `hold` (optional) is a promise: no block plays before it settles. The avatar uses it so the voice starts
+// with the first video frame instead of running ahead of a picture that is still being drawn.
+export async function playSpeech(url, context, signal, onTiming, onWarning, onScheduled, hold = null) {
   const sources = new Set();
   const stop = () => {
     for (const source of sources) source.stop();
@@ -59,8 +61,18 @@ export async function playSpeech(url, context, signal, onTiming, onWarning, onSc
       return source;
     }
 
+    let held = Boolean(hold);
+    let wanted = false;
+    const released = held ? Promise.resolve(hold).catch(() => {}).then(() => {
+      held = false;
+      if (wanted && !signal.aborted) flush();
+    }) : null;
     let last;
     function flush() {
+      if (held) {
+        wanted = true;
+        return;
+      }
       for (const buffer of buffered) last = schedule(buffer);
       buffered = [];
     }
@@ -103,6 +115,9 @@ export async function playSpeech(url, context, signal, onTiming, onWarning, onSc
       signal.throwIfAborted();
       handle(event);
       if (end) break;
+    }
+    if (released && held && !signal.aborted && end?.state === "succeeded") {
+      await Promise.race([released, new Promise((resolve) => signal.addEventListener("abort", resolve, { once: true }))]);
     }
     if (last && sources.has(last)) {
       await new Promise((resolve) => {

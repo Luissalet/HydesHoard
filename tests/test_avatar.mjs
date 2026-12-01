@@ -27,7 +27,7 @@ test("presentation uses sample offsets, output time, gaps and late frames", () =
   assert.equal(video.frameAt(1.1), null);
   assert.equal(video.frameAt(1.205).sequence, 2);
   assert.equal(video.frameAt(1.25).sequence, 3);
-  assert.equal(video.frameAt(1.35), null);
+  assert.equal(video.frameAt(1.37), null); // 130 ms after the last frame: past the 120 ms hold
   assert.equal(outputTime({ currentTime: 9, getOutputTimestamp: () => ({ performanceTime: 0 }) }), 9);
 });
 
@@ -72,4 +72,60 @@ test("audio schedules unchanged PCM even when the visual observer fails", async 
   } finally {
     globalThis.fetch = realFetch;
   }
+});
+
+test("with a hold, no voice plays until the video is ready, then all of it plays in order", async () => {
+  const realFetch = globalThis.fetch;
+  const samples = "\0\0\x00\x60";
+  const records = [
+    { type: "start", encoding: "pcm_s16le", channels: 1, sample_rate: 8000, buffer_target_ms: 1 },
+    { type: "audio", frames: 2, offset_frames: 0, data_base64: btoa(samples) },
+    { type: "audio", frames: 2, offset_frames: 2, data_base64: btoa(samples) },
+    { type: "end", state: "succeeded" },
+  ];
+  globalThis.fetch = async () => new Response(records.map((event) => JSON.stringify(event)).join("\n") + "\n");
+  const played = [];
+  const context = {
+    currentTime: 3, destination: {},
+    createBuffer(_count, length, sampleRate) {
+      const channel = new Float32Array(length);
+      return { length, sampleRate, duration: length / sampleRate, getChannelData: () => channel };
+    },
+    createBufferSource() {
+      const source = new EventTarget();
+      source.connect = () => {};
+      source.disconnect = () => {};
+      source.stop = () => {};
+      source.start = (time) => {
+        played.push(time);
+        setImmediate(() => source.dispatchEvent(new Event("ended")));
+      };
+      return source;
+    },
+  };
+  let open;
+  const hold = new Promise((resolve) => { open = resolve; });
+  try {
+    const done = playSpeech("/synthetic", context, new AbortController().signal, null, null, null, hold);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.deepEqual(played, []);
+    context.currentTime = 5;
+    open(true);
+    await done;
+    assert.deepEqual(played, [5.02, 5.02 + 2 / 8000]);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("a frame is held for 120 ms so one drawn frame in two still covers the gap", () => {
+  const video = new FrameTimeline("reply");
+  video.event({ type: "start", playback_id: "reply", format: "png", sample_rate: 8000, fps: 25 });
+  video.event(frame(0, 0));
+  video.event(frame(1, 640));
+  video.schedule({ start: 1, end: 2, frames: 8000, offsetFrames: 0, sampleRate: 8000 });
+  assert.equal(video.frameAt(1.079).sequence, 0);
+  assert.equal(video.frameAt(1.081).sequence, 1);
+  assert.equal(video.frameAt(1.19).sequence, 1);
+  assert.equal(video.frameAt(1.21), null);
 });

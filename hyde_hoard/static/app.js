@@ -1,4 +1,4 @@
-import { createAvatarPanel } from "./avatar.js";
+import { createAvatarPanel, VIDEO_LEAD_MS, VIDEO_WAIT_MS } from "./avatar.js";
 import { playSpeech, readEvents } from "./voice.js";
 
 const $ = (id) => document.getElementById(id);
@@ -410,8 +410,15 @@ async function speakReply(playback, voice, reply) {
     let scheduleAvatar;
     try { scheduleAvatar = avatarPanel.start(voice, audioContext, playback.controller.signal); }
     catch { /* The visual feed must not keep audio from playing. */ }
+    // With the avatar on, the voice starts with the first video frame (or alone if none comes in time).
+    const hold = scheduleAvatar?.ready
+      ? Promise.race([
+        scheduleAvatar.ready.then((ok) => ok && new Promise((resolve) => setTimeout(resolve, VIDEO_LEAD_MS))),
+        new Promise((resolve) => setTimeout(resolve, VIDEO_WAIT_MS)),
+      ])
+      : null;
     await playSpeech(voice.stream_url, audioContext, playback.controller.signal,
-      (timings) => addAudioTimings(reply, timings), showVoiceWarning, scheduleAvatar);
+      (timings) => addAudioTimings(reply, timings), showVoiceWarning, scheduleAvatar, hold);
   } catch (error) {
     if (!playback.controller.signal.aborted) {
       if (!["voice_truncated", "voice_profile_interrupted"].includes(error.message)) cancelJob(voice);

@@ -15,6 +15,7 @@ from .clients import local_url
 
 _ROUTE = re.compile(r"/(?:api/avatar|api/apps/[a-z0-9_-]{1,64}/stream/avatar)")
 _MAX_FRAME_LINE = 40 * 1024
+_MAX_EVENTS = 4096 + 2  # start, the worker's block limit, end
 
 
 class AvatarLink:
@@ -57,7 +58,9 @@ class AvatarSession:
         self.created = False
         self.canceller: asyncio.Task | None = None
         self.ready = asyncio.Event()
-        self.events: asyncio.Queue = asyncio.Queue(16)
+        # The voice service sends audio about four times faster than it plays (measured), so a whole reply can
+        # queue up while the engine still takes the first blocks: room for every block the worker accepts.
+        self.events: asyncio.Queue = asyncio.Queue(_MAX_EVENTS)
         self.sender: asyncio.Task | None = None
         self.stopped = False
         self.reading = False

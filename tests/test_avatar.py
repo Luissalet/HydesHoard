@@ -31,7 +31,9 @@ def record_list(response):
     return [json.loads(line) for line in response.iter_lines()]
 
 
-def create_synthetic_app(data_dir, avatar=None, avatar_engine=None):
+def create_synthetic_app(data_dir, avatar=None, avatar_engine=None, speech=None):
+    speech = SPEECH if speech is None else speech
+
     def upstream(req):
         if req.url.path == "/api/voice/status":
             return httpx.Response(200, json={"state": "ready"})
@@ -40,7 +42,7 @@ def create_synthetic_app(data_dir, avatar=None, avatar_engine=None):
         if req.url.path == "/api/voice/speak":
             return httpx.Response(202, json={"job_id": VOICE_ID, "state": "queued"})
         assert req.url.path == f"/api/voice/jobs/{VOICE_ID}/stream"
-        return httpx.Response(200, text="\n".join(map(json.dumps, SPEECH)) + "\n")
+        return httpx.Response(200, text="\n".join(map(json.dumps, speech)) + "\n")
 
     voice = Voice(data_dir / "voice-settings.json", "http://127.0.0.1:9", transport=httpx.MockTransport(upstream))
     voice.save(VoiceSettings(enabled=True, acknowledge=False))
@@ -190,3 +192,18 @@ def test_stop_voice_cancels_remote_job_while_create_response_is_held(tmp_path, n
                 assert record_list(client.get(voice["avatar_url"]))[-1]["state"] == "unavailable"
             finally:
                 remote.delete(job_url)
+
+
+def test_voice_faster_than_real_time_keeps_its_whole_picture(tmp_path, numbered_worker):
+    """The voice service delivers a reply well ahead of playback: every block must still reach the engine."""
+    blocks = 60  # 4.8 s at 8 kHz, all arriving at once
+    speech = [SPEECH[0]] + [{"type": "audio", "offset_frames": 640 * k, "frames": 640, "data_base64": PCM}
+                            for k in range(blocks)] + [SPEECH[-1]]
+    link = AvatarLink(f"http://127.0.0.1:{numbered_worker.port}/api/avatar", numbered_worker.token_file)
+    with TestClient(create_synthetic_app(tmp_path, link, speech=speech), base_url="http://127.0.0.1:17964",
+                    client=("127.0.0.1", 51000)) as client:
+        _, voice = exchange(client)
+        assert len(record_list(client.get(voice["stream_url"]))) == blocks + 2
+        picture = record_list(client.get(voice["avatar_url"]))
+        assert picture[-1]["state"] == "complete"
+        assert [item["sample"] for item in picture[1:-1]] == [320 * k for k in range(2 * blocks)]
