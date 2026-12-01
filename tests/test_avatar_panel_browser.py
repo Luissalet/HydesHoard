@@ -247,6 +247,8 @@ def check_resting_loop(avatar, failure_status=None):
                     return route.fulfill(json={"format": "jpeg", "frame_ms": 80, "frames": frames})
                 if url.path == "/api/avatar/engine":
                     engine_requests.append(route.request.method)
+                    if route.request.method == "GET" and avatar.get("engine"):
+                        return route.fulfill(json=avatar["engine"])
                 if url.path in assets:
                     return route.fulfill(path=STATIC / assets[url.path])
                 return route.fulfill(status=404)
@@ -262,7 +264,9 @@ def check_resting_loop(avatar, failure_status=None):
             playwright.expect(panel).to_be_visible()
             page.wait_for_function(decoded, timeout=8000)
             assert idle_requests == ["GET"] * (2 if failure_status else 1)
-            assert engine_requests == []
+            assert all(method == "GET" for method in engine_requests)
+            if "engine" not in avatar:
+                assert not engine_requests
             audience.select_option("third_party")
             playwright.expect(panel).to_be_hidden()
             # Steady for several frame periods, even if the hidden image keeps its last src.
@@ -276,7 +280,9 @@ def check_resting_loop(avatar, failure_status=None):
             audience.select_option("owner")
             playwright.expect(panel).to_be_visible()
             page.wait_for_function(decoded, timeout=8000)
-            assert engine_requests == []
+            assert all(method == "GET" for method in engine_requests)
+            if "engine" not in avatar:
+                assert not engine_requests
         finally:
             browser.close()
 

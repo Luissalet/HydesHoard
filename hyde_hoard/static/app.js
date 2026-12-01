@@ -7,9 +7,11 @@ const COPY = {
     avatarTitle: "Avatar", avatarWaiting: "Esperando vídeo",
     avatarStart: "Encender avatar", avatarStop: "Apagar avatar", avatar_stopped: "Motor apagado",
     avatar_starting: "Arrancando motor…", avatar_running: "Motor listo", avatar_failed: "El motor no arrancó",
+    avatar_failed_runtime: "El motor ha fallado",
     avatar_warming: "Calentando el motor… la primera vez en una gráfica puede tardar más de un minuto",
     avatarEngineChoice: "Motor del avatar", avatarChoiceNumbered: "Motor de prueba (fotogramas numerados)",
-    avatarReason_engine_misconfigured: "la configuración apunta a algo que no existe", avatarReason_engine_failed: "falló al cargar",
+    avatarReason_engine_misconfigured: "la configuración apunta a algo que no existe", avatarReason_engine_failed: "el trabajador informó de un fallo",
+    avatarReason_stage_stuck: "una etapa dejó de responder",
     avatarReason_worker_exited: "el proceso se cerró", avatarReason_startup_timeout: "no respondió a tiempo",
     chat: "Conversación", trial: "Ensayo de estilo", audit: "Registro", language: "Idioma", nav: "Secciones",
     demoOnly: "Archivo de demostración", enabled: "Doble activo", disabled: "Doble apagado",
@@ -92,9 +94,11 @@ const COPY = {
     avatarTitle: "Avatar", avatarWaiting: "Waiting for video",
     avatarStart: "Start avatar", avatarStop: "Stop avatar", avatar_stopped: "Engine off",
     avatar_starting: "Starting engine…", avatar_running: "Engine ready", avatar_failed: "The engine did not start",
+    avatar_failed_runtime: "The engine failed",
     avatar_warming: "Warming up the engine… the first run on a graphics card can take over a minute",
     avatarEngineChoice: "Avatar engine", avatarChoiceNumbered: "Test engine (numbered frames)",
-    avatarReason_engine_misconfigured: "the configuration points to something missing", avatarReason_engine_failed: "it failed to load",
+    avatarReason_engine_misconfigured: "the configuration points to something missing", avatarReason_engine_failed: "the worker reported a failure",
+    avatarReason_stage_stuck: "a stage stopped responding",
     avatarReason_worker_exited: "the process closed", avatarReason_startup_timeout: "it did not answer in time",
     chat: "Conversation", trial: "Style trial", audit: "Activity log", language: "Language", nav: "Sections",
     demoOnly: "Demo archive", enabled: "Double on", disabled: "Double off",
@@ -302,9 +306,13 @@ function refreshSwitch() {
   $("avatar-engine-choice").hidden = !engine || choices.length < 2;
   syncIdleLoop(engine, showAvatar);
   if (engine) {
-    const running = engine.state === "running" || engine.state === "warming";
-    const reason = engine.state === "failed" && engine.reason ? COPY[state.lang][`avatarReason_${engine.reason}`] : "";
-    $("avatar-engine-state").textContent = tr(state.avatarBusy ? "avatar_starting" : `avatar_${engine.state}`)
+    const running = Object.hasOwn(AVATAR_POLL_MS, engine.state);
+    const failed = engine.state === "failed";
+    const failureReason = engine.detail === "stage_stuck" ? "stage_stuck" : engine.reason;
+    const reason = failed ? COPY[state.lang][`avatarReason_${failureReason}`] : "";
+    const runtimeFailure = failed && ["engine_failed", "worker_exited"].includes(engine.reason);
+    const status = runtimeFailure ? "avatar_failed_runtime" : `avatar_${engine.state}`;
+    $("avatar-engine-state").textContent = tr(state.avatarBusy ? "avatar_starting" : status)
       + (reason && !state.avatarBusy ? ` (${reason})` : "");
     // The technical cause (missing file, import error) stays one hover away for the owner.
     $("avatar-engine-state").title = engine.state === "failed" ? engine.detail || "" : "";
@@ -347,7 +355,14 @@ function renderDemoSetup() {
 let demoStatusRequest = 0;
 
 async function readDemoStatus() {
-  return (await api("/api/session")).demo_setup;
+  const avatarRevision = state.avatarBusy ? null : engineRequest;
+  const demoRevision = demoStatusRequest;
+  const session = await api("/api/session");
+  if (session.avatar && avatarRevision === engineRequest && demoRevision === demoStatusRequest && !state.avatarBusy) {
+    engineRequest += 1;
+    applyAvatarSession(session.avatar);
+  }
+  return session.demo_setup;
 }
 
 async function refreshDemoAfterTurnError(request, code, pendingTurn) {
@@ -910,35 +925,44 @@ $("voice-grant").addEventListener("keydown", (event) => {
   }
 });
 $("voice-stop").addEventListener("click", () => stopVoice(true));
+const AVATAR_POLL_MS = { starting: 3000, warming: 3000, running: 6000 };
 let avatarPoll = null;
-// Every request about the engine takes a number; only the answer to the latest one may change the page, so a
-// status read that was already on its way can never undo a stop or start the owner has just confirmed.
+// An older poll or session response must not undo the owner's latest start or stop.
 let engineRequest = 0;
+
+function applyAvatarEngine(engine) {
+  if (state.avatarEngine?.state === "running" && engine?.state !== "running") avatarPanel.stop();
+  state.avatarEngine = engine;
+  refreshSwitch();
+  watchAvatarEngine();
+}
+
+function applyAvatarSession(avatar) {
+  state.avatarEnabled = avatar?.enabled === true;
+  applyAvatarEngine(avatar?.engine || null);
+}
+
 function watchAvatarEngine() {
-  // A loading model answers "warming": ask again until it is ready or has failed.
   clearTimeout(avatarPoll);
-  if (state.avatarEngine?.state !== "warming") return;
+  const delay = AVATAR_POLL_MS[state.avatarEngine?.state];
+  if (!delay || state.avatarBusy) return;
   avatarPoll = setTimeout(async () => {
-    if (state.avatarBusy) return watchAvatarEngine();
     const request = ++engineRequest;
-    let engine;
     try {
-      engine = await api("/api/avatar/engine");
+      const engine = await api("/api/avatar/engine");
+      if (request === engineRequest) applyAvatarEngine(engine);
     } catch {
-      engine = { ...state.avatarEngine, state: "failed" };
+      // A missed status request leaves the last worker state visible until the next poll.
+      if (request === engineRequest) watchAvatarEngine();
     }
-    if (request !== engineRequest) return;
-    state.avatarEngine = engine;
-    refreshSwitch();
-    watchAvatarEngine();
-  }, 3000);
+  }, delay);
 }
 $("avatar-engine-choice").addEventListener("change", (event) => {
   state.avatarChoice = event.target.value;
 });
 $("avatar-engine").addEventListener("click", async () => {
   if (!state.avatarEngine || state.avatarBusy) return;
-  const running = ["running", "warming"].includes(state.avatarEngine.state);
+  const running = Object.hasOwn(AVATAR_POLL_MS, state.avatarEngine.state);
   const action = running ? "stop" : "start";
   if (action === "stop") avatarPanel.stop();
   const body = { action };
@@ -957,9 +981,7 @@ $("avatar-engine").addEventListener("click", async () => {
   } finally {
     state.avatarBusy = false;
   }
-  if (request === engineRequest) state.avatarEngine = engine;
-  refreshSwitch();
-  watchAvatarEngine();
+  if (request === engineRequest) applyAvatarEngine(engine);
 });
 $("microphone").addEventListener("click", toggleMicrophone);
 $("demo-action").addEventListener("click", () => changeDemoSetup());
@@ -1074,11 +1096,9 @@ try {
   document.title = $("brand").textContent = session.name;
   state.enabled = session.enabled;
   state.voice = session.voice;
-  state.avatarEnabled = session.avatar?.enabled === true;
-  engineRequest += 1;  // a fresh session supersedes any engine answer still on its way
-  state.avatarEngine = session.avatar?.engine || null;
-  watchAvatarEngine();
+  engineRequest += 1;
   state.demoSetup = session.demo_setup;
+  applyAvatarSession(session.avatar);
   $("demo-credential-warning").hidden = !session.demo_credential_override_missing;
   state.sessionReady = true;
   renderVoiceSettings();
