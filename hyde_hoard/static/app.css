@@ -232,6 +232,7 @@ textarea {
 .avatar-engine-choice { font-size: .85em; max-inline-size: 14em; }
 .avatar-panel figcaption button { margin-inline-start: auto; }
 .avatar-stage {
+  position: relative;
   display: grid;
   place-items: center;
   overflow: hidden;
@@ -241,6 +242,7 @@ textarea {
   background: var(--hoard-sunken);
 }
 .avatar-stage img { display: block; inline-size: 100%; block-size: 100%; object-fit: contain; }
+#avatar-outgoing { position: absolute; inset: 0; pointer-events: none; }
 .avatar-panel[hidden], .avatar-panel [hidden] { display: none; }
 .avatar-waiting { margin: 0; text-align: center; padding: .55rem; }
 .avatar-waiting::before {

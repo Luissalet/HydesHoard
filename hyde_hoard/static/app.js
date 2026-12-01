@@ -193,7 +193,9 @@ const demoTurnErrors = new Set([
   "persona_unconfigured", "persona_unavailable", "persona_denied", "demo_archive_stopped", "demo_archive_not_demo",
 ]);
 let audioContext;
-const avatarPanel = createAvatarPanel({ image: $("avatar-frame"), waiting: $("avatar-waiting") });
+const avatarPanel = createAvatarPanel({
+  image: $("avatar-frame"), outgoing: $("avatar-outgoing"), waiting: $("avatar-waiting"),
+});
 const tr = (key) => COPY[state.lang][key] || key;
 const node = (tag, text, className) => {
   const el = document.createElement(tag);

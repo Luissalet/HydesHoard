@@ -182,34 +182,150 @@ for (const ending of ["error", "abort"]) {
   });
 }
 
-test("at rest the panel loops the resting frames forwards and backwards, and live frames take over", () => {
-  const nodes = {};
-  const element = () => ({ hidden: false, dataset: {}, removeAttribute() {}, src: "" });
-  const image = element(), waiting = element();
-  const panel = createAvatarPanel({ image, waiting });
-  const realNow = performance.now;
-  try {
-    let now = 0;
-    performance.now = () => now;
-    panel.setIdle({ format: "jpeg", frame_ms: 80, frames: ["/9j/A", "/9j/B", "/9j/C"] });
-    const shown = [];
-    for (let step = 0; step < 6; step++) {
-      now = step * 80;
-      panel.stop();
-      shown.push(image.src.slice(-1));
-      assert.equal(image.hidden, false);
-      assert.equal(waiting.hidden, true);
-    }
-    assert.deepEqual(shown, ["A", "B", "C", "B", "A", "B"]);
-    panel.setIdle(null);
-    panel.stop();
-    assert.equal(image.hidden, true);
-    assert.equal(waiting.hidden, false);
-    panel.setIdle({ format: "jpeg", frame_ms: 80, frames: ["not-a-jpeg"] });
-    panel.stop();
-    assert.equal(image.hidden, true);  // an invalid loop is ignored: the waiting picture stays
-  } finally {
-    performance.now = realNow;
-    panel.setIdle(null);
+function panelClock(t) {
+  let now = 1000, nextId = 0;
+  const intervals = new Map(), painters = new Map(), fades = [];
+  const originalNow = Object.getOwnPropertyDescriptor(performance, "now");
+  Object.defineProperty(performance, "now", { value: () => now, configurable: true });
+  t.after(() => {
+    if (originalNow) Object.defineProperty(performance, "now", originalNow);
+    else delete performance.now;
+  });
+
+  const fakes = {
+    setInterval(callback) { intervals.set(++nextId, callback); return nextId; },
+    clearInterval(id) { intervals.delete(id); },
+    requestAnimationFrame(callback) { painters.set(++nextId, callback); return nextId; },
+    cancelAnimationFrame(id) { painters.delete(id); },
+  };
+  for (const [name, value] of Object.entries(fakes)) {
+    const original = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { value, configurable: true, writable: true });
+    t.after(() => {
+      if (original) Object.defineProperty(globalThis, name, original);
+      else delete globalThis[name];
+    });
   }
+
+  const element = () => ({ hidden: true, dataset: {}, src: "", removeAttribute() { this.src = ""; } });
+  const image = element(), outgoing = element(), waiting = element();
+  outgoing.animate = (keyframes, options) => {
+    const animation = {
+      keyframes, options, cancelled: false,
+      cancel() { this.cancelled = true; },
+      finish() { this.onfinish(); },
+    };
+    fades.push(animation);
+    return animation;
+  };
+
+  function advance(elapsed) {
+    now = 1000 + elapsed;
+    for (const tick of intervals.values()) tick();
+    const pending = [...painters.values()];
+    painters.clear();
+    for (const paint of pending) paint(now);
+  }
+
+  return { panel: createAvatarPanel({ image, outgoing, waiting }), advance, image, outgoing, waiting, fades };
+}
+
+const resting = { format: "jpeg", frame_ms: 80, frames: ["/9j/A", "/9j/B", "/9j/C"] };
+
+test("the resting clip keeps its recorded order and only blends at the wrap", (t) => {
+  const { panel, advance, image, outgoing, waiting, fades } = panelClock(t);
+  panel.setIdle(resting);
+  assert.equal(image.hidden, false);
+  assert.equal(waiting.hidden, true);
+  assert.equal(outgoing.hidden, true);
+  const shown = [image.src.slice(-1)];
+  for (const elapsed of [80, 160, 240, 320, 400]) {
+    advance(elapsed);
+    shown.push(image.src.slice(-1));
+  }
+  assert.deepEqual(shown, ["A", "B", "C", "A", "B", "C"]);
+  assert.equal(fades.length, 1);
+  assert.equal(outgoing.src, "data:image/jpeg;base64,/9j/C");
+  assert.deepEqual(fades[0].keyframes, [{ opacity: 1 }, { opacity: 0 }]);
+  assert.equal(fades[0].options.duration, 120); // half this short synthetic loop
+  fades[0].finish();
+  assert.equal(outgoing.hidden, true);
+
+  panel.setIdle({ ...resting, frames: ["/9j/D"] });
+  advance(720);
+  assert.equal(image.src, "data:image/jpeg;base64,/9j/D");
+  assert.equal(fades.length, 1);
+
+  panel.setIdle({ ...resting, frames: ["not-a-jpeg"] });
+  assert.equal(image.hidden, true);
+  assert.equal(waiting.hidden, false);
+});
+
+test("speech fades in on its first presented frame, holds through a gap and fades back to rest", async (t) => {
+  const { panel, advance, image, outgoing, fades } = panelClock(t);
+  const records = [
+    { type: "start", playback_id: "reply", format: "png", sample_rate: 8000, fps: 25 },
+    { ...frame(0, 0), data_base64: "iVBORw0KGgoA" },
+    { ...frame(1, 640), data_base64: "iVBORw0KGgoB" },
+    { ...frame(2, 1280), data_base64: "iVBORw0KGgoC" },
+    { type: "end", playback_id: "reply", state: "complete" },
+  ];
+  t.mock.method(globalThis, "fetch", async () =>
+    new Response(records.map((event) => JSON.stringify(event)).join("\n") + "\n"));
+
+  panel.setIdle(resting);
+  const context = { currentTime: 0 };
+  const schedule = panel.start({ avatar_url: "/synthetic", job_id: "reply" }, context, new AbortController().signal);
+  assert.equal(await schedule.ready, true);
+  await new Promise(setImmediate);
+  schedule({ start: 1, end: 1.08, frames: 640, offsetFrames: 0, sampleRate: 8000 });
+  schedule({ start: 1.2, end: 1.28, frames: 640, offsetFrames: 640, sampleRate: 8000 });
+  schedule({ start: 2, end: 2.08, frames: 640, offsetFrames: 1280, sampleRate: 8000 });
+
+  advance(40);
+  assert.equal(image.dataset.sequence, "idle-0");
+  assert.equal(fades.length, 0);
+
+  context.currentTime = 1.05;
+  advance(80);
+  assert.equal(image.dataset.sequence, 0);
+  assert.equal(outgoing.src, "data:image/jpeg;base64,/9j/A");
+  assert.equal(fades[0].options.duration, 160);
+
+  context.currentTime = 1.12;
+  advance(120);
+  assert.equal(image.dataset.sequence, 0);
+  assert.equal(fades.length, 1);
+
+  context.currentTime = 1.22;
+  advance(200);
+  assert.equal(image.dataset.sequence, 1);
+  assert.equal(fades.length, 1);
+
+  context.currentTime = 1.29;
+  advance(280);
+  assert.equal(image.dataset.sequence, 1);
+  fades[0].finish();
+  assert.equal(outgoing.hidden, true);
+
+  advance(360);
+  assert.equal(image.dataset.sequence, "idle-1");
+  assert.equal(outgoing.src, "data:image/png;base64,iVBORw0KGgoB");
+  assert.equal(fades.length, 2);
+
+  context.currentTime = 2.02;
+  advance(400);
+  assert.equal(image.dataset.sequence, 2);
+  assert.equal(fades[1].cancelled, true);
+
+  panel.stop();
+  assert.equal(fades.length, 4);
+  assert.equal(image.dataset.sequence, "idle-2");
+  assert.equal(outgoing.src, "data:image/png;base64,iVBORw0KGgoC");
+  fades[2].finish();
+  assert.equal(outgoing.hidden, false);  // completion of a superseded fade leaves the current one alone
+  panel.setIdle(null);
+  assert.equal(fades[3].cancelled, true);
+  assert.equal(outgoing.hidden, true);
+  assert.equal(image.hidden, true);
 });

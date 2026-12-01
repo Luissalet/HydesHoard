@@ -4,6 +4,8 @@ const MAX_FRAMES = 25 * 120;  // the worker's longest job
 // A frame stays on screen this long after its sample: covers engines that draw one frame in two to four
 // (the engine never leaves more than 160 ms without a frame), with room for a frame that lands a little late.
 const HOLD_SECONDS = .2;
+const GAP_HOLD_MS = 160;
+const FADE_MS = 160;
 // The voice waits for the first video frame at most this long, then plays without the picture.
 export const VIDEO_WAIT_MS = 12000;
 // After the first frame the voice waits this much more, so frames drawn a little slower than the voice
@@ -79,35 +81,66 @@ export class FrameTimeline {
   }
 }
 
-export function createAvatarPanel({ image, waiting }) {
+export function createAvatarPanel({ image, outgoing, waiting }) {
   let active;
   let idle = null;
   let idleTimer = 0;
+  let shown = null;
+  let fade = null;
 
-  // The resting loop plays forwards and backwards so it never jumps; it fills every moment without speech.
   function idleFrame(now) {
     const count = idle.frames.length;
-    const period = Math.max(1, 2 * count - 2);
-    const step = Math.floor(now / idle.frameMs) % period;
-    const index = step < count ? step : period - step;
-    return { sequence: `idle-${index}`, mime: idle.mime, data_base64: idle.frames[index] };
+    const step = Math.floor(Math.max(0, now - idle.startedAt) / idle.frameMs);
+    const index = step % count;
+    return {
+      sequence: `idle-${index}`, cycle: Math.floor(step / count),
+      mime: idle.mime, data_base64: idle.frames[index],
+    };
   }
 
-  function display(frame) {
-    if (!frame && idle) frame = idleFrame(performance.now());
+  function clearFade() {
+    if (!fade) return;
+    fade.cancel();
+    fade = null;
+    outgoing.hidden = true;
+    outgoing.removeAttribute("src");
+  }
+
+  function fadeFromCurrent(duration) {
+    if (!outgoing?.animate) return;
+    clearFade();
+    outgoing.src = image.currentSrc || image.src;
+    outgoing.hidden = false;
+    const animation = outgoing.animate([{ opacity: 1 }, { opacity: 0 }], { duration, fill: "forwards" });
+    fade = animation;
+    animation.onfinish = () => { if (fade === animation) clearFade(); };
+  }
+
+  function display(frame, now = performance.now()) {
+    if (!frame && idle) frame = idleFrame(now);
     if (frame) {
-      if (image.dataset.sequence !== String(frame.sequence)) {
+      if (shown && shown.playback_id !== frame.playback_id) {
+        fadeFromCurrent(FADE_MS);
+      } else if (frame.cycle !== undefined && shown?.cycle !== undefined &&
+                 frame.cycle !== shown.cycle && idle.frames.length > 1) {
+        // Keep eyelid motion in its recorded direction. Blend the seam into the following frames.
+        fadeFromCurrent(Math.min(FADE_MS, idle.frameMs * idle.frames.length / 2));
+      }
+      if (!shown || shown.sequence !== frame.sequence || shown.data_base64 !== frame.data_base64 ||
+          shown.mime !== frame.mime) {
         image.src = `data:${frame.mime};base64,${frame.data_base64}`;
         image.dataset.sequence = frame.sequence;
       }
       image.hidden = false;
       waiting.hidden = true;
     } else {
+      clearFade();
       image.hidden = true;
       image.removeAttribute("src");
       delete image.dataset.sequence;
       waiting.hidden = false;
     }
+    shown = frame;
   }
 
   function stop() {
@@ -125,6 +158,7 @@ export function createAvatarPanel({ image, waiting }) {
     const session = {
       timeline: new FrameTimeline(voice.job_id),
       controller: new AbortController(), raf: 0,
+      lastFrame: null, lastFrameAt: -Infinity,
     };
     // Resolves when the first frame is in hand (true) or the video ended or failed without one (false).
     let settle;
@@ -134,8 +168,14 @@ export function createAvatarPanel({ image, waiting }) {
     signal.addEventListener("abort", cancel, { once: true });
     session.controller.signal.addEventListener("abort", () => signal.removeEventListener("abort", cancel), { once: true });
 
-    function paint() {
-      display(session.timeline.frameAt(outputTime(context)));
+    function paint(now) {
+      const frame = session.timeline.frameAt(outputTime(context));
+      if (frame) {
+        session.lastFrame = frame;
+        session.lastFrameAt = now;
+      }
+      // A short gap between scheduled audio blocks should not show a flash of idle.
+      display(now - session.lastFrameAt < GAP_HOLD_MS ? session.lastFrame : null, now);
       session.raf = requestAnimationFrame(paint);
     }
 
@@ -169,11 +209,13 @@ export function createAvatarPanel({ image, waiting }) {
   function setIdle(loop) {
     clearInterval(idleTimer);
     idle = null;
-    const signature = loop && SIGNATURES[loop.format];
+    clearFade();
+    if (shown?.cycle !== undefined) shown = null;
+    const signature = loop && Object.hasOwn(SIGNATURES, loop.format) && SIGNATURES[loop.format];
     if (signature && Number.isInteger(loop.frame_ms) && loop.frame_ms >= 40 && loop.frame_ms <= 200 &&
         Array.isArray(loop.frames) && loop.frames.length > 0 && loop.frames.length <= 150 &&
         loop.frames.every((item) => typeof item === "string" && item.startsWith(signature.prefix))) {
-      idle = { frames: loop.frames, frameMs: loop.frame_ms, mime: signature.mime };
+      idle = { frames: loop.frames, frameMs: loop.frame_ms, mime: signature.mime, startedAt: performance.now() };
       idleTimer = setInterval(() => { if (!active) display(null); }, loop.frame_ms);
     }
     if (!active) display(null);
