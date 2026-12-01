@@ -62,6 +62,8 @@ const COPY = {
     voiceSetup: "Configurar perfil de voz", voiceSaveGrant: "Guardar perfil", voiceImportGrant: "Importar archivo…",
     voiceGrant: "Pega las credenciales del perfil de Boltagon. Hyde usará la concesión para «hyde».",
     voice_grant_invalid: "Pega una concesión de Boltagon que incluya el permiso para Hyde.",
+    voice_grant_file_invalid: "El archivo no contiene una concesión válida para Hyde.",
+    voice_grant_file_too_large: "El archivo supera el límite de 64 KiB.",
     voice_grant_saved: "Perfil guardado. Puedes elegirlo en el selector de voz.",
     voiceAck: "Avisarme mientras prepara una respuesta", voice_disclosure: "Soy un doble digital.",
     voice_acknowledgement: "Un momento.", turnTimings: "Tiempos del turno",
@@ -145,6 +147,8 @@ const COPY = {
     voiceSetup: "Configure voice profile", voiceSaveGrant: "Save profile", voiceImportGrant: "Import file…",
     voiceGrant: "Paste the Boltagon profile credentials. Hyde will use the grant for “hyde”.",
     voice_grant_invalid: "Paste a Boltagon grant that includes permission for Hyde.",
+    voice_grant_file_invalid: "The file does not contain a valid grant for Hyde.",
+    voice_grant_file_too_large: "The file exceeds the 64 KiB limit.",
     voice_grant_saved: "Profile saved. You can select it in the voice profile list.",
     voiceAck: "Acknowledge while preparing a reply", voice_disclosure: "You are speaking with a digital replica.",
     voice_acknowledgement: "One moment.", turnTimings: "Turn timings",
@@ -197,19 +201,35 @@ const node = (tag, text, className) => {
   return el;
 };
 
-// The avatar at rest (blinking, breathing) replaces the waiting picture while the engine runs.
-// Each run of the engine gets its own request: a reply that arrives after the engine stopped, or from an
-// earlier run, is dropped whatever it carries.
-let idleFor = null;
-let idleRequest = 0;
-function syncIdleLoop(engine) {
-  const key = engine?.state === "running" ? `${engine.engine}:${engine.warm_seconds ?? ""}` : null;
-  if (key === idleFor) return;
-  idleFor = key;
-  const request = ++idleRequest;
+// A resting loop is optional for both a managed engine and an external relay.
+const IDLE_RETRY_MS = [1000, 3000];
+let idleRequest = null;
+
+async function loadIdleLoop(request, attempt = 0) {
+  try {
+    const loop = await api("/api/avatar/idle");
+    if (idleRequest === request) avatarPanel.setIdle(loop);
+  } catch {
+    if (idleRequest !== request) return;
+    const delay = IDLE_RETRY_MS[attempt];
+    if (delay === undefined) {
+      idleRequest = null; // the next controls refresh can try again
+      return;
+    }
+    request.timer = setTimeout(() => loadIdleLoop(request, attempt + 1), delay);
+  }
+}
+
+function syncIdleLoop(engine, visible) {
+  let key = null;
+  if (visible && !engine) key = "relay";
+  if (visible && engine?.state === "running") key = `local:${engine.engine}:${engine.warm_seconds ?? ""}`;
+  if (key === (idleRequest?.key ?? null)) return;
+  clearTimeout(idleRequest?.timer);
+  // A new object identifies this activation even when a restarted engine reports the same key.
+  idleRequest = key ? { key, timer: null } : null;
   avatarPanel.setIdle(null);
-  if (!key) return;
-  api("/api/avatar/idle").then((loop) => { if (request === idleRequest) avatarPanel.setIdle(loop); }).catch(() => {});
+  if (idleRequest) void loadIdleLoop(idleRequest);
 }
 
 async function api(path, method = "GET", body) {
@@ -277,7 +297,7 @@ function refreshSwitch() {
   $("avatar-engine").hidden = $("avatar-engine-state").hidden = !engine;
   const choices = engine?.choices || [];
   $("avatar-engine-choice").hidden = !engine || choices.length < 2;
-  syncIdleLoop(engine);
+  syncIdleLoop(engine, showAvatar);
   if (engine) {
     const running = engine.state === "running" || engine.state === "warming";
     const reason = engine.state === "failed" && engine.reason ? COPY[state.lang][`avatarReason_${engine.reason}`] : "";
@@ -521,7 +541,7 @@ async function saveVoiceGrant(text) {
         !/^[A-Za-z0-9_-]{43}$/.test(selected.key)) throw new Error();
     grant = { profile_id: selected.profile_id, app_id: selected.app_id, key: selected.key };
   } catch {
-    notice("voice-status", "voice_grant_invalid", true);
+    notice("voice-status", fromFile ? "voice_grant_file_invalid" : "voice_grant_invalid", true);
     if (!fromFile) input.focus();
     return;
   }
@@ -855,7 +875,7 @@ $("voice-grant-file").addEventListener("change", async (event) => {
   const choice = ++grantChoice;
   if (!file) return;
   if (file.size > 65536) {
-    notice("voice-status", "voice_grant_invalid", true);
+    notice("voice-status", "voice_grant_file_too_large", true);
     return;
   }
   const text = await file.text().catch(() => "");
