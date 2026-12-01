@@ -475,7 +475,7 @@ def test_a_load_that_hangs_while_warming_fails_at_the_start_deadline(tmp_path):
             return 0
 
     engine.process, engine.state, engine.deadline = Process(), "warming", time.monotonic() + 10
-    engine._health = lambda: {"service": "hyde-avatar-worker", "engine_state": {"state": "warming"}}
+    engine._health = lambda *_: {"service": "hyde-avatar-worker", "engine_state": {"state": "warming"}}
     assert engine.status()["state"] == "warming" and not ended
     engine.deadline = time.monotonic() - 1  # the clock moved past the deadline
     status = engine.status()
@@ -574,7 +574,7 @@ def test_an_engine_that_fails_while_running_is_reported_and_ended(tmp_path):
 
     engine.process, engine.state = Process(), "running"
     states = iter([{"state": "ready"}, {"state": "failed", "detail": "stage_stuck"}])
-    engine._health = lambda: {"service": "hyde-avatar-worker", "engine_state": next(states)}
+    engine._health = lambda *_: {"service": "hyde-avatar-worker", "engine_state": next(states)}
     assert engine.status()["state"] == "running" and not ended
     status = engine.status()
     assert (status["state"], status["reason"], status["detail"]) == ("failed", "engine_failed", "stage_stuck")

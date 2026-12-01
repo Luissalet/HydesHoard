@@ -188,7 +188,7 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
 
     @app.get("/api/avatar/idle", dependencies=[Depends(owner)])
     async def avatar_idle():
-        link = current_avatar()
+        link = await run_in_threadpool(current_avatar)
         loop = await link.idle() if link is not None else None
         if loop is None:
             raise DomainError("avatar_idle_missing", 404)
@@ -271,8 +271,8 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
                             voice.queue, data, data_out, channel, timing=timing,
                             disclosed=disclosure is not None and disclosure.delivered,
                         )
-                        yield line("voice", voice=voice_links(receipt, channel, preview=data.audience == "owner"),
-                                   timings_ms=timing.audio_times())
+                        links = await run_in_threadpool(voice_links, receipt, channel, preview=data.audience == "owner")
+                        yield line("voice", voice=links, timings_ms=timing.audio_times())
                     return
             finally:
                 if not worker.done():

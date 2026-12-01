@@ -54,6 +54,8 @@ class AvatarEngine:
         self.token_file = self.data_dir / "avatar-worker-token"
         self.log_file = self.data_dir / "avatar-worker.log"
         self.lock = threading.Lock()
+        self._retiring: threading.Event | None = None
+        self._operation = 0
         self.process: subprocess.Popen | None = None
         self.port: int | None = None
         self.state = "stopped"
@@ -82,8 +84,11 @@ class AvatarEngine:
     def status(self) -> dict:
         with self.lock:
             self._reap()
-            self._refresh()
-            return self.status_locked()
+            process = self.process
+            if process is None or self.state not in ("warming", "running"):
+                return self.status_locked()
+            port, token = self.port, self.token
+        return self._publish_health(process, self._health(port, token))
 
     def status_locked(self) -> dict:
         result = {"state": self.state, "engine": self.name()}
@@ -99,10 +104,11 @@ class AvatarEngine:
         return result
 
     def _reap(self) -> None:
-        if (self.process is not None and self.process.poll() is not None
-                and self.state in ("running", "starting", "warming")):
+        if self.process is None or self._retiring is not None or self.process.poll() is None:
+            return
+        self.process = None
+        if self.state in ("running", "starting", "warming"):
             self.state, self.reason = "failed", "worker_exited"
-            self.process = None
             self.detail = self._last_log_line()
 
     def _environment(self) -> dict:
@@ -118,11 +124,11 @@ class AvatarEngine:
             env.update({f"AVATAR_{name}": value for name, value in self.tuning.items()})
         return env
 
-    def _health(self) -> dict | None:
+    def _health(self, port: int | None, token: str | None) -> dict | None:
         try:
             with httpx.Client(timeout=2, trust_env=False, transport=self.transport) as client:
-                response = client.get(f"http://127.0.0.1:{self.port}/api/health",
-                                      headers={"Authorization": f"Bearer {self.token}"})
+                response = client.get(f"http://127.0.0.1:{port}/api/health",
+                                      headers={"Authorization": f"Bearer {token}"})
                 body = response.json()
         except (httpx.HTTPError, ValueError):
             return None
@@ -130,76 +136,119 @@ class AvatarEngine:
             return None
         return body
 
-    def _apply(self, health: dict) -> None:
-        """Move between warming, running and failed from what the worker says about its engine."""
-        engine_state = health.get("engine_state")
-        engine_state = engine_state if isinstance(engine_state, dict) else {"state": "ready"}
-        self.engine_state = engine_state
-        if engine_state.get("state") == "ready":
-            self.state, self.reason = "running", None
-        elif engine_state.get("state") == "failed":
-            self._terminate()
-            self.state, self.reason = "failed", "engine_failed"
-            detail = engine_state.get("detail")
-            self.detail = detail[:300] if isinstance(detail, str) else None
-        else:
-            self.state, self.reason = "warming", None
+    def _publish_health(self, process, health: dict | None) -> dict:
+        retirement = None
+        with self.lock:
+            # The probe may have completed after a stop or a new child's publication.
+            if self.process is not process or self._retiring is not None:
+                return self.status_locked()
+            self._reap()
+            if self.process is not process:
+                return self.status_locked()
+            if health is not None:
+                engine_state = health.get("engine_state")
+                engine_state = engine_state if isinstance(engine_state, dict) else {"state": "ready"}
+                if engine_state.get("state") == "ready":
+                    self.engine_state = engine_state
+                    self.state, self.reason = "running", None
+                elif engine_state.get("state") == "failed":
+                    self.engine_state = engine_state
+                    self.state, self.reason = "failed", "engine_failed"
+                    detail = engine_state.get("detail")
+                    self.detail = detail[:300] if isinstance(detail, str) else None
+                    retirement = self._begin_retirement_locked()
+                elif self.state != "running":
+                    self.engine_state = engine_state
+                    self.state, self.reason = "warming", None
+            if (self.state in ("starting", "warming") and self.deadline is not None
+                    and time.monotonic() >= self.deadline):
+                # Stop a load that hung without reporting an error.
+                self.state, self.reason = "failed", "startup_timeout"
+                retirement = self._begin_retirement_locked()
+            status = self.status_locked()
+        if retirement is not None:
+            self._finish_retirement(*retirement)
+        return status
 
-    def _refresh(self) -> None:
-        # While running too: an engine that reports failed (for example a stage that never ends) is ended here, so
-        # the owner sees why and can start it again.
-        if self.state not in ("warming", "running") or self.process is None:
-            return
-        health = self._health()
-        if health is not None:
-            self._apply(health)
-        if self.state == "warming" and self.deadline is not None and time.monotonic() > self.deadline:
-            # A load that hangs without failing must not hold the card and the panel forever.
-            self._terminate()
-            self.state, self.reason = "failed", "startup_timeout"
+    def _spawn_locked(self, wanted: str):
+        self.engine = wanted
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.token = token_urlsafe(32)
+        write_bytes_atomic(self.token_file, self.token.encode("ascii"), mode=0o600)
+        self.port = free_port()
+        command = [self.python, "-I", "-B", str(WORKER), "--port", str(self.port),
+                   "--token-file", str(self.token_file), "--engine", self.engine,
+                   "--parent-pid", str(os.getpid())]
+        if self.reference and self.engine != "numbered":
+            command += ["--reference", self.reference]
+        with open(self.log_file, "ab") as log:
+            self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                            cwd=str(self.data_dir), env=self._environment(),
+                                            creationflags=_FLAGS, close_fds=True)
+        self.state, self.reason, self.engine_state, self.detail = "starting", None, None, None
+        self.deadline = time.monotonic() + self.startup_timeout
+        return self.process, self.port, self.token, self.deadline
 
     def start(self, choice: str | None = None) -> dict:
+        wanted = "numbered" if choice == "numbered" else self.primary
         with self.lock:
-            self._reap()
-            wanted = "numbered" if choice == "numbered" else self.primary
-            if wanted != self.engine:
-                self._terminate()
-                self.engine, self.state, self.reason, self.engine_state = wanted, "stopped", None, None
-            if self.state in ("running", "warming"):
-                return self.status_locked()
-            self.data_dir.mkdir(parents=True, exist_ok=True)
-            self.token = token_urlsafe(32)
-            write_bytes_atomic(self.token_file, self.token.encode("ascii"), mode=0o600)
-            self.port = free_port()
-            command = [self.python, "-I", "-B", str(WORKER), "--port", str(self.port),
-                       "--token-file", str(self.token_file), "--engine", self.engine,
-                       "--parent-pid", str(os.getpid())]
-            if self.reference and self.engine != "numbered":
-                command += ["--reference", self.reference]
-            self.state, self.reason, self.engine_state, self.detail = "starting", None, None, None
-            with open(self.log_file, "ab") as log:
-                self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                                                cwd=str(self.data_dir), env=self._environment(),
-                                                creationflags=_FLAGS, close_fds=True)
-            deadline = self.deadline = time.monotonic() + self.startup_timeout
-            while time.monotonic() < deadline:
-                if self.process.poll() is not None:
-                    self.state, self.reason, self.process = "failed", "worker_exited", None
-                    self.detail = self._last_log_line()
+            self._operation += 1
+            operation = self._operation
+        while True:
+            with self.lock:
+                if operation != self._operation:
                     return self.status_locked()
-                health = self._health()
-                if health is not None:
-                    # A model that is still loading answers "warming"; the panel polls until it is ready.
-                    self._apply(health)
-                    return self.status_locked()
-                time.sleep(0.2)
-            self._terminate()
-            self.state, self.reason = "failed", "startup_timeout"
-            return self.status_locked()
+                self._reap()
+                pending = self._retiring
+                retirement = None
+                if pending is None:
+                    if self.process is None:
+                        process, port, token, deadline = self._spawn_locked(wanted)
+                        break
+                    if wanted == self.engine and self.state in ("starting", "warming", "running"):
+                        return self.status_locked()
+                    retirement = self._begin_retirement_locked()
+                    self._reset_locked()
+            if retirement is not None:
+                self._finish_retirement(*retirement)
+            else:
+                pending.wait()  # A previous worker must release the card before a new child starts.
 
-    def _terminate(self) -> None:
-        process, self.process = self.process, None
-        if process is None or process.poll() is not None:
+        # A warming reply is enough to return to the page. It will poll until the model is ready.
+        while time.monotonic() < deadline:
+            with self.lock:
+                self._reap()
+                if self.process is not process or self.state != "starting":
+                    return self.status_locked()
+            health = self._health(port, token)
+            if health is not None:
+                return self._publish_health(process, health)
+            time.sleep(0.2)
+        return self._publish_health(process, None)
+
+    def _reset_locked(self) -> None:
+        self.state, self.reason, self.engine_state, self.detail = "stopped", None, None, None
+        self.deadline = None
+
+    def _begin_retirement_locked(self):
+        if self.process is None or self._retiring is not None:
+            return None
+        self._retiring = threading.Event()
+        return self.process, self._retiring
+
+    def _finish_retirement(self, process, finished: threading.Event) -> None:
+        try:
+            self._terminate(process)
+        finally:
+            with self.lock:
+                if self.process is process and process.poll() is not None:
+                    self.process = None
+                self._retiring = None
+                finished.set()
+
+    @staticmethod
+    def _terminate(process) -> None:
+        if process.poll() is not None:
             return
         process.terminate()  # Only this PID: the worker has no children of its own to keep.
         try:
@@ -220,13 +269,17 @@ class AvatarEngine:
 
     def stop(self) -> dict:
         with self.lock:
-            self._terminate()
-            self.state, self.reason, self.engine_state, self.detail = "stopped", None, None, None
-            return self.status_locked()
+            self._operation += 1
+            retirement = self._begin_retirement_locked()
+            self._reset_locked()
+            status = self.status_locked()
+        if retirement is not None:
+            self._finish_retirement(*retirement)
+        return status
 
     def link(self) -> AvatarLink | None:
         with self.lock:
-            self._reap()  # no health call here: link() runs on the event loop; status() advances warming
+            self._reap()  # status() advances warming; link() only reads the published state
             if self.state != "running" or self.port is None:
                 return None
             return AvatarLink(f"http://127.0.0.1:{self.port}/api/avatar", self.token_file, transport=self.transport)
