@@ -16,6 +16,7 @@ from .clients import local_url
 _ROUTE = re.compile(r"/(?:api/avatar|api/apps/[a-z0-9_-]{1,64}/stream/avatar)")
 _MAX_FRAME_LINE = 40 * 1024
 _MAX_EVENTS = 4096 + 2  # start, the worker's block limit, end
+_ENGINE_EVENTS = ("start", "audio", "end")
 
 
 class AvatarLink:
@@ -142,7 +143,10 @@ class AvatarSession:
                 if not self.stopped:
                     try:
                         event = json.loads(record)
-                        self.events.put_nowait(event)
+                        # Notices travel with the voice only: the engine needs start, audio and end, so the
+                        # queue holds exactly what the worker accepts and no notice can fill it.
+                        if event["type"] in _ENGINE_EVENTS:
+                            self.events.put_nowait(event)
                         ended = event["type"] == "end"
                     except (asyncio.QueueFull, ValueError, KeyError, TypeError):
                         self.stop()

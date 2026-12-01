@@ -3,6 +3,7 @@ import asyncio
 import base64
 import json
 import os
+from pathlib import Path
 import sys
 from threading import Event
 
@@ -237,3 +238,67 @@ def test_voice_warnings_never_stop_the_picture(numbered_worker, where):
     assert len(passed) == len(speech)  # the voice itself is untouched
     assert picture[-1]["state"] == "complete", picture[-1]
     assert [item["sample"] for item in picture[1:-1]] == [320 * k for k in range(2 * blocks)]
+
+
+@pytest.mark.parametrize("blocks", [4096, 4097])
+@pytest.mark.parametrize("notices", ["none", "first", "while_creating", "throughout"])
+def test_full_reply_with_notices_reaches_the_engine_whole(blocks, notices):
+    """Contract of the queue: every audio block the worker accepts (4096) reaches it in order, whatever notices the
+    voice carries and wherever they come, including while the job is still being created; one more block than the
+    worker accepts stops only the picture. The voice lines always pass through untouched."""
+    warning = {"type": "warning", "warning": {"code": "voice_fallback"}}
+    audio = [{"type": "audio", "offset_frames": 64 * k, "frames": 64, "data_base64": "AAAA"} for k in range(blocks)]
+    speech = [SPEECH[0]] + audio + [SPEECH[-1]]
+    if notices in ("first", "throughout"):
+        speech = [warning, warning] + speech
+    if notices in ("while_creating", "throughout"):
+        speech[2:2] = [warning] * 3
+    if notices == "throughout":
+        for position in range(len(speech) - 1, 3, -500):
+            speech.insert(position, warning)
+    posted, deleted, tapped, created = [], [], [], []
+
+    async def worker(request):
+        path = request.url.path
+        if request.method == "DELETE":
+            deleted.append(path)
+            return httpx.Response(200, json={"state": "cancelled"})
+        body = json.loads(request.content)
+        if path.endswith("/jobs"):
+            created.append(body["job_id"])
+            while not tapped:  # the job is still being created when the whole reply has arrived
+                await asyncio.sleep(0.01)
+            return httpx.Response(201, json={"job_id": body["job_id"], "state": "open"})
+        if path.endswith("/chunks"):
+            if body["sequence"] >= 4096:  # the worker's block limit
+                return httpx.Response(413, json={"detail": "input_limit"})
+            posted.append((body["sequence"], body["offset_samples"]))
+            return httpx.Response(200, json={"state": "open"})
+        if path.endswith("/input-end"):
+            return httpx.Response(200, json={"state": "complete"})
+        return httpx.Response(404)
+
+    async def run(tmp_key):
+        link = AvatarLink("http://127.0.0.1:9/api/avatar", tmp_key, transport=httpx.MockTransport(worker))
+        session = link.session("pqueue")
+
+        async def records():
+            for event in speech:
+                yield (json.dumps(event) + "\n").encode()  # the whole reply arrives at once
+        passed = [line async for line in session.tap(records())]
+        tapped.append(True)
+        await asyncio.gather(session.sender, return_exceptions=True)
+        await asyncio.sleep(0.05)
+        return passed
+
+    import tempfile
+    with tempfile.TemporaryDirectory() as folder:
+        key = Path(folder) / "key"
+        key.write_text("synthetic", encoding="utf8")
+        passed = asyncio.run(run(key))
+    assert len(passed) == len(speech)
+    if blocks <= 4096:
+        assert posted == [(k, 64 * k) for k in range(blocks)] and deleted == []
+    else:
+        # only the picture stops: no job is left open on the worker (never created, or cancelled)
+        assert len(posted) < blocks and len(deleted) == len(created) <= 1
