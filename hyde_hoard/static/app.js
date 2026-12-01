@@ -59,7 +59,7 @@ const COPY = {
     network: "No se pudo completar la operación.", invalid_fields: "Revisa los campos e inténtalo de nuevo.",
     voice: "Leer respuestas en voz alta", voiceProfile: "Voz", voiceDefault: "Por defecto",
     voiceOwn: "Mi voz", voiceStop: "Parar voz",
-    voiceSetup: "Configurar perfil de voz", voiceSaveGrant: "Guardar perfil",
+    voiceSetup: "Configurar perfil de voz", voiceSaveGrant: "Guardar perfil", voiceImportGrant: "Importar archivo…",
     voiceGrant: "Pega las credenciales del perfil de Boltagon. Hyde usará la concesión para «hyde».",
     voice_grant_invalid: "Pega una concesión de Boltagon que incluya el permiso para Hyde.",
     voice_grant_saved: "Perfil guardado. Puedes elegirlo en el selector de voz.",
@@ -142,7 +142,7 @@ const COPY = {
     network: "The operation could not be completed.", invalid_fields: "Check the fields and try again.",
     voice: "Read replies aloud", voiceProfile: "Voice", voiceDefault: "Default",
     voiceOwn: "My voice", voiceStop: "Stop voice",
-    voiceSetup: "Configure voice profile", voiceSaveGrant: "Save profile",
+    voiceSetup: "Configure voice profile", voiceSaveGrant: "Save profile", voiceImportGrant: "Import file…",
     voiceGrant: "Paste the Boltagon profile credentials. Hyde will use the grant for “hyde”.",
     voice_grant_invalid: "Paste a Boltagon grant that includes permission for Hyde.",
     voice_grant_saved: "Profile saved. You can select it in the voice profile list.",
@@ -267,7 +267,8 @@ function refreshSwitch() {
   $("composer-note").textContent = tr($("audience").value === "third_party" ? "thirdNote" : "ownerNote");
   $("voice-enabled").disabled = $("voice-profile").disabled = !state.voice || state.savingVoice;
   $("voice-ack").disabled = !state.voice || state.savingVoice;
-  $("voice-grant").disabled = $("save-voice-grant").disabled = !state.voice || state.savingVoice;
+  $("voice-grant").disabled = $("save-voice-grant").disabled = $("import-voice-grant").disabled =
+    !state.voice || state.savingVoice;
   $("voice-stop").hidden = !state.playback;
   const showAvatar = state.avatarEnabled && $("audience").value === "owner";
   $("avatar-panel").hidden = !showAvatar;
@@ -840,6 +841,20 @@ $("voice-enabled").addEventListener("change", saveVoiceSettings);
 $("voice-profile").addEventListener("change", saveVoiceSettings);
 $("voice-ack").addEventListener("change", saveVoiceSettings);
 $("save-voice-grant").addEventListener("click", saveVoiceGrant);
+// The grant file exported from Boltagon goes through the same checks as a pasted one, without showing the key.
+$("import-voice-grant").addEventListener("click", () => $("voice-grant-file").click());
+$("voice-grant-file").addEventListener("change", async (event) => {
+  const [file] = event.target.files || [];
+  event.target.value = "";
+  if (!file) return;
+  if (file.size > 65536) {
+    notice("voice-status", "voice_grant_invalid", true);
+    return;
+  }
+  $("voice-grant").value = await file.text().catch(() => "");
+  await saveVoiceGrant();
+  $("voice-grant").value = "";  // a rejected file never stays on the page
+});
 $("voice-grant").addEventListener("keydown", (event) => {
   if (event.key === "Enter") {
     event.preventDefault();

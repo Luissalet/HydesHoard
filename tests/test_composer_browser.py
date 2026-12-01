@@ -145,3 +145,57 @@ def test_voice_grant_import_keeps_default_and_clears_the_key():
             playwright.expect(page.get_by_role("button", name="Save profile")).to_be_visible()
         finally:
             browser.close()
+
+
+@pytest.mark.parametrize("content", ["valid", "list", "wrong_app", "not_json", "too_big"])
+def test_voice_grant_file_import_uses_the_same_checks_and_never_keeps_the_key(tmp_path, content):
+    profile_id, key = "a" * 32, "b" * 43
+    grant = {"profile_id": profile_id, "app_id": "hyde", "key": key}
+    body = {
+        "valid": json.dumps(grant),
+        "list": json.dumps({"grants": [{**grant, "app_id": "other"}, {**grant, "extra": "ignored"}]}),
+        "wrong_app": json.dumps({**grant, "app_id": "other"}),
+        "not_json": "profile " + key,
+        "too_big": json.dumps({**grant, "padding": "x" * 70000}),
+    }[content]
+    grant_file = tmp_path / "grant.json"
+    grant_file.write_text(body, encoding="utf-8")
+    settings = {"enabled": False, "profiles": ["default"], "voice_profile": "default", "acknowledge": True}
+    assets = {"/": "index.html", "/static/app.js": "app.js", "/static/voice.js": "voice.js",
+              "/static/app.css": "app.css"}
+    with playwright.sync_playwright() as agent:
+        browser = agent.chromium.launch(channel="chrome", headless=True, args=["--mute-audio", "--disable-gpu"])
+        try:
+            page = browser.new_page(locale="es-ES")
+            sent = []
+
+            def handle(route):
+                url = urlsplit(route.request.url)
+                if url.netloc != "127.0.0.1:17931":
+                    return route.abort()
+                if url.path == "/api/session":
+                    return route.fulfill(json={"name": "Synthetic demo", "enabled": True,
+                                               "demo_setup": {"state": "ready"}, "voice": settings})
+                if url.path == "/api/voice/profile" and route.request.method == "PUT":
+                    sent.append(route.request.post_data_json)
+                    return route.fulfill(json={**settings, "profiles": ["default", profile_id]})
+                if url.path in assets:
+                    return route.fulfill(path=STATIC / assets[url.path])
+                return route.fulfill(status=404)
+
+            page.route("**/*", handle)
+            page.goto(ORIGIN)
+            page.get_by_text("Configurar perfil de voz", exact=True).click()
+            playwright.expect(page.get_by_role("button", name="Importar archivo…")).to_be_visible()
+            page.locator("#voice-grant-file").set_input_files(str(grant_file))
+            status = page.locator("#voice-status")
+            if content in ("valid", "list"):
+                playwright.expect(status).to_contain_text("Perfil guardado.")
+                assert sent == [grant]
+            else:
+                playwright.expect(status).to_contain_text("Pega una concesi")
+                assert sent == []
+            playwright.expect(page.locator("#voice-grant")).to_have_value("")
+            assert key not in page.content()
+        finally:
+            browser.close()
