@@ -256,3 +256,47 @@ def test_voice_grant_files_latest_choice_wins_and_keys_never_reach_the_page(tmp_
             assert len(sent) == 1  # the slower, older file never overwrites the newer one
         finally:
             browser.close()
+
+
+def test_a_slow_grant_file_never_overrides_a_grant_pasted_after_choosing_it(tmp_path):
+    slow = {"profile_id": "1" * 32, "app_id": "hyde", "key": "x" * 43}
+    pasted = {"profile_id": "2" * 32, "app_id": "hyde", "key": "y" * 43}
+    grant_file = tmp_path / "a-slow.json"
+    grant_file.write_text(json.dumps(slow), encoding="utf-8")
+    settings = {"enabled": False, "profiles": ["default"], "voice_profile": "default", "acknowledge": True}
+    assets = {"/": "index.html", "/static/app.js": "app.js", "/static/voice.js": "voice.js",
+              "/static/app.css": "app.css"}
+    with playwright.sync_playwright() as agent:
+        browser = agent.chromium.launch(channel="chrome", headless=True, args=["--mute-audio", "--disable-gpu"])
+        try:
+            page = browser.new_page(locale="es-ES")
+            page.add_init_script("""(() => { const read = File.prototype.text;
+                File.prototype.text = function () {
+                  return new Promise((done) => setTimeout(done, 1500)).then(() => read.call(this)); }; })()""")
+            sent = []
+
+            def handle(route):
+                url = urlsplit(route.request.url)
+                if url.netloc != "127.0.0.1:17931":
+                    return route.abort()
+                if url.path == "/api/session":
+                    return route.fulfill(json={"name": "Synthetic demo", "enabled": True,
+                                               "demo_setup": {"state": "ready"}, "voice": settings})
+                if url.path == "/api/voice/profile" and route.request.method == "PUT":
+                    sent.append(route.request.post_data_json)
+                    return route.fulfill(json={**settings, "profiles": ["default", sent[-1]["profile_id"]]})
+                if url.path in assets:
+                    return route.fulfill(path=STATIC / assets[url.path])
+                return route.fulfill(status=404)
+
+            page.route("**/*", handle)
+            page.goto(ORIGIN)
+            page.get_by_text("Configurar perfil de voz", exact=True).click()
+            page.locator("#voice-grant-file").set_input_files(str(grant_file))  # still being read
+            page.locator("#voice-grant").fill(json.dumps(pasted))
+            page.locator("#voice-grant").press("Enter")
+            playwright.expect(page.locator("#voice-status")).to_contain_text("Perfil guardado.")
+            page.wait_for_timeout(2500)  # the slow file has finished reading by now
+            assert sent == [pasted]
+        finally:
+            browser.close()

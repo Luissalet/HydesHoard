@@ -512,6 +512,7 @@ async function saveVoiceGrant(text) {
   if (!state.voice || state.savingVoice) return;
   const input = $("voice-grant");
   const fromFile = typeof text === "string";
+  if (!fromFile) grantChoice += 1;  // a pasted grant is the newest choice: a file still being read is dropped
   let grant;
   try {
     const data = JSON.parse(fromFile ? text : input.value);
@@ -845,7 +846,8 @@ $("voice-ack").addEventListener("change", saveVoiceSettings);
 $("save-voice-grant").addEventListener("click", saveVoiceGrant);
 // The grant file exported from Boltagon goes through the same checks as a pasted one, without showing the key.
 $("import-voice-grant").addEventListener("click", () => $("voice-grant-file").click());
-// Only the latest choice counts: a file whose reading finishes after a newer choice is dropped.
+// Only the owner's latest choice counts, pasted or imported: a file whose reading finishes after any newer
+// choice is dropped.
 let grantChoice = 0;
 $("voice-grant-file").addEventListener("change", async (event) => {
   const [file] = event.target.files || [];
