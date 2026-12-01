@@ -71,13 +71,18 @@ export class FrameTimeline {
     this.blocks.push(block);
   }
 
-  frameAt(time) {
+  presentationAt(time) {
     while (this.blocks.length && this.blocks[0].end <= time) this.blocks.shift();
     const sample = presentedSample(this.blocks, time);
-    if (sample === null || !this.fps) return null;
+    if (sample === null || !this.fps) return { sample, frame: null };
     while (this.frames.length > 1 && this.frames[1].sample <= sample) this.frames.shift();
     const frame = this.frames[0];
-    return frame && frame.sample <= sample && sample - frame.sample <= this.sampleRate * HOLD_SECONDS ? frame : null;
+    const valid = frame && frame.sample <= sample && sample - frame.sample <= this.sampleRate * HOLD_SECONDS;
+    return { sample, frame: valid ? frame : null };
+  }
+
+  frameAt(time) {
+    return this.presentationAt(time).frame;
   }
 }
 
@@ -100,7 +105,7 @@ export function createAvatarPanel({ image, outgoing, waiting }) {
 
   function clearFade() {
     if (!fade) return;
-    fade.cancel();
+    fade.animation.cancel();
     fade = null;
     outgoing.hidden = true;
     outgoing.removeAttribute("src");
@@ -109,11 +114,11 @@ export function createAvatarPanel({ image, outgoing, waiting }) {
   function fadeFromCurrent(duration) {
     if (!outgoing?.animate) return;
     clearFade();
-    outgoing.src = image.currentSrc || image.src;
+    outgoing.src = image.src;
     outgoing.hidden = false;
     const animation = outgoing.animate([{ opacity: 1 }, { opacity: 0 }], { duration, fill: "forwards" });
-    fade = animation;
-    animation.onfinish = () => { if (fade === animation) clearFade(); };
+    fade = { animation, fromSpeech: shown.playback_id !== undefined };
+    animation.onfinish = () => { if (fade?.animation === animation) clearFade(); };
   }
 
   function display(frame, now = performance.now()) {
@@ -169,13 +174,19 @@ export function createAvatarPanel({ image, outgoing, waiting }) {
     session.controller.signal.addEventListener("abort", () => signal.removeEventListener("abort", cancel), { once: true });
 
     function paint(now) {
-      const frame = session.timeline.frameAt(outputTime(context));
-      if (frame) {
+      const { sample, frame } = session.timeline.presentationAt(outputTime(context));
+      if (sample !== null) {
         session.lastFrame = frame;
-        session.lastFrameAt = now;
+        session.lastFrameAt = frame ? now : -Infinity;
+        if (!frame) {
+          // A missing frame during audio cannot be retained in either image layer.
+          const showingSpeech = shown?.playback_id !== undefined;
+          if (showingSpeech || fade?.fromSpeech) clearFade();
+          if (showingSpeech) shown = null;
+        }
       }
-      // A short gap between scheduled audio blocks should not show a flash of idle.
-      display(now - session.lastFrameAt < GAP_HOLD_MS ? session.lastFrame : null, now);
+      const held = sample === null && now - session.lastFrameAt < GAP_HOLD_MS ? session.lastFrame : null;
+      display(frame ?? held, now);
       session.raf = requestAnimationFrame(paint);
     }
 
