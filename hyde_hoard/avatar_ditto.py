@@ -35,12 +35,12 @@ IDLE_SECONDS = 6
 # (measured: first frame about 0.9 s later). Keeping a steady lead spreads that work along the reply.
 AHEAD_SECONDS = 3.6
 FEED_WAIT = 15
-# Drawn frames are compared with the moment they will be shown: the page starts the voice this long after the
-# first frame (Hyde's VIDEO_LEAD_MS). Below CADENCE_AHEAD_MS of margin one more frame is skipped, below
-# CADENCE_TIGHT_MS two more, up to one frame in MAX_STEP.
+# A frame is drawn only if it can be ready CADENCE_MARGIN_MS before the moment it will be shown; the page starts
+# the voice PLAYBACK_LEAD_MS after the first frame (Hyde's VIDEO_LEAD_MS). Never more than MAX_STEP motion frames
+# (160 ms) without a picture.
 PLAYBACK_LEAD_MS = 800
-CADENCE_AHEAD_MS = 600
-CADENCE_TIGHT_MS = 250
+CADENCE_MARGIN_MS = 300  # starting margin; it grows when a frame comes close and shrinks slowly when all is early
+CADENCE_MARGIN_MAX_MS = 1500
 MAX_STEP = 4
 CFG_NAME = ("ditto_cfg", "v0.4_hubert_cfg_pytorch.pkl")
 WEIGHTS_DIR = "ditto_pytorch"
@@ -251,28 +251,35 @@ class Cadence:
     """Wraps the queue into the drawing stages and decides which motion frames are drawn.
 
     Motion is still computed for every frame (it carries per-frame state such as blinks), so a drawn frame sits
-    exactly where it would at 25 per second; the engine records which ones it sent. Normally one frame in ``every``
-    is drawn. When the drawn frames fall behind the time they will be shown, it draws fewer until they are ahead
-    again, so a long reply never drifts behind its voice (measured: at one in two, a 32 s reply ended 3.8 s late)."""
+    exactly where it would at 25 per second; the engine records which ones it sent. At most one frame in ``every``
+    is drawn, and a frame is sent only if, behind the frames already on their way, it can be drawn before the
+    moment it will be shown. When the card cannot keep up the picture gets fewer frames instead of falling
+    behind the voice (measured: at one in two, a 32 s reply ended 3.8 s late). After MAX_STEP skipped frames one
+    is sent anyway, so the face never freezes for long."""
 
-    def __init__(self, target, every: int, behind):
-        self.every, self.behind = every, behind
+    def __init__(self, target, every: int, clock):
+        self.every, self.clock = every, clock  # clock(): (first frame, seconds per drawn frame, margin in s)
         self.count, self.last = 0, None
         self.sent = collections.deque()
         self.put_original = target.put
 
-    def step(self) -> int:
-        late = self.behind()  # milliseconds the last drawn frame was behind its showing time (None: none yet)
-        if late is None or late <= -CADENCE_AHEAD_MS:
-            return self.every
-        if late <= -CADENCE_TIGHT_MS:
-            return min(MAX_STEP, self.every + 1)
-        return min(MAX_STEP, self.every + 2)
+    def due(self, number: int) -> bool:
+        if self.last is None:
+            return True
+        gap = number - self.last
+        if gap < self.every:
+            return False
+        first_at, per_frame, margin = self.clock()
+        if first_at is None or gap >= MAX_STEP:
+            return True
+        ready = time.monotonic() + (len(self.sent) + 1) * per_frame
+        shown = first_at + PLAYBACK_LEAD_MS / 1000 + number / DITTO_FPS
+        return ready <= shown - margin
 
     def put(self, item, *args, **kwargs):
         if item is not None:
             number, self.count = self.count, self.count + 1
-            if self.last is not None and number - self.last < self.step():
+            if not self.due(number):
                 return None
             self.last = number
             self.sent.append(number)
@@ -461,6 +468,9 @@ class Engine:
         self.processed = 0  # engine-rate samples already turned into features
         self.first_at = None  # when the first frame was drawn
         self.late_ms = None  # how late the last drawn frame is for its showing time (negative: early)
+        self.per_frame = 0.08  # seconds per drawn frame while frames are queued (measured as it goes)
+        self.margin_ms = CADENCE_MARGIN_MS
+        self.drawn_at = None
         self.drawn_until = -1  # motion frame of the last drawn picture
         self.received = 0
         self.produced = 0
@@ -475,7 +485,7 @@ class Engine:
             self.sdk.setup(str(reference), str(Path.cwd() / "avatar-frames.unused.mp4"), online_mode=True,
                            max_size=settings["size"], sampling_timesteps=settings["steps"])
             queue = self.sdk.warp_f3d_queue
-            self.cadence = Cadence(queue, self.every, lambda: self.late_ms)
+            self.cadence = Cadence(queue, self.every, lambda: (self.first_at, self.per_frame, self.margin_ms / 1000))
             queue.put = self.cadence.put
             self.sdk.setup_Nd(N_d=-1, fade_in=-1, fade_out=-1, ctrl_info={})
         except BaseException:
@@ -513,11 +523,21 @@ class Engine:
             if self.closed:
                 return
             # position of this frame on the engine's 25 fps motion grid, as the cadence sent it
+            backlog = len(self.cadence.sent) > 1  # another frame was already waiting behind this one
             generated = self.cadence.sent.popleft() if self.cadence.sent else number * self.every
             now = time.monotonic()
             if self.first_at is None:
                 self.first_at = now
+            elif backlog and self.drawn_at is not None:
+                self.per_frame = 0.8 * self.per_frame + 0.2 * (now - self.drawn_at)
+            self.drawn_at = now
             self.late_ms = (now - self.first_at - PLAYBACK_LEAD_MS / 1000) * 1000 - generated * 1000 / DITTO_FPS
+            # The drawing stages stall while the motion model computes a window, which a per-frame estimate cannot
+            # see: widen the margin quickly when a frame comes within 150 ms of its moment, narrow it slowly.
+            if self.late_ms > -150:
+                self.margin_ms = min(CADENCE_MARGIN_MAX_MS, self.margin_ms + 150)
+            elif self.late_ms < -(self.margin_ms + 400):
+                self.margin_ms = max(CADENCE_MARGIN_MS, self.margin_ms - 5)
             self.drawn_until = generated
             index = generated * self.fps // DITTO_FPS  # slot on the job's own fps: at most one frame per slot
             sample = generated * self.rate // DITTO_FPS  # the source sample this frame shows
