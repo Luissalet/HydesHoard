@@ -606,6 +606,7 @@ class Engine:
         except Exception:
             with self.lock:
                 self._stop()
+            self._release()  # a stopped job always gives the engine back, whoever notices the stop
 
     def _limit(self) -> int:
         """Engine-rate samples that may be turned into features now: the lead plus what is already drawn."""

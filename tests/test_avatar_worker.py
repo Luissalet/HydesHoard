@@ -414,3 +414,44 @@ def test_owner_gets_the_resting_loop_through_hyde(tmp_path):
                     client=("127.0.0.1", 51000)) as client:
         client.get("/api/session")
         assert client.get("/api/avatar/idle").status_code == 404  # no avatar configured
+
+
+def test_a_job_that_ends_in_error_on_its_own_stops_its_engine_once(monkeypatch):
+    """A rejected frame or a stream left without frames ends the job in error with nobody calling cancel or
+    finish: the worker still stops the engine (which gives the card back), once, and a later cancel adds nothing."""
+    from hyde_hoard import avatar_worker
+
+    class Engine:
+        FORMAT = "png"
+        cancels = []
+
+        def __init__(self, setup, reference, emit):
+            self.emit = emit
+
+        def push(self, offset, samples, pcm, marks):
+            pass
+
+        def finish(self):
+            pass
+
+        def cancel(self):
+            Engine.cancels.append(True)
+
+    setup = {"playback_id": "pterminal", "sample_rate": 8000, "fps": 25, "width": 64, "height": 64}
+    rejected = avatar_worker.Job(setup, Engine, None)
+    rejected.next_sample = 8000
+    with pytest.raises(ValueError):
+        rejected.emit(0, b"not an image")
+    assert rejected.state == "error" and Engine.cancels == [True]
+    rejected.cancel()
+    assert Engine.cancels == [True]
+
+    Engine.cancels.clear()
+    monkeypatch.setattr(avatar_worker, "STREAM_IDLE", 0.05)
+    silent = avatar_worker.Job(setup, Engine, None)
+    written = []
+    silent.stream(written.append)
+    assert silent.state == "error" and Engine.cancels == [True]
+    assert json.loads(written[-1])["state"] == "error"
+    silent.cancel()
+    assert Engine.cancels == [True]

@@ -21,6 +21,8 @@ from .test_avatar_worker import frames, remote
 ENGINE_PYTHON = os.environ.get("HYDE_TEST_ENGINE_PYTHON", "")
 ADAPTER = Path(__file__).resolve().parents[1] / "hyde_hoard" / "avatar_ditto.py"
 DOUBLE = Path(__file__).with_name("ditto_double")
+# The end of input is answered once the last frame is drawn, which on a busy CPU takes a while.
+INPUT_END_SECONDS = 60
 pytestmark = pytest.mark.skipif(not Path(ENGINE_PYTHON).is_file(), reason="HYDE_TEST_ENGINE_PYTHON is not set")
 _HIDDEN = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
@@ -100,7 +102,7 @@ def test_adapter_streams_jpeg_frames_timed_by_source_sample(tmp_path):
             for job_id in ("a" * 32, "b" * 32):
                 create(client, job_id, 24000).raise_for_status()
                 push_all(client, job_id, tone(24000, 2.0), 24000, 4800)
-                client.post(f"/avatar/jobs/{job_id}/input-end", json={}).raise_for_status()
+                client.post(f"/avatar/jobs/{job_id}/input-end", json={}, timeout=INPUT_END_SECONDS).raise_for_status()
                 events = frames(client, job_id)
                 assert events[0]["format"] == "jpeg" and events[-1]["state"] == "complete"
                 pictures = events[1:-1]
@@ -291,7 +293,8 @@ def test_jpeg_contract_holds_for_sizes_textures_and_endings(tmp_path):
                     number += 1
                     assert create_when_free(client, job_id, rate, width, height).status_code == 201
                     push_all(client, job_id, one_second, rate, step)
-                    assert client.post(f"/avatar/jobs/{job_id}/input-end", json={}).json() == {"state": "complete"}
+                    ended = client.post(f"/avatar/jobs/{job_id}/input-end", json={}, timeout=INPUT_END_SECONDS)
+                    assert ended.json() == {"state": "complete"}
                     final, samples = check_frames(frames(client, job_id), width, height, rate, rate)
                     assert final == "complete" and samples == [960 * k for k in range(25)], (width, height, texture)
             for width, height in ((640, 640), (128, 384)):
@@ -337,7 +340,8 @@ def test_default_speed_settings_draw_one_frame_in_two_on_the_25_grid(tmp_path):
             assert health["tuning"] == {"steps": 10, "size": 512, "every": 2, "adapt": 1}
             assert create(client, "c" * 32, rate).status_code == 201
             push_all(client, "c" * 32, tone(rate, 2.0), rate, 4800)
-            assert client.post(f"/avatar/jobs/{'c' * 32}/input-end", json={}).json() == {"state": "complete"}
+            ended = client.post(f"/avatar/jobs/{'c' * 32}/input-end", json={}, timeout=INPUT_END_SECONDS)
+            assert ended.json() == {"state": "complete"}
             final, samples = check_frames(frames(client, "c" * 32), 320, 240, rate, 2 * rate)
             assert final == "complete" and samples == [1920 * k for k in range(25)]
         loaded = probe(root)
@@ -400,7 +404,8 @@ def test_frames_keep_their_source_sample_at_any_fps_and_cadence(tmp_path, every)
                                                                  "fps": fps, "width": 320, "height": 240})
                 assert response.status_code == 201, response.text
                 push_all(client, job_id, tone(rate, 2.0), rate, step)
-                assert client.post(f"/avatar/jobs/{job_id}/input-end", json={}).json() == {"state": "complete"}
+                ended = client.post(f"/avatar/jobs/{job_id}/input-end", json={}, timeout=INPUT_END_SECONDS)
+                assert ended.json() == {"state": "complete"}
                 events = frames(client, job_id)
                 assert events[-1]["state"] == "complete"
                 samples = [item["sample"] for item in events[1:-1]]
@@ -624,6 +629,25 @@ while adapter.RUNTIME.busy.at is None and time.monotonic() < deadline:
     time.sleep(0.02)
 result["stages"] = {{"released_while_running": early, "released": adapter.RUNTIME.busy.at is not None,
                     "alive_at_release": adapter.RUNTIME.busy.state}}
+
+# 6. the worker rejects a frame: the job stops and gives the engine back by itself
+pipeline = Pipeline()
+rejected = job(pipeline, 0, 10 ** 9)
+rejected.cadence = adapter.Cadence(Queue(), 1, lambda: (None, 0.08, 0.3), adapt=False)
+rejected.first_at = rejected.drawn_at = rejected.late_ms = None
+rejected.per_frame, rejected.margin_ms, rejected.every = 0.08, 300, 1
+rejected.rate, rejected.fps, rejected.last_index, rejected.received = 16000, 25, -1, 10 ** 6
+rejected.width = rejected.height = 64
+def refuse(sample, image):
+    raise ValueError("Invalid engine frame")
+rejected.emit = refuse
+adapter.encode_jpeg = lambda rgb, width, height: b"\\xff\\xd8\\xff synthetic"
+adapter.RUNTIME.busy = Busy(lambda: None)
+rejected._frame(None)
+deadline = time.monotonic() + 3
+while adapter.RUNTIME.busy.at is None and time.monotonic() < deadline:
+    time.sleep(0.02)
+result["rejected"] = {{"stopped": pipeline.stop_event.is_set(), "released": adapter.RUNTIME.busy.at is not None}}
 print(json.dumps(result))
 """, encoding="utf-8")
     result = json.loads(engine_python(script, cwd=tmp_path).strip().splitlines()[-1])
@@ -634,3 +658,4 @@ print(json.dumps(result))
     assert result["last_chunk"] == {"released": True, "closed": 0, "finished": True}, result
     assert result["stages"] == {"released_while_running": False, "released": True,
                                 "alive_at_release": [False, False]}, result
+    assert result["rejected"] == {"stopped": True, "released": True}, result

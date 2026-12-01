@@ -205,6 +205,7 @@ class Job:
         self.state = "open"
         self.touched = monotonic()
         self.streaming = False
+        self.engine_stopped = False  # every end other than a finished reply stops the engine, exactly once
         self.engine = engine_class(setup, reference, self.emit)
 
     def wake(self) -> None:
@@ -216,18 +217,20 @@ class Job:
             if self.state not in _OPEN:
                 return
             signature = SIGNATURES[self.format]
-            if (type(sample) is not int or not self.last_frame < sample < self.next_sample
+            if not (type(sample) is not int or not self.last_frame < sample < self.next_sample
                     or not isinstance(image, (bytes, bytearray)) or not 0 < len(image) <= MAX_FRAME_BYTES
                     or bytes(image[:len(signature)]) != signature
                     or len(self.frames) >= self.setup["fps"] * MAX_SECONDS):
-                self._close("error")
-                raise ValueError("Invalid engine frame")
-            self.frames.append(line({
-                "type": "frame", "playback_id": self.setup["playback_id"], "sequence": len(self.frames),
-                "sample": sample, "data_base64": b64encode(bytes(image)).decode("ascii"),
-            }))
-            self.last_frame = sample
-            self.wake()
+                self.frames.append(line({
+                    "type": "frame", "playback_id": self.setup["playback_id"], "sequence": len(self.frames),
+                    "sample": sample, "data_base64": b64encode(bytes(image)).decode("ascii"),
+                }))
+                self.last_frame = sample
+                self.wake()
+                return
+            self._close("error")
+        self._stop_engine()
+        raise ValueError("Invalid engine frame")
 
     def _close(self, state: str) -> None:
         self.state = state
@@ -236,9 +239,16 @@ class Job:
 
     def cancel(self, state: str = "cancelled") -> None:
         with self.cond:
-            if self.state not in ("open", "finishing", "complete"):
+            if self.state in ("open", "finishing", "complete"):
+                self._close(state)
+        self._stop_engine()  # also after an error the job reached on its own
+
+    def _stop_engine(self) -> None:
+        """Tell the engine to stop and give its card back; called outside ``cond``, at most once per job."""
+        with self.cond:
+            if self.engine_stopped:
                 return
-            self._close(state)
+            self.engine_stopped = True
         try:
             self.engine.cancel()
         except Exception:
@@ -306,12 +316,16 @@ class Job:
             write(line({"type": "start", "playback_id": playback_id, "format": self.format,
                         "sample_rate": self.setup["sample_rate"], "fps": self.setup["fps"]}))
             while True:
+                expired = False
                 with self.cond:
                     if cursor >= len(self.frames) and self.state in _OPEN:
                         if not self.cond.wait(STREAM_IDLE) and cursor >= len(self.frames) and self.state in _OPEN:
                             self._close("error")
+                            expired = True
                     packet = self.frames[cursor] if cursor < len(self.frames) else None
                     state = self.state
+                if expired:
+                    self._stop_engine()  # no frame for too long: the engine stops and frees the card
                 if packet is not None:
                     cursor += 1
                     write(packet)
