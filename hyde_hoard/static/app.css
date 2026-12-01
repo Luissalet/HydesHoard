@@ -214,7 +214,8 @@ textarea {
 
 .chat-stage[data-avatar="true"] {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(10rem, 33%, 18rem);
+  /* The avatar is the page's protagonist: a large square beside the conversation. */
+  grid-template-columns: minmax(0, 1fr) clamp(16rem, 45%, 30rem);
 }
 .avatar-panel {
   min-inline-size: 0;
@@ -234,7 +235,7 @@ textarea {
   display: grid;
   place-items: center;
   overflow: hidden;
-  aspect-ratio: 8 / 5;
+  aspect-ratio: 1 / 1;
   border-radius: var(--hoard-radius);
   border: 1px solid var(--hoard-border);
   background: var(--hoard-sunken);
@@ -255,5 +256,5 @@ textarea {
 }
 @media (max-width: 620px) {
   .chat-stage[data-avatar="true"] { grid-template-columns: minmax(0, 1fr); }
-  .avatar-panel { grid-row: 1; margin-inline: .85rem; max-inline-size: 16rem; }
+  .avatar-panel { grid-row: 1; margin-inline: .85rem; max-inline-size: 24rem; }
 }
