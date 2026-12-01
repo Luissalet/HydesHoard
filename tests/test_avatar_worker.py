@@ -554,3 +554,28 @@ def test_frame_stream_times_out_when_the_peer_stops_reading(monkeypatch):
             peer.close()
             thread.join(5)
             handler.finish()
+
+
+def test_an_engine_that_fails_while_running_is_reported_and_ended(tmp_path):
+    """A running engine whose worker reports failed (a stage that never ended) is shown as failed with its detail
+    and the worker is ended, instead of the owner seeing a ready engine that refuses every reply."""
+    engine = AvatarEngine(tmp_path, sys.executable, startup_timeout=10)
+    ended = []
+
+    class Process:
+        def poll(self):
+            return None if not ended else 0
+
+        def terminate(self):
+            ended.append(True)
+
+        def wait(self, timeout=None):
+            return 0
+
+    engine.process, engine.state = Process(), "running"
+    states = iter([{"state": "ready"}, {"state": "failed", "detail": "stage_stuck"}])
+    engine._health = lambda: {"service": "hyde-avatar-worker", "engine_state": next(states)}
+    assert engine.status()["state"] == "running" and not ended
+    status = engine.status()
+    assert (status["state"], status["reason"], status["detail"]) == ("failed", "engine_failed", "stage_stuck")
+    assert ended == [True]

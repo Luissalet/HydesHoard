@@ -146,7 +146,9 @@ class AvatarEngine:
             self.state, self.reason = "warming", None
 
     def _refresh(self) -> None:
-        if self.state != "warming" or self.process is None:
+        # While running too: an engine that reports failed (for example a stage that never ends) is ended here, so
+        # the owner sees why and can start it again.
+        if self.state not in ("warming", "running") or self.process is None:
             return
         health = self._health()
         if health is not None:
