@@ -848,16 +848,24 @@ $("voice-grant").addEventListener("keydown", (event) => {
 });
 $("voice-stop").addEventListener("click", () => stopVoice(true));
 let avatarPoll = null;
+// Every request about the engine takes a number; only the answer to the latest one may change the page, so a
+// status read that was already on its way can never undo a stop or start the owner has just confirmed.
+let engineRequest = 0;
 function watchAvatarEngine() {
   // A loading model answers "warming": ask again until it is ready or has failed.
   clearTimeout(avatarPoll);
   if (state.avatarEngine?.state !== "warming") return;
   avatarPoll = setTimeout(async () => {
+    if (state.avatarBusy) return watchAvatarEngine();
+    const request = ++engineRequest;
+    let engine;
     try {
-      if (!state.avatarBusy) state.avatarEngine = await api("/api/avatar/engine");
+      engine = await api("/api/avatar/engine");
     } catch {
-      state.avatarEngine = { ...state.avatarEngine, state: "failed" };
+      engine = { ...state.avatarEngine, state: "failed" };
     }
+    if (request !== engineRequest) return;
+    state.avatarEngine = engine;
     refreshSwitch();
     watchAvatarEngine();
   }, 3000);
@@ -875,16 +883,20 @@ $("avatar-engine").addEventListener("click", async () => {
     body.engine = state.avatarChoice || (state.avatarEngine.engine === "numbered" ? "numbered" : "primary");
   }
   state.avatarBusy = true;
+  clearTimeout(avatarPoll);
+  const request = ++engineRequest;
   refreshSwitch();
+  let engine;
   try {
-    state.avatarEngine = await api("/api/avatar/engine", "POST", body);
+    engine = await api("/api/avatar/engine", "POST", body);
   } catch {
-    state.avatarEngine = { ...state.avatarEngine, state: "failed" };
+    engine = { ...state.avatarEngine, state: "failed" };
   } finally {
     state.avatarBusy = false;
-    refreshSwitch();
-    watchAvatarEngine();
   }
+  if (request === engineRequest) state.avatarEngine = engine;
+  refreshSwitch();
+  watchAvatarEngine();
 });
 $("microphone").addEventListener("click", toggleMicrophone);
 $("demo-action").addEventListener("click", () => changeDemoSetup());
@@ -993,6 +1005,7 @@ try {
   state.enabled = session.enabled;
   state.voice = session.voice;
   state.avatarEnabled = session.avatar?.enabled === true;
+  engineRequest += 1;  // a fresh session supersedes any engine answer still on its way
   state.avatarEngine = session.avatar?.engine || null;
   watchAvatarEngine();
   state.demoSetup = session.demo_setup;

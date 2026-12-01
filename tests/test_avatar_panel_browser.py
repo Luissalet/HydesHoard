@@ -1,4 +1,5 @@
 from pathlib import Path
+import time
 from urllib.parse import urlsplit
 
 import pytest
@@ -148,4 +149,51 @@ def test_a_late_resting_loop_from_an_earlier_run_never_replaces_the_current_one(
         held[0].fulfill(json=loops[1])
         page.wait_for_timeout(400)
         playwright.expect(frame).to_have_attribute("src", "data:image/jpeg;base64,/9j/NEW2")
+        browser.close()
+
+
+def test_a_status_read_already_on_its_way_never_undoes_a_confirmed_stop():
+    warming = {"state": "warming", **ENGINE}
+    with playwright.sync_playwright() as agent:
+        browser = agent.chromium.launch(channel="chrome", headless=True, args=["--mute-audio"])
+        page = browser.new_page()
+        held = []
+
+        def handle(route):
+            url = urlsplit(route.request.url)
+            if url.netloc != "127.0.0.1:17932":
+                return route.abort()
+            if url.path == "/api/session":
+                return route.fulfill(json={
+                    "name": "Synthetic demo", "enabled": True, "demo_setup": {"state": "ready"},
+                    "voice": {"enabled": False, "profiles": [], "voice_profile": "default", "acknowledge": True},
+                    "avatar": {"enabled": True, "engine": warming},
+                })
+            if url.path == "/api/avatar/engine" and route.request.method == "GET":
+                held.append(route)  # the status read is still on its way when the owner stops the engine
+                return None
+            if url.path == "/api/avatar/engine":
+                return route.fulfill(json={"state": "stopped", **ENGINE})
+            if url.path == "/api/avatar/idle":
+                return route.fulfill(status=404, json={"code": "avatar_idle_missing"})
+            assets = {"/": "index.html", "/static/app.js": "app.js", "/static/voice.js": "voice.js",
+                      "/static/avatar.js": "avatar.js", "/static/app.css": "app.css"}
+            if url.path in assets:
+                return route.fulfill(path=STATIC / assets[url.path])
+            return route.fulfill(status=404)
+
+        page.route("**/*", handle)
+        page.goto(ORIGIN)
+        button = page.locator("#avatar-engine")
+        playwright.expect(button).to_have_text("Apagar avatar")
+        deadline = time.monotonic() + 8
+        while not held and time.monotonic() < deadline:
+            page.wait_for_timeout(100)
+        assert held, "the warming poll never asked"
+        button.click()
+        playwright.expect(button).to_have_text("Encender avatar")
+        held[0].fulfill(json={"state": "running", "warm_seconds": 3.0, **ENGINE})
+        page.wait_for_timeout(600)
+        playwright.expect(button).to_have_text("Encender avatar")
+        playwright.expect(page.locator("#avatar-engine-state")).to_have_text("Motor apagado")
         browser.close()
