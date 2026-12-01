@@ -148,7 +148,8 @@ def test_voice_grant_import_keeps_default_and_clears_the_key():
 
 
 @pytest.mark.parametrize("content", ["valid", "list", "wrong_app", "not_json", "too_big"])
-def test_voice_grant_file_import_uses_the_same_checks_and_never_keeps_the_key(tmp_path, content):
+@pytest.mark.parametrize("locale", ["es-ES", "en-US"])
+def test_voice_grant_file_import_uses_the_same_checks_and_never_keeps_the_key(tmp_path, content, locale):
     profile_id, key = "a" * 32, "b" * 43
     grant = {"profile_id": profile_id, "app_id": "hyde", "key": key}
     body = {
@@ -166,7 +167,7 @@ def test_voice_grant_file_import_uses_the_same_checks_and_never_keeps_the_key(tm
     with playwright.sync_playwright() as agent:
         browser = agent.chromium.launch(channel="chrome", headless=True, args=["--mute-audio", "--disable-gpu"])
         try:
-            page = browser.new_page(locale="es-ES")
+            page = browser.new_page(locale=locale)
             sent = []
 
             def handle(route):
@@ -184,16 +185,31 @@ def test_voice_grant_file_import_uses_the_same_checks_and_never_keeps_the_key(tm
                 return route.fulfill(status=404)
 
             page.route("**/*", handle)
-            page.goto(ORIGIN)
-            page.get_by_text("Configurar perfil de voz", exact=True).click()
-            playwright.expect(page.get_by_role("button", name="Importar archivo…")).to_be_visible()
+            english = locale == "en-US"
+            page.goto(ORIGIN + ("?lang=en" if english else ""))
+            settings_label = "Configure voice profile" if english else "Configurar perfil de voz"
+            import_label = "Import file…" if english else "Importar archivo…"
+            page.get_by_text(settings_label, exact=True).click()
+            playwright.expect(page.get_by_role("button", name=import_label)).to_be_visible()
             page.locator("#voice-grant-file").set_input_files(str(grant_file))
             status = page.locator("#voice-status")
+            expected = {
+                "saved": (
+                    "Perfil guardado. Puedes elegirlo en el selector de voz.",
+                    "Profile saved. You can select it in the voice profile list.",
+                ),
+                "invalid": (
+                    "El archivo no contiene una concesión válida para Hyde.",
+                    "The file does not contain a valid grant for Hyde.",
+                ),
+                "too_big": ("El archivo supera el límite de 64 KiB.", "The file exceeds the 64 KiB limit."),
+            }
             if content in ("valid", "list"):
-                playwright.expect(status).to_contain_text("Perfil guardado.")
+                playwright.expect(status).to_have_text(expected["saved"][english])
                 assert sent == [grant]
             else:
-                playwright.expect(status).to_contain_text("Pega una concesi")
+                reason = "too_big" if content == "too_big" else "invalid"
+                playwright.expect(status).to_have_text(expected[reason][english])
                 assert sent == []
             playwright.expect(page.locator("#voice-grant")).to_have_value("")
             assert key not in page.content()

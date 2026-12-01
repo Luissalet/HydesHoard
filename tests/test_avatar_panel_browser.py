@@ -13,7 +13,7 @@ ENGINE = {"engine": "avatar_ditto", "choices": ["avatar_ditto", "numbered"]}
 
 def test_panel_shows_warming_until_ready_and_offers_the_numbered_fallback():
     with playwright.sync_playwright() as agent:
-        browser = agent.chromium.launch(channel="chrome", headless=True, args=["--mute-audio"])
+        browser = agent.chromium.launch(channel="chrome", headless=True, args=["--mute-audio", "--disable-gpu"])
         page = browser.new_page()
         polls, actions = [], []
         replies = {"poll": {"state": "warming", **ENGINE}}
@@ -71,7 +71,7 @@ def test_panel_shows_warming_until_ready_and_offers_the_numbered_fallback():
 def test_panel_says_why_the_engine_is_off():
     detail = "The avatar engine folder does not exist."
     with playwright.sync_playwright() as agent:
-        browser = agent.chromium.launch(channel="chrome", headless=True, args=["--mute-audio"])
+        browser = agent.chromium.launch(channel="chrome", headless=True, args=["--mute-audio", "--disable-gpu"])
         page = browser.new_page()
 
         def handle(route):
@@ -105,7 +105,7 @@ def test_a_late_resting_loop_from_an_earlier_run_never_replaces_the_current_one(
     loops = {1: {"format": "jpeg", "frame_ms": 80, "frames": ["/9j/OLD1"]},
              2: {"format": "jpeg", "frame_ms": 80, "frames": ["/9j/NEW2"]}}
     with playwright.sync_playwright() as agent:
-        browser = agent.chromium.launch(channel="chrome", headless=True, args=["--mute-audio"])
+        browser = agent.chromium.launch(channel="chrome", headless=True, args=["--mute-audio", "--disable-gpu"])
         page = browser.new_page()
         held = []
 
@@ -155,7 +155,7 @@ def test_a_late_resting_loop_from_an_earlier_run_never_replaces_the_current_one(
 def test_a_status_read_already_on_its_way_never_undoes_a_confirmed_stop():
     warming = {"state": "warming", **ENGINE}
     with playwright.sync_playwright() as agent:
-        browser = agent.chromium.launch(channel="chrome", headless=True, args=["--mute-audio"])
+        browser = agent.chromium.launch(channel="chrome", headless=True, args=["--mute-audio", "--disable-gpu"])
         page = browser.new_page()
         held = []
 
@@ -197,3 +197,85 @@ def test_a_status_read_already_on_its_way_never_undoes_a_confirmed_stop():
         playwright.expect(button).to_have_text("Encender avatar")
         playwright.expect(page.locator("#avatar-engine-state")).to_have_text("Motor apagado")
         browser.close()
+
+@pytest.mark.parametrize("failure_status", [503, 404])
+def test_resting_loop_retries_without_restarting_the_engine(failure_status):
+    check_resting_loop({"enabled": True, "engine": {"state": "running", **ENGINE}}, failure_status)
+
+
+@pytest.mark.parametrize("engine", [None, {"state": "running", **ENGINE}], ids=["relay", "local"])
+def test_resting_loop_loads_for_the_owner_and_pauses_for_third_parties(engine):
+    avatar = {"enabled": True}
+    if engine is not None:
+        avatar["engine"] = engine
+    check_resting_loop(avatar)
+
+
+def check_resting_loop(avatar, failure_status=None):
+    with playwright.sync_playwright() as agent:
+        browser = agent.chromium.launch(channel="chrome", headless=True, args=["--mute-audio", "--disable-gpu"])
+        try:
+            page = browser.new_page()
+            frames = page.evaluate("""() => {
+                const canvas = document.createElement("canvas");
+                canvas.width = canvas.height = 8;
+                const context = canvas.getContext("2d");
+                return ["red", "green"].map((color) => {
+                    context.fillStyle = color;
+                    context.fillRect(0, 0, 8, 8);
+                    return canvas.toDataURL("image/jpeg").split(",")[1];
+                });
+            }""")
+            idle_requests, engine_requests = [], []
+            assets = {"/": "index.html", "/static/app.js": "app.js", "/static/voice.js": "voice.js",
+                      "/static/avatar.js": "avatar.js", "/static/app.css": "app.css"}
+
+            def handle(route):
+                url = urlsplit(route.request.url)
+                if url.netloc != "127.0.0.1:17932":
+                    return route.abort()
+                if url.path == "/api/session":
+                    return route.fulfill(json={
+                        "name": "Synthetic demo", "enabled": True, "demo_setup": {"state": "ready"},
+                        "voice": {"enabled": False, "profiles": [], "voice_profile": "default", "acknowledge": True},
+                        "avatar": avatar,
+                    })
+                if url.path == "/api/avatar/idle":
+                    idle_requests.append(route.request.method)
+                    if len(idle_requests) == 1 and failure_status:
+                        return route.fulfill(status=failure_status, json={"code": "avatar_idle_missing"})
+                    return route.fulfill(json={"format": "jpeg", "frame_ms": 80, "frames": frames})
+                if url.path == "/api/avatar/engine":
+                    engine_requests.append(route.request.method)
+                if url.path in assets:
+                    return route.fulfill(path=STATIC / assets[url.path])
+                return route.fulfill(status=404)
+
+            page.route("**/*", handle)
+            page.goto(ORIGIN)
+            panel = page.locator("#avatar-panel")
+            audience = page.locator("#audience")
+            decoded = """() => {
+                const frame = document.querySelector("#avatar-frame");
+                return frame.complete && frame.naturalWidth === 8;
+            }"""
+            playwright.expect(panel).to_be_visible()
+            page.wait_for_function(decoded, timeout=8000)
+            assert idle_requests == ["GET"] * (2 if failure_status else 1)
+            assert engine_requests == []
+            audience.select_option("third_party")
+            playwright.expect(panel).to_be_hidden()
+            # Steady for several frame periods, even if the hidden image keeps its last src.
+            page.evaluate("""() => {
+                window.hiddenFrameWrites = 0;
+                new MutationObserver((records) => { window.hiddenFrameWrites += records.length; })
+                  .observe(document.querySelector("#avatar-frame"), {attributes: true});
+            }""")
+            page.wait_for_timeout(450)
+            assert page.evaluate("window.hiddenFrameWrites") == 0
+            audience.select_option("owner")
+            playwright.expect(panel).to_be_visible()
+            page.wait_for_function(decoded, timeout=8000)
+            assert engine_requests == []
+        finally:
+            browser.close()
