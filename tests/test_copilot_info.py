@@ -221,6 +221,82 @@ def test_old_failure_does_not_clear_a_newer_publication(rig, monkeypatch, old_pa
     asyncio.run(exercise())
 
 
+@pytest.mark.parametrize("old_finishes_first", [False, True])
+@pytest.mark.parametrize("new_online", [True, False])
+def test_overlapping_rechecks_keep_the_newest_completed_result(rig, monkeypatch, old_finishes_first, new_online):
+    backend, app_for = rig
+    app, _ = app_for()
+    remote = "http://qa.invalid:57002"
+    old_base, old_dest = BASE, "pc"
+    new_base, new_dest = remote, "remote"
+    if old_finishes_first:
+        old_base, old_dest, new_base, new_dest = new_base, new_dest, old_base, old_dest
+    candidate = old_base
+    monkeypatch.setattr(where, "faustus_urls", lambda *args, **kwargs: [candidate])
+    original = backend.upstream
+
+    async def exercise():
+        nonlocal candidate
+        old_entered, new_entered = asyncio.Event(), asyncio.Event()
+        old_release, new_release = asyncio.Event(), asyncio.Event()
+
+        async def hold_capabilities(request):
+            if request.url.path == "/api/hoard-copilot/capabilities":
+                if str(request.url).startswith(old_base + "/"):
+                    old_entered.set()
+                    await old_release.wait()
+                else:
+                    new_entered.set()
+                    await new_release.wait()
+                    if not new_online:
+                        return httpx.Response(503)
+            return await original(request)
+
+        monkeypatch.setattr(backend, "upstream", hold_capabilities)
+        async with REAL_ASYNC_CLIENT(transport=httpx.ASGITransport(app=app), base_url="http://testserver") as client:
+            old = asyncio.create_task(client.get(INFO, params={"recheck": 1}))
+            newer = None
+            try:
+                await asyncio.wait_for(old_entered.wait(), timeout=3)
+                candidate = new_base
+                newer = asyncio.create_task(client.get(INFO, params={"recheck": 1}))
+                await asyncio.wait_for(new_entered.wait(), timeout=3)
+                if old_finishes_first:
+                    old_release.set()
+                    publication(await asyncio.wait_for(old, timeout=3), old_dest, old_base)
+
+                new_release.set()
+                result = await asyncio.wait_for(newer, timeout=3)
+                if new_online:
+                    publication(result, new_dest, new_base)
+                else:
+                    assert result.status_code == 503
+                old_release.set()
+                if not old_finishes_first:
+                    result = await asyncio.wait_for(old, timeout=3)
+                    if new_online:
+                        publication(result, new_dest, new_base)
+                    else:
+                        assert result.status_code == 503
+
+                if new_online:
+                    publication(await client.get(INFO), new_dest, new_base)
+                    path = "/api/hoard-copilot/panel.js"
+                    assert (await client.get("/api/copilot/panel.js")).status_code == 200
+                    assert backend.relay_calls == [new_base + path]
+                else:
+                    publication(await client.get(INFO), "unknown")
+                    assert (await client.get("/api/copilot/panel.js")).status_code == 503
+                    assert backend.relay_calls == []
+            finally:
+                old_release.set()
+                new_release.set()
+                pending = [task for task in (old, newer) if task is not None]
+                await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), timeout=3)
+
+    asyncio.run(exercise())
+
+
 def test_launcher_mount_requests_a_fresh_info_read(rig):
     backend, app_for = rig
     app, _ = app_for()
