@@ -1,8 +1,9 @@
 import { readEvents } from "./voice.js";
 
 const MAX_FRAMES = 25 * 120;  // the worker's longest job
-// A frame stays on screen this long after its sample: covers engines that draw one frame in two.
-const HOLD_SECONDS = .12;
+// A frame stays on screen this long after its sample: covers engines that draw one frame in two or three
+// (the engine never leaves more than 120 ms without a frame), with room for a frame that lands a little late.
+const HOLD_SECONDS = .16;
 // The voice waits for the first video frame at most this long, then plays without the picture.
 export const VIDEO_WAIT_MS = 12000;
 // After the first frame the voice waits this much more, so frames drawn a little slower than the voice

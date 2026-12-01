@@ -302,3 +302,45 @@ def test_full_reply_with_notices_reaches_the_engine_whole(blocks, notices):
     else:
         # only the picture stops: no job is left open on the worker (never created, or cancelled)
         assert len(posted) < blocks and len(deleted) == len(created) <= 1
+
+
+def test_long_drawing_after_the_voice_does_not_cancel_the_picture(tmp_path):
+    """The worker answers the end of input only when the last frame is drawn, which for a long reply comes well
+    after the voice: Hyde waits for it (up to the worker's longest job) instead of cancelling the picture."""
+    deleted, ended = [], []
+
+    async def worker(request):
+        path = request.url.path
+        if request.method == "DELETE":
+            deleted.append(path)
+            return httpx.Response(200, json={"state": "cancelled"})
+        body = json.loads(request.content)
+        if path.endswith("/jobs"):
+            return httpx.Response(201, json={"job_id": body["job_id"], "state": "open"})
+        if path.endswith("/chunks"):
+            return httpx.Response(200, json={"state": "open"})
+        if path.endswith("/input-end"):
+            # drawing the rest of a two-minute reply takes longer than a short read timeout would allow
+            if request.extensions["timeout"]["read"] is not None and request.extensions["timeout"]["read"] < 150:
+                raise httpx.ReadTimeout("still drawing", request=request)
+            ended.append(path)
+            return httpx.Response(200, json={"state": "complete"})
+        return httpx.Response(404)
+
+    async def run():
+        key = tmp_path / "key"
+        key.write_text("synthetic", encoding="utf8")
+        link = AvatarLink("http://127.0.0.1:9/api/avatar", key, transport=httpx.MockTransport(worker))
+        session = link.session("plong")
+
+        async def records():
+            for event in SPEECH:
+                yield (json.dumps(event) + "\n").encode()
+        passed = [line async for line in session.tap(records())]
+        await asyncio.gather(session.sender, return_exceptions=True)
+        await asyncio.sleep(0.05)
+        return passed
+
+    passed = asyncio.run(run())
+    assert len(passed) == len(SPEECH)
+    assert len(ended) == 1 and deleted == []

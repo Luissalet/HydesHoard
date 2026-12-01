@@ -21,6 +21,7 @@ import threading
 import time
 import types
 import collections
+from queue import Empty as QueueEmpty
 
 DITTO_RATE = 16_000
 DITTO_FPS = 25
@@ -37,11 +38,11 @@ AHEAD_SECONDS = 3.6
 FEED_WAIT = 15
 # A frame is drawn only if it can be ready CADENCE_MARGIN_MS before the moment it will be shown; the page starts
 # the voice PLAYBACK_LEAD_MS after the first frame (Hyde's VIDEO_LEAD_MS). Never more than MAX_STEP motion frames
-# (160 ms) without a picture.
+# (120 ms) without a picture: the page keeps each frame up a little longer (HOLD_SECONDS in static/avatar.js).
 PLAYBACK_LEAD_MS = 800
 CADENCE_MARGIN_MS = 300  # starting margin; it grows when a frame comes close and shrinks slowly when all is early
 CADENCE_MARGIN_MAX_MS = 1500
-MAX_STEP = 4
+MAX_STEP = 3
 CFG_NAME = ("ditto_cfg", "v0.4_hubert_cfg_pytorch.pkl")
 WEIGHTS_DIR = "ditto_pytorch"
 # Speed settings (environment of the engine process, set by Hyde from HYDE_AVATAR_STEPS / _SIZE / _EVERY).
@@ -508,11 +509,33 @@ class Engine:
             self._release()
             raise
 
+    def _stop(self) -> None:
+        """Close the job and stop the pipeline (the caller holds ``self.lock``)."""
+        self.closed = True
+        if not self.released:  # once released the engine belongs to the next job
+            self.sdk.stop_event.set()
+        self.fed.notify_all()
+
     def _release(self) -> None:
+        """Hand the shared engine to the next job, once nothing of this one can touch it any more."""
         with self.lock:
             if self.released:
                 return
             self.released = True
+            stopped = self.closed
+        if stopped:
+            for thread in getattr(self.sdk, "thread_list", ()):
+                thread.join(30)
+            # A close that was flushing when the job stopped may wait for room in the first queue, which the
+            # stopped stages no longer empty: make room so it returns.
+            entry = getattr(self.sdk, "audio2motion_queue", None)
+            while entry is not None:
+                try:
+                    entry.get_nowait()
+                except QueueEmpty:
+                    break
+        with self.run_lock:
+            pass  # a feed or close in progress ends first (a feed stops at the next chunk once the job is closed)
         if FrameSink.target == self._frame:
             FrameSink.target = None
         RUNTIME.busy.release()
@@ -521,9 +544,6 @@ class Engine:
         with self.lock:
             number, self.produced = self.produced, self.produced + 1
             self.fed.notify_all()
-            if not self.feeding and not self.closed:
-                self.feeding = True
-                threading.Thread(target=self._backlog, name="avatar-feed", daemon=True).start()
             if self.closed:
                 return
             # position of this frame on the engine's 25 fps motion grid, as the cadence sent it
@@ -543,6 +563,10 @@ class Engine:
             elif self.late_ms < -(self.margin_ms + 400):
                 self.margin_ms = max(CADENCE_MARGIN_MS, self.margin_ms - 5)
             self.drawn_until = generated
+            # speech held back that now fits in the lead: turn it into features on another thread
+            if not self.feeding and len(self.audio) >= WINDOW and self.processed + WINDOW <= self._limit():
+                self.feeding = True
+                threading.Thread(target=self._backlog, name="avatar-feed", daemon=True).start()
             index = generated * self.fps // DITTO_FPS  # slot on the job's own fps: at most one frame per slot
             sample = generated * self.rate // DITTO_FPS  # the source sample this frame shows
             if index <= self.last_index or sample >= self.received:
@@ -555,7 +579,7 @@ class Engine:
             self.emit(sample, image)
         except Exception:
             with self.lock:
-                self.closed = True
+                self._stop()
 
     def _limit(self) -> int:
         """Engine-rate samples that may be turned into features now: the lead plus what is already drawn."""
@@ -573,6 +597,8 @@ class Engine:
 
     def _run(self, final: bool, more=None) -> None:
         with self.run_lock:
+            if self.closed:
+                return  # a closed job never feeds the engine again
             if more is not None:
                 self.audio = self.np.concatenate([self.audio, more])
             self._run_locked(final)
@@ -583,6 +609,8 @@ class Engine:
         while len(self.audio) - position >= WINDOW or (final and position < len(self.audio)):
             if not final and self.processed + position + WINDOW > self._limit():
                 break  # the drawn frames come first: the rest of the speech waits for them
+            if self.closed:
+                break
             chunk = self.audio[position:position + WINDOW]
             if len(chunk) < WINDOW:
                 chunk = np.pad(chunk, (0, WINDOW - len(chunk)))
@@ -620,19 +648,21 @@ class Engine:
                 if stalled:
                     break  # no frame for FEED_WAIT seconds: process the rest anyway
                 self._run(final=False)
-            self._run(final=True)
-            self.sdk.close()  # returns after the last frame went through the sink
+            with self.run_lock:
+                if self.closed:
+                    return  # cancelled meanwhile: the pipeline is stopping, nothing to flush
+                self._run_locked(final=True)
+                self.sdk.close()  # returns after the last frame went through the sink
+                with self.lock:
+                    self.closed = True  # drawn to the end: nothing may feed this pipeline again
+        except BaseException:
+            with self.lock:
+                self._stop()  # a failed flush leaves no stage running for the next job
+            raise
         finally:
             self._release()
 
     def cancel(self) -> None:
         with self.lock:
-            self.closed = True
-        self.sdk.stop_event.set()
-
-        def drain():
-            for thread in getattr(self.sdk, "thread_list", ()):
-                thread.join(30)
-            self._release()
-
-        threading.Thread(target=drain, name="avatar-cancel", daemon=True).start()
+            self._stop()
+        threading.Thread(target=self._release, name="avatar-cancel", daemon=True).start()

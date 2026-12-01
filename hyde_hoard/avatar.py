@@ -23,6 +23,8 @@ _MAX_IDLE_FRAMES = 150
 _BASE64 = re.compile(r"[A-Za-z0-9+/]+=*")
 _MAX_IMAGE_BYTES = 24 * 1024  # the worker's frame limit
 _SIGNATURES = {"png": b"\x89PNG\r\n\x1a\n", "jpeg": b"\xff\xd8\xff"}
+# The worker takes replies up to 120 s and answers the end of input when the last frame is drawn.
+INPUT_END_TIMEOUT = httpx.Timeout(2, read=180)
 
 
 class AvatarLink:
@@ -145,7 +147,9 @@ class AvatarSession:
                     event = await self.events.get()
                     if event["type"] == "end":
                         if event["state"] == "succeeded" and not event.get("truncated"):
-                            (await client.post(f"jobs/{job_id}/input-end", json={})).raise_for_status()
+                            # the worker answers once the last frame is drawn, which may be long after the voice
+                            (await client.post(f"jobs/{job_id}/input-end", json={},
+                                               timeout=INPUT_END_TIMEOUT)).raise_for_status()
                             done = True
                         return
                     if event["type"] == "warning":
