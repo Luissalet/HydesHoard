@@ -86,6 +86,16 @@ def test_worker_requires_its_token_and_numbers_frames_by_source_sample(worker):
     assert events[-1] == {"type": "end", "playback_id": "p1", "state": "complete"}
 
 
+def test_png_engine_keeps_the_full_size_range(worker):
+    # Only JPEG engines narrow the accepted sizes; the numbered PNG engine keeps 96..640 x 64..640.
+    with remote(worker) as client:
+        for number, (width, height) in enumerate(((96, 640), (640, 64))):
+            job = client.post("/avatar/jobs", json={"job_id": f"{number + 1:x}" * 32, "avatar_id": "demo",
+                                                     "playback_id": "p9", "sample_rate": 8000,
+                                                     "width": width, "height": height})
+            assert job.status_code == 201, (width, height, job.text)
+
+
 def test_cancel_before_create_never_starts_the_job(worker):
     with remote(worker) as client:
         assert client.delete(f"/avatar/jobs/{'c' * 32}").json() == {"state": "cancelled"}

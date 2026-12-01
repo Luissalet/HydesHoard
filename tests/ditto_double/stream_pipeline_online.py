@@ -16,6 +16,19 @@ from core.atomic_components.cfg import parse_cfg
 from core.utils.blend import blend_images_cy
 
 PROBE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "probe.json")
+# Optional per-job settings written by a test: {"texture": "noise" | "binary" | "smooth", "fail_at_chunk": n}
+CONTROL = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "control.json")
+
+
+def _texture(name):
+    """Synthetic pictures that are hard to compress: none of them shows a person."""
+    if name == "noise":
+        return np.random.default_rng(7).integers(0, 256, (1024, 1024, 3), dtype=np.uint8)
+    if name == "binary":  # black and white pixels, the hardest case seen in review
+        return np.repeat(255 * np.random.default_rng(17).integers(0, 2, (640, 640, 1), dtype=np.uint8), 3, axis=2)
+    if name == "smooth":
+        return np.tile(np.linspace(0, 255, 1024, dtype=np.uint8)[None, :, None], (1024, 1, 3))
+    return None
 
 
 def probe(**values):
@@ -105,6 +118,9 @@ class StreamSDK:
         self.made = 0
         self.features = self.audio2motion.overlap_v2
         self.blend_ok = True
+        control = json.load(open(CONTROL, encoding="utf-8")) if os.path.exists(CONTROL) else {}
+        self.texture = _texture(control.get("texture"))
+        self.fail_at_chunk = control.get("fail_at_chunk")
         self.thread_list = [threading.Thread(target=self._writer_worker, daemon=True)]
         for thread in self.thread_list:
             thread.start()
@@ -116,6 +132,8 @@ class StreamSDK:
         if len(audio_chunk) != 6480 or audio_chunk.dtype != np.float32:
             raise ValueError("bad chunk")
         self.chunks += 1
+        if self.fail_at_chunk is not None and self.chunks >= self.fail_at_chunk:
+            raise RuntimeError("synthetic engine failure")
         for _ in range(chunksize[1]):
             # Like the real online mode: features start after overlap_v2 silent ones, and the first
             # valid_clip_len features only give context, so they never become frames.
@@ -133,8 +151,11 @@ class StreamSDK:
                     continue
                 if item is None:
                     break
-                image, ok = _frame(item)
-                self.blend_ok &= ok
+                if self.texture is not None:
+                    image = self.texture
+                else:
+                    image, ok = _frame(item)
+                    self.blend_ok &= ok
                 self.writer(image, fmt="rgb")
         except Exception as error:
             self.worker_exception = error

@@ -29,6 +29,8 @@ MAX_CHUNKS = 4096
 MAX_CHUNK_SAMPLES = 65_536
 MAX_SECONDS = 45
 MAX_FRAME_BYTES = 24 * 1024
+JPEG_MIN_SIDE = 128
+JPEG_MAX_RATIO = 3
 MAX_BODY = 256 * 1024
 JOB_TTL = 120
 STREAM_IDLE = 15
@@ -40,10 +42,11 @@ _OPEN = ("open", "finishing")
 
 
 class Failure(Exception):
-    def __init__(self, code: str, status: int):
+    def __init__(self, code: str, status: int, message: str | None = None):
         super().__init__(code)
         self.code = code
         self.status = status
+        self.message = message
 
 
 def line(event: dict) -> bytes:
@@ -74,6 +77,15 @@ def parse_start(data) -> dict:
         "width": _integer(data, "width", 96, 640, 320),
         "height": _integer(data, "height", 64, 640, 320),
     }
+
+
+def check_jpeg_size(setup: dict) -> None:
+    """JPEG engines keep every frame under the size limit only for reasonable shapes: refuse the rest up front."""
+    width, height = setup["width"], setup["height"]
+    if min(width, height) < JPEG_MIN_SIDE or max(width, height) > JPEG_MAX_RATIO * min(width, height):
+        raise Failure("unsupported_frame_size", 422,
+                      f"This engine sends JPEG frames: both sides must be at least {JPEG_MIN_SIDE} px and the "
+                      f"aspect within 1:{JPEG_MAX_RATIO}. Requested {width}x{height}.")
 
 
 def parse_chunk(data) -> tuple[dict, bytes]:
@@ -356,6 +368,8 @@ class Worker:
 
     def create(self, data) -> dict:
         setup = parse_start(data)
+        if self.engine_class.FORMAT == "jpeg":
+            check_jpeg_size(setup)
         if setup["avatar_id"] != "demo":
             raise Failure("avatar_missing", 404)
         engine_state = self.engine_state()["state"]
@@ -495,7 +509,10 @@ def make_handler(worker: Worker, engine_name: str):
             try:
                 self.route(method)
             except Failure as failure:
-                self.reply(failure.status, {"detail": failure.code})
+                reply = {"detail": failure.code}
+                if failure.message:
+                    reply["message"] = failure.message
+                self.reply(failure.status, reply)
 
         def do_GET(self):
             self.handle_method("GET")

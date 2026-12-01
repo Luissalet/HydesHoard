@@ -175,8 +175,8 @@ print(json.dumps({{"len": len(one), "chunked_equal": bool(np.allclose(one, many,
     assert result["chunked_equal"] and result["identity"]
     assert result["error"] < 0.02
 
-
 def test_jpeg_frames_always_fit_the_worker_limit(tmp_path):
+    """Every size a JPEG engine accepts (both sides 128..640, aspect within 1:3) on a grid, with hard textures."""
     script = tmp_path / "jpeg_check.py"
     script.write_text(f"""
 import importlib.util, json, cv2, numpy as np
@@ -184,11 +184,12 @@ spec = importlib.util.spec_from_file_location("adapter", {str(ADAPTER)!r})
 adapter = importlib.util.module_from_spec(spec); spec.loader.exec_module(adapter)
 noise = np.random.default_rng(7).integers(0, 256, (1024, 1024, 3), dtype=np.uint8)
 smooth = np.tile(np.linspace(0, 255, 1024, dtype=np.uint8)[None, :, None], (1024, 1, 3))
-# black and white pixels: at 96 x 640 this does not fit even at quality 25 (about 25 KB)
+# black and white pixels: the hardest case seen in review
 binary = np.repeat(255 * np.random.default_rng(17).integers(0, 2, (640, 640, 1), dtype=np.uint8), 3, axis=2)
+sides = list(range(128, 641, 64)) + [214, 640]
+sizes = sorted({{(w, h) for w in sides for h in sides if max(w, h) <= 3 * min(w, h)}})
 result = {{}}
-# the corners of the sizes the worker accepts (width 96..640, height 64..640) and two in between
-for width, height in ((512, 512), (96, 640), (100, 640), (640, 64), (96, 64), (640, 640)):
+for width, height in sizes:
     for name, image in (("noise", noise), ("smooth", smooth), ("binary", binary)):
         data = adapter.encode_jpeg(image, width, height)
         decoded = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR) if data else None
@@ -197,9 +198,126 @@ for width, height in ((512, 512), (96, 640), (100, 640), (640, 64), (96, 64), (6
 print(json.dumps(result))
 """, encoding="utf-8")
     result = json.loads(engine_python(script, cwd=tmp_path).strip().splitlines()[-1])
+    assert len(result) >= 3 * 50
     for key, (size, shape) in result.items():
         width, height = map(int, key.split()[1].split("x"))
         assert size is not None and size <= 24 * 1024 and shape is not None, key  # no size drops a frame
-        assert abs(shape[1] / shape[0] - width / height) <= 0.02 * width / height + 1 / shape[0], key  # aspect kept
+        assert aspect_kept(shape[1], shape[0], width, height), key
     assert result["smooth 512x512"][1] == [512, 512]  # a picture that fits keeps the requested size
-    assert result["binary 96x640"][1][1] < 96  # it used to be dropped; now it only arrives smaller
+    assert result["binary 640x640"][1][0] < 640  # one that does not fit arrives smaller instead of being dropped
+
+
+def aspect_kept(got_width, got_height, width, height):
+    return abs(got_width / got_height - width / height) <= 0.02 * width / height + 1 / got_height
+
+
+def jpeg_dimensions(data):
+    """Width and height from the frame header, walking the JPEG segments (no image library on this side)."""
+    position = 2
+    while position + 9 < len(data):
+        assert data[position] == 0xFF, "broken JPEG segment"
+        marker = data[position + 1]
+        length = struct.unpack(">H", data[position + 2:position + 4])[0]
+        if marker in (0xC0, 0xC1, 0xC2):
+            height, width = struct.unpack(">HH", data[position + 5:position + 9])
+            return width, height
+        position += 2 + length
+    raise AssertionError("no frame header")
+
+
+def check_frames(events, width, height, rate, pushed):
+    """Invariants for any job: frames in order, on the 25 fps grid, under the limit, valid, aspect kept."""
+    assert events[0]["type"] == "start" and events[0]["format"] == "jpeg" and events[-1]["type"] == "end"
+    pictures = events[1:-1]
+    samples = [item["sample"] for item in pictures]
+    assert samples == sorted(set(samples)) and all(s % (rate // 25) == 0 and s < pushed for s in samples)
+    for item in pictures:
+        image = base64.b64decode(item["data_base64"])
+        assert image.startswith(b"\xff\xd8\xff") and len(image) <= 24 * 1024
+        assert aspect_kept(*jpeg_dimensions(image), width, height)
+    return events[-1]["state"], samples
+
+
+def create_sized(client, job_id, rate, width, height):
+    return client.post("/avatar/jobs", json={"job_id": job_id, "avatar_id": "demo", "playback_id": "p" + job_id[:4],
+                                             "sample_rate": rate, "width": width, "height": height})
+
+
+def create_when_free(client, job_id, rate, width, height):
+    deadline = time.monotonic() + 15
+    while True:
+        response = create_sized(client, job_id, rate, width, height)
+        if response.status_code != 409 or time.monotonic() > deadline:
+            return response
+        time.sleep(0.2)
+
+
+def test_jpeg_engine_refuses_unreasonable_frame_sizes(tmp_path):
+    root, reference = build_root(tmp_path)
+    engine, _, state = start(tmp_path, root, reference)
+    try:
+        assert state["state"] == "running", engine.log_file.read_text(errors="replace")
+        with remote(engine) as client:
+            for width, height in ((96, 640), (127, 300), (300, 127), (128, 385), (640, 128), (100, 100)):
+                refused = create_sized(client, "f" * 32, 24000, width, height)
+                assert refused.status_code == 422, (width, height)
+                assert refused.json()["detail"] == "unsupported_frame_size"
+                assert "128 px" in refused.json()["message"] and f"{width}x{height}" in refused.json()["message"]
+            accepted = create_sized(client, "f" * 32, 24000, 128, 384)
+            assert accepted.status_code == 201, accepted.text
+            assert client.delete(f"/avatar/jobs/{'f' * 32}").json() == {"state": "cancelled"}
+    finally:
+        engine.stop()
+
+
+def test_jpeg_contract_holds_for_sizes_textures_and_endings(tmp_path):
+    """Property check over the accepted shapes: no frame dropped, byte limit, aspect, final state matches frames."""
+    root, reference = build_root(tmp_path)
+    control = root / "control.json"
+    engine, _, state = start(tmp_path, root, reference)
+    rate, step = 24000, 4800
+    one_second = tone(rate, 1.0)
+    try:
+        assert state["state"] == "running", engine.log_file.read_text(errors="replace")
+        with remote(engine) as client:
+            number = 0
+            sizes = ((128, 128), (128, 384), (384, 128), (214, 640), (640, 214), (320, 240), (640, 640))
+            for width, height in sizes:
+                for texture in ("noise", "smooth", "binary"):
+                    control.write_text(json.dumps({"texture": texture}), encoding="utf-8")
+                    job_id = f"{number:032x}"
+                    number += 1
+                    assert create_when_free(client, job_id, rate, width, height).status_code == 201
+                    push_all(client, job_id, one_second, rate, step)
+                    assert client.post(f"/avatar/jobs/{job_id}/input-end", json={}).json() == {"state": "complete"}
+                    final, samples = check_frames(frames(client, job_id), width, height, rate, rate)
+                    assert final == "complete" and samples == [960 * k for k in range(25)], (width, height, texture)
+            for width, height in ((640, 640), (128, 384)):
+                control.write_text(json.dumps({"texture": "binary"}), encoding="utf-8")
+                job_id = f"{number:032x}"
+                number += 1
+                assert create_when_free(client, job_id, rate, width, height).status_code == 201
+                push_all(client, job_id, one_second[:rate], rate, step)  # half a second, then the owner stops
+                assert client.delete(f"/avatar/jobs/{job_id}").json() == {"state": "cancelled"}
+                final, _ = check_frames(frames(client, job_id), width, height, rate, rate // 2)
+                assert final == "cancelled"
+                control.write_text(json.dumps({"texture": "binary", "fail_at_chunk": 15}), encoding="utf-8")
+                job_id = f"{number:032x}"
+                number += 1
+                assert create_when_free(client, job_id, rate, width, height).status_code == 201
+                failed = None
+                for sequence, offset in enumerate(range(0, rate, step)):
+                    part = one_second[offset * 2:(offset + step) * 2]
+                    failed = client.post(f"/avatar/jobs/{job_id}/chunks", json={
+                        "sequence": sequence, "offset_samples": offset, "samples": len(part) // 2,
+                        "data_base64": base64.b64encode(part).decode()})
+                    if failed.status_code != 200:
+                        break
+                assert (failed.status_code, failed.json()["detail"]) == (502, "engine_failed")
+                final, _ = check_frames(frames(client, job_id), width, height, rate, rate)
+                assert final == "error"
+            control.unlink()
+            assert create_when_free(client, "e" * 32, rate, 320, 240).status_code == 201  # the engine is free again
+        assert "synthetic engine failure" in engine.log_file.read_text(errors="replace")
+    finally:
+        engine.stop()
