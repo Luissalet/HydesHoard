@@ -35,6 +35,10 @@ JPEG_MAX_RATIO = 3
 MAX_BODY = 256 * 1024
 JOB_TTL = 120
 STREAM_IDLE = 15
+# While the cadence skips frames the engine still moves on: the stream says so every STREAM_KEEPALIVE seconds with a
+# "progress" line (the page and Hyde's relay ignore it, and the relay's read timeout is shorter than STREAM_IDLE),
+# and only STREAM_IDLE seconds without a frame or any engine progress end it.
+STREAM_KEEPALIVE = 5
 STREAM_WRITE_TIMEOUT = 15
 SIGNATURES = {"png": b"\x89PNG\r\n\x1a\n", "jpeg": b"\xff\xd8\xff"}
 _ID = re.compile(r"[a-zA-Z0-9_-]{1,64}")
@@ -310,6 +314,11 @@ class Job:
                 self.wake()
                 return {"state": self.state}
 
+    def _engine_progress(self):
+        """Motion frames the engine has drawn or skipped so far (None for an engine that does not count them)."""
+        progress = getattr(self.engine, "progress", None)
+        return progress if type(progress) is int else None
+
     def stream(self, write, *, start_response=None) -> None:
         cursor = 0
         playback_id = self.setup["playback_id"]
@@ -322,19 +331,28 @@ class Job:
                 start_response()
             write(line({"type": "start", "playback_id": playback_id, "format": self.format,
                         "sample_rate": self.setup["sample_rate"], "fps": self.setup["fps"]}))
+            last_progress, idle_since = self._engine_progress(), monotonic()
             while True:
-                expired = False
+                expired = keepalive = False
                 with self.cond:
                     if cursor >= len(self.frames) and self.state in _OPEN:
-                        if not self.cond.wait(STREAM_IDLE) and cursor >= len(self.frames) and self.state in _OPEN:
-                            self._close("error")
-                            expired = True
+                        self.cond.wait(min(STREAM_KEEPALIVE, STREAM_IDLE))
+                        if cursor >= len(self.frames) and self.state in _OPEN:
+                            progress = self._engine_progress()
+                            if progress is not None and progress != last_progress:
+                                last_progress, idle_since, keepalive = progress, monotonic(), True
+                            elif monotonic() - idle_since >= STREAM_IDLE:
+                                self._close("error")
+                                expired = True
                     packet = self.frames[cursor] if cursor < len(self.frames) else None
                     state = self.state
                 if expired:
-                    self._stop_engine()  # no frame for too long: the engine stops and frees the card
+                    self._stop_engine()  # no frame and no progress for too long: the engine stops and frees the card
+                if keepalive:
+                    write(line({"type": "progress", "playback_id": playback_id}))
                 if packet is not None:
                     cursor += 1
+                    idle_since = monotonic()
                     write(packet)
                 elif state not in _OPEN:
                     write(line({"type": "end", "playback_id": playback_id, "state": state}))

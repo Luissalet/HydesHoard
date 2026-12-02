@@ -497,6 +497,7 @@ class Engine:
         self.run_lock = threading.Lock()  # one feeder at a time: the request thread or the backlog thread
         self.fed = threading.Condition(self.lock)
         self.feeding = False
+        self.feed_error = None  # a failure of the background feeder, reported by the next push or by finish
         self.processed = 0  # engine-rate samples already turned into features
         self.first_at = None  # when the first frame was drawn
         self.late_ms = None  # how late the last drawn frame is for its showing time (negative: early)
@@ -688,10 +689,12 @@ class Engine:
         while True:
             try:
                 self._run(final=False)
-            except Exception:
+            except Exception as error:
                 with self.lock:
                     self.feeding = False
-                return  # a pipeline failure is reported by the next push or by finish
+                    if self.feed_error is None:
+                        self.feed_error = error
+                return  # reported by the next push or by finish, which then stops the job
             with self.lock:
                 if self.closed or len(self.audio) < WINDOW or self.processed + WINDOW > self._limit():
                     self.feeding = False
@@ -701,6 +704,9 @@ class Engine:
         with self.run_lock:
             if self.closed:
                 return  # a closed job never feeds the engine again
+            failed = getattr(self, "feed_error", None)
+            if failed is not None:  # speech the feeder could not turn into features: the job cannot complete
+                raise RuntimeError("The engine pipeline failed") from failed
             if more is not None:
                 self.audio = self.np.concatenate([self.audio, more])
             self._run_locked(final)

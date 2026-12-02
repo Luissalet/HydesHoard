@@ -282,10 +282,13 @@ class AvatarEngine:
         with self.lock:
             self._operation += 1
             retirement = self._begin_retirement_locked()
+            pending = self._retiring if retirement is None else None  # another stop is already retiring it
             self._reset_locked()
             status = self.status_locked()
         if retirement is not None:
             self._finish_retirement(*retirement)
+        elif pending is not None:
+            pending.wait()  # answer "stopped" only once the worker has really exited
         return status
 
     def link(self) -> AvatarLink | None:
