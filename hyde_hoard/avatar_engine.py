@@ -53,6 +53,8 @@ class AvatarEngine:
         self.transport = transport
         self.token_file = self.data_dir / "avatar-worker-token"
         self.log_file = self.data_dir / "avatar-worker.log"
+        self._probes = 0  # health probes issued, and the newest one whose answer was applied
+        self._applied_probe = 0
         self.lock = threading.Lock()
         self._retiring: threading.Event | None = None
         self._operation = 0
@@ -88,7 +90,9 @@ class AvatarEngine:
             if process is None or self.state not in ("warming", "running"):
                 return self.status_locked()
             port, token = self.port, self.token
-        return self._publish_health(process, self._health(port, token))
+            self._probes += 1
+            probe = self._probes
+        return self._publish_health(process, self._health(port, token), probe)
 
     def status_locked(self) -> dict:
         result = {"state": self.state, "engine": self.name()}
@@ -136,12 +140,18 @@ class AvatarEngine:
             return None
         return body
 
-    def _publish_health(self, process, health: dict | None) -> dict:
+    def _publish_health(self, process, health: dict | None, probe: int | None = None) -> dict:
         retirement = None
         with self.lock:
             # The probe may have completed after a stop or a new child's publication.
             if self.process is not process or self._retiring is not None:
                 return self.status_locked()
+            # Or after a newer probe of the same child: an older answer never overrides it (a stage that was
+            # stuck may have ended since, and the engine is ready again).
+            if probe is not None:
+                if probe <= self._applied_probe:
+                    return self.status_locked()
+                self._applied_probe = probe
             self._reap()
             if self.process is not process:
                 return self.status_locked()

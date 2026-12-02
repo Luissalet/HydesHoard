@@ -133,3 +133,29 @@ def test_late_health_failure_does_not_close_a_replacement_worker(tmp_path, monke
     assert targets == [(17962, "old-synthetic"), (17963, engine.token)]
     assert old.terminations == 1
     assert replacement.terminations == 0
+
+
+def test_an_older_health_answer_never_overrides_a_newer_one(tmp_path):
+    """Probe A is sent while a stage is stuck, probe B after it ended. B answers first (ready) and A later
+    (failed): the engine stays running and its worker is not ended."""
+    engine = AvatarEngine(tmp_path, sys.executable, startup_timeout=10)
+    ended = []
+
+    class Process:
+        def poll(self):
+            return None if not ended else 0
+
+        def terminate(self):
+            ended.append(True)
+
+        def wait(self, timeout=None):
+            return 0
+
+    process = Process()
+    engine.process, engine.state = process, "running"
+    engine._probes = 2  # A was issued as probe 1, B as probe 2
+    ready = {"service": "hyde-avatar-worker", "engine_state": {"state": "ready"}}
+    stuck = {"service": "hyde-avatar-worker", "engine_state": {"state": "failed", "detail": "stage_stuck"}}
+    assert engine._publish_health(process, ready, 2)["state"] == "running"
+    assert engine._publish_health(process, stuck, 1)["state"] == "running"
+    assert not ended and engine.process is process
