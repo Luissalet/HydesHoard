@@ -267,8 +267,9 @@ class Cadence:
     late: with the machine starved the forced frames alone outran it (measured: a 63 s reply ended minutes
     behind), and a still face is better than lips that do not match the voice."""
 
-    def __init__(self, target, every: int, clock, adapt: bool = True):
+    def __init__(self, target, every: int, clock, adapt: bool = True, skipped=None):
         self.every, self.clock, self.adapt = every, clock, adapt  # clock(): (first frame, seconds per drawn frame, margin in s)
+        self.skipped = skipped  # told about every motion frame that will never be drawn
         self.count, self.last = 0, None
         self.sent = collections.deque()
         self.put_original = target.put
@@ -294,6 +295,8 @@ class Cadence:
         if item is not None:
             number, self.count = self.count, self.count + 1
             if not self.due(number):
+                if self.skipped is not None:
+                    self.skipped(number)
                 return None
             self.last = number
             self.sent.append(number)
@@ -490,6 +493,7 @@ class Engine:
         self.drawn_until = -1  # motion frame of the last drawn picture
         self.received = 0
         self.produced = 0
+        self.progress = 0  # motion frames drawn or skipped so far
         self.last_index = -1
         self.closed = False
         self.flushed = False  # drawn to the end and the pipeline closed: nothing of it is left running
@@ -504,7 +508,7 @@ class Engine:
                            max_size=settings["size"], sampling_timesteps=settings["steps"])
             queue = self.sdk.warp_f3d_queue
             self.cadence = Cadence(queue, self.every, lambda: (self.first_at, self.per_frame, self.margin_ms / 1000),
-                                   adapt=bool(settings["adapt"]))
+                                   adapt=bool(settings["adapt"]), skipped=self._skipped)
             queue.put = self.cadence.put
             self.sdk.setup_Nd(N_d=-1, fade_in=-1, fade_out=-1, ctrl_info={})
             self.resampler = Resampler(self.rate)
@@ -587,6 +591,7 @@ class Engine:
     def _frame(self, rgb) -> None:
         with self.lock:
             number, self.produced = self.produced, self.produced + 1
+            self.progress += 1
             self.fed.notify_all()
             if self.closed:
                 return
@@ -606,7 +611,7 @@ class Engine:
                 self.margin_ms = min(CADENCE_MARGIN_MAX_MS, self.margin_ms + 150)
             elif self.late_ms < -(self.margin_ms + 400):
                 self.margin_ms = max(CADENCE_MARGIN_MS, self.margin_ms - 5)
-            self.drawn_until = generated
+            self.drawn_until = max(self.drawn_until, generated)  # skipped frames may already be past it
             # speech held back that now fits in the lead: turn it into features on another thread
             if not self.feeding and len(self.audio) >= WINDOW and self.processed + WINDOW <= self._limit():
                 self.feeding = True
@@ -625,6 +630,19 @@ class Engine:
             with self.lock:
                 self._stop()
             self._release()  # a stopped job always gives the engine back, whoever notices the stop
+
+    def _skipped(self, number: int) -> None:
+        """A motion frame the cadence will not draw is done all the same: the lead moves past it, so speech keeps
+        being turned into features while frames are skipped and drawing resumes once frames can be on time."""
+        with self.lock:
+            if self.closed or number <= self.drawn_until:
+                return
+            self.drawn_until = number
+            self.progress += 1
+            self.fed.notify_all()
+            if not self.feeding and len(self.audio) >= WINDOW and self.processed + WINDOW <= self._limit():
+                self.feeding = True
+                threading.Thread(target=self._backlog, name="avatar-feed", daemon=True).start()
 
     def _limit(self) -> int:
         """Engine-rate samples that may be turned into features now: the lead plus what is already drawn."""
@@ -694,9 +712,9 @@ class Engine:
                     left = self.processed + len(self.audio) - self._limit()
                     if left <= WINDOW:
                         break
-                    drawn = self.produced
-                    self.fed.wait_for(lambda: self.produced != drawn or self.closed, FEED_WAIT)
-                    stalled = self.produced == drawn
+                    drawn = self.progress  # frames drawn or skipped: either moves the lead
+                    self.fed.wait_for(lambda: self.progress != drawn or self.closed, FEED_WAIT)
+                    stalled = self.progress == drawn
                 if stalled:
                     break  # no frame for FEED_WAIT seconds: process the rest anyway
                 self._run(final=False)

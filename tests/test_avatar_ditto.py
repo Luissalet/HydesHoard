@@ -524,6 +524,7 @@ def job(pipeline, audio_windows, horizon):
     item.np, item.sdk = np, pipeline
     item.lock = threading.Lock(); item.run_lock = threading.Lock(); item.fed = threading.Condition(item.lock)
     item.feeding = item.closed = item.released = item.flushed = False
+    item.progress = 0
     item.processed, item.drawn_until, item.horizon, item.produced = 0, -1, horizon, 0
     item.audio = np.zeros(int(adapter.WINDOW * audio_windows), dtype=np.float32)
     item.resampler = type("R", (), {{"flush": lambda self: np.zeros(0, dtype=np.float32)}})()
@@ -713,6 +714,27 @@ widen._run = run
 widen.feeding = True
 widen._backlog()
 result["widen"] = {{"runs": len(runs), "chunks": len(pipeline.calls), "feeding": widen.feeding}}
+
+# 9. every frame is skipped for a while (the card paused): the lead still moves and speech keeps being fed
+pipeline = Pipeline()
+paused = job(pipeline, 3, 0)
+paused.horizon = 0
+feeders = []
+paused._backlog = lambda: feeders.append(1)
+woken = []
+def waiter():
+    with paused.lock:
+        before = paused.progress
+        woken.append(paused.fed.wait_for(lambda: paused.progress != before, 5))
+watcher = threading.Thread(target=waiter, daemon=True); watcher.start()
+time.sleep(0.2)
+skip = adapter.Cadence(Queue(), 1, lambda: (100.0, 0.08, 0.3), adapt=True, skipped=paused._skipped)
+skip.last, skip.count = 0, 40  # far behind: nothing will be drawn
+adapter.time.monotonic = lambda: 10 ** 6
+for _ in range(20):
+    skip.put(("motion",))
+watcher.join(5)
+result["paused"] = {{"lead": paused.drawn_until, "feeders": len(feeders), "woken": woken}}
 print(json.dumps(result))
 """, encoding="utf-8")
     result = json.loads(engine_python(script, cwd=tmp_path).strip().splitlines()[-1])
@@ -726,4 +748,5 @@ print(json.dumps(result))
     assert result["rejected"] == {"stopped": True, "released": True}, result
     assert result["setup"] == {"failed": "synthetic setup failure", "stopped": True, "released": True,
                                "alive_at_release": [False]}, result
+    assert result["paused"]["lead"] == 59 and result["paused"]["feeders"] == 1 and result["paused"]["woken"] == [True], result
     assert result["widen"]["runs"] >= 2 and result["widen"]["chunks"] >= 2 and not result["widen"]["feeding"], result
