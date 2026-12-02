@@ -501,7 +501,7 @@ import collections, importlib.util, json, threading, time
 import numpy as np
 spec = importlib.util.spec_from_file_location("adapter", {str(ADAPTER)!r})
 adapter = importlib.util.module_from_spec(spec); spec.loader.exec_module(adapter)
-adapter.FEED_WAIT = 3
+adapter.FEED_WAIT = 30  # far beyond any scheduling delay: only a missed wake-up waits this long
 result = {{}}
 
 class Pipeline:
@@ -712,7 +712,7 @@ print(json.dumps(result))
     result = json.loads(engine_python(script, cwd=tmp_path).strip().splitlines()[-1])
     assert result["feed"] == {"released": True, "still_feeding": False, "calls": 1, "calls_after": 0}, result
     finish = result["finish"]
-    assert finish["seconds"] < 2 and finish["calls"] == 0 and finish["closed"] == 0 and finish["released"], result
+    assert finish["seconds"] < 15 and finish["calls"] == 0 and finish["closed"] == 0 and finish["released"], result
     assert result["spawn"] == {"without_speech": 0, "with_speech": 1}, result
     assert result["last_chunk"] == {"released": True, "closed": 0, "finished": True}, result
     assert result["stages"] == {"released_while_running": False, "released": True,
