@@ -750,3 +750,138 @@ print(json.dumps(result))
                                "alive_at_release": [False]}, result
     assert result["paused"]["lead"] == 59 and result["paused"]["feeders"] == 1 and result["paused"]["woken"] == [True], result
     assert result["widen"]["runs"] >= 2 and result["widen"]["chunks"] >= 2 and not result["widen"]["feeding"], result
+
+@pytest.mark.parametrize("stop_at", ["none", "after_setup", "mid_push", "mid_finish", "after_finish", "frame_refused"])
+def test_every_job_path_hands_the_engine_over_once_and_cleanly(tmp_path, stop_at):
+    """The job state machine, walked whole on a running pipeline stand-in (stages on their own threads, bounded
+    queues): admitted -> feeding -> drawing or skipping -> flushing -> handed over, and from any of those a stop
+    (cancel, refused frame) -> settling -> handed over. Whatever the path: the engine is handed over exactly once,
+    the next job is admitted afterwards and never before, and no picture of the first job reaches the second."""
+    script = tmp_path / "machine_check.py"
+    script.write_text(f"""
+import importlib.util, json, queue, threading, time
+import numpy as np
+spec = importlib.util.spec_from_file_location("adapter", {str(ADAPTER)!r})
+adapter = importlib.util.module_from_spec(spec); spec.loader.exec_module(adapter)
+adapter.encode_jpeg = lambda rgb, width, height: b"\\xff\\xd8\\xff synthetic"
+stop_at = {stop_at!r}
+
+class Stages:
+    def __init__(self):
+        self.audio2motion = type("A", (), {{"valid_clip_len": 10, "overlap_v2": 10}})()
+        self.stop_event = threading.Event()
+        self.worker_exception = None
+    def setup(self, *a, **k):
+        self.stop_event = threading.Event()
+        self.audio2motion_queue = queue.Queue(maxsize=4)
+        self.warp_f3d_queue = queue.Queue(maxsize=8)
+        self.thread_list = [threading.Thread(target=self._motion, daemon=True),
+                            threading.Thread(target=self._draw, daemon=True)]
+        for thread in self.thread_list:
+            thread.start()
+    def setup_Nd(self, **k):
+        pass
+    def _motion(self):
+        while not self.stop_event.is_set():
+            try:
+                item = self.audio2motion_queue.get(timeout=0.05)
+            except queue.Empty:
+                continue
+            for _ in range(2 if item is not None else 0):
+                while not self.stop_event.is_set():
+                    try:
+                        self.warp_f3d_queue.put("motion", timeout=0.05)
+                        break
+                    except queue.Full:
+                        continue
+            if item is None:
+                self.warp_f3d_queue.put(None)
+                return
+    def _draw(self):
+        while not self.stop_event.is_set():
+            try:
+                item = self.warp_f3d_queue.get(timeout=0.05)
+            except queue.Empty:
+                continue
+            if item is None:
+                return
+            time.sleep(0.005)
+            adapter.FrameSink()(np.zeros((8, 8, 3), dtype=np.uint8), fmt="rgb")
+    def run_chunk(self, chunk, size):
+        while not self.stop_event.is_set():
+            try:
+                self.audio2motion_queue.put(chunk, timeout=0.05)
+                return
+            except queue.Full:
+                continue
+    def close(self):
+        self.audio2motion_queue.put(None)
+        for thread in self.thread_list:
+            thread.join()
+
+handed = []
+class Admission:
+    def __init__(self): self.lock = threading.Lock()
+    def acquire(self, blocking=True): return self.lock.acquire(blocking)
+    def release(self): handed.append(time.perf_counter()); self.lock.release()
+sdk = Stages()
+adapter.RUNTIME.state, adapter.RUNTIME.sdk, adapter.RUNTIME.busy = "ready", sdk, Admission()
+adapter.RUNTIME.tuning = {{"steps": 10, "size": 512, "every": 1, "adapt": 0}}
+picture = __import__("pathlib").Path("synthetic-reference.png"); picture.write_bytes(b"synthetic")
+setup = {{"sample_rate": 16000, "fps": 25, "width": 8, "height": 8}}
+pcm = (np.sin(np.arange(16000) / 8) * 9000).astype("<i2").tobytes()
+seen = {{"a": [], "b": []}}
+def emit_a(sample, image):
+    if stop_at == "frame_refused" and len(seen["a"]) >= 3:
+        raise ValueError("refused")
+    seen["a"].append((time.perf_counter(), sample))
+
+a = adapter.Engine(setup, str(picture), emit_a)
+if stop_at == "after_setup":
+    a.cancel()
+pushed = threading.Event()
+def push_all():
+    for k in range(4):
+        try:
+            a.push(4000 * k, 4000, pcm[8000 * k:8000 * (k + 1)], [])
+        except RuntimeError:
+            return
+        if k == 1:
+            pushed.set()
+    pushed.set()
+feeder = threading.Thread(target=push_all, daemon=True); feeder.start()
+pushed.wait(10)
+if stop_at == "mid_push":
+    a.cancel()
+feeder.join(10)
+finisher = threading.Thread(target=lambda: (lambda: a.finish())() if not a.closed else None, daemon=True)
+finisher.start()
+if stop_at == "mid_finish":
+    time.sleep(0.05)
+    a.cancel()
+finisher.join(20)
+if stop_at == "after_finish":
+    a.cancel()
+deadline = time.perf_counter() + 20
+b = None
+while b is None and time.perf_counter() < deadline:
+    try:
+        b = adapter.Engine(setup, str(picture), lambda sample, image: seen["b"].append((time.perf_counter(), sample)))
+    except adapter.EngineBusy:
+        time.sleep(0.05)
+created_b = time.perf_counter()
+b.push(0, 8000, pcm[:16000], [])
+b.finish()
+time.sleep(0.3)
+samples_b = [sample for _, sample in seen["b"]]
+print(json.dumps({{
+    "handed": len(handed), "b_admitted": b is not None,
+    "handed_before_b": len(handed) >= 1 and handed[0] <= created_b,
+    "a_after_b": sum(1 for at, _ in seen["a"] if at > created_b),
+    "b_ordered": samples_b == sorted(set(samples_b)) and len(samples_b) > 0,
+    "a_stopped": a.closed, "a_released": a.released,
+}}))
+""", encoding="utf-8")
+    result = json.loads(engine_python(script, cwd=tmp_path).strip().splitlines()[-1])
+    assert result == {"handed": 2, "b_admitted": True, "handed_before_b": True, "a_after_b": 0,
+                      "b_ordered": True, "a_stopped": True, "a_released": True}, result

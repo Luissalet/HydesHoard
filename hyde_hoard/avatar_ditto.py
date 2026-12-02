@@ -448,7 +448,20 @@ RUNTIME = Runtime()
 
 
 class Engine:
-    """One avatar job: PCM16 in at any rate, JPEG frames out at the job's fps, timed by source sample."""
+    """One job on the shared pipeline. Its life, and the only ways through it:
+
+    admitted (holds RUNTIME.busy, FrameSink sends frames here)
+      -> feeding (push: speech becomes features, at most AHEAD_SECONDS ahead of the lead)
+      -> drawing or skipping (each motion frame is drawn or skipped by the cadence; both move the lead)
+      -> flushing (finish: the rest is fed, the pipeline is closed with run_lock held)
+      -> flushed -> handed over (the only direct hand-over: nothing of the job is left running)
+    any state before handed over -> stopped (cancel, refused frame, failed setup or flush: closed, stop_event set)
+      -> settling (queues emptied until every stage, feed and close has ended; past SETTLE_NOTICE_SECONDS the
+         engine reports failed/stage_stuck, and ready again if it ends) -> handed over
+    Handing over happens once (released), and only then may the next job be admitted.
+
+    PCM16 comes in at any rate; JPEG frames go out at the job's fps, timed by source sample.
+    """
 
     FORMAT = "jpeg"
 
