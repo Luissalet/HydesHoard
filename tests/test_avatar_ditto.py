@@ -712,7 +712,7 @@ print(json.dumps(result))
     result = json.loads(engine_python(script, cwd=tmp_path).strip().splitlines()[-1])
     assert result["feed"] == {"released": True, "still_feeding": False, "calls": 1, "calls_after": 0}, result
     finish = result["finish"]
-    assert finish["seconds"] < 15 and finish["calls"] == 0 and finish["closed"] == 0 and finish["released"], result
+    assert finish["seconds"] < 8 and finish["calls"] == 0 and finish["closed"] == 0 and finish["released"], result
     assert result["spawn"] == {"without_speech": 0, "with_speech": 1}, result
     assert result["last_chunk"] == {"released": True, "closed": 0, "finished": True}, result
     assert result["stages"] == {"released_while_running": False, "released": True,
