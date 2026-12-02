@@ -148,8 +148,9 @@ class AvatarEngine:
                 return self.status_locked()
             # Or after a newer probe of the same child: an older answer never overrides it (a stage that was
             # stuck may have ended since, and the engine is ready again).
-            if probe is not None:
+            if probe is not None and health is not None:  # a probe with no answer says nothing
                 if probe <= self._applied_probe:
+                    self._reap()  # an ignored answer still reports a worker that has exited meanwhile
                     return self.status_locked()
                 self._applied_probe = probe
             self._reap()

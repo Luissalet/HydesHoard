@@ -159,3 +159,34 @@ def test_an_older_health_answer_never_overrides_a_newer_one(tmp_path):
     assert engine._publish_health(process, ready, 2)["state"] == "running"
     assert engine._publish_health(process, stuck, 1)["state"] == "running"
     assert not ended and engine.process is process
+
+
+def test_a_probe_without_answer_does_not_hide_a_failure_and_an_ignored_one_sees_an_exit(tmp_path):
+    engine = AvatarEngine(tmp_path, sys.executable, startup_timeout=10)
+    exited, ended = [], []
+
+    class Process:
+        def poll(self):
+            return 0 if (exited or ended) else None
+
+        def terminate(self):
+            ended.append(True)
+
+        def wait(self, timeout=None):
+            return 0
+
+    process = Process()
+    engine.process, engine.state, engine._probes = process, "running", 3
+    stuck = {"service": "hyde-avatar-worker", "engine_state": {"state": "failed", "detail": "stage_stuck"}}
+    ready = {"service": "hyde-avatar-worker", "engine_state": {"state": "ready"}}
+    assert engine._publish_health(process, None, 2)["state"] == "running"  # probe 2 timed out
+    status = engine._publish_health(process, stuck, 1)  # the older answer is the only one there is
+    assert (status["state"], status.get("detail")) == ("failed", "stage_stuck")
+
+    other = AvatarEngine(tmp_path / "other", sys.executable, startup_timeout=10)
+    exited.clear(); ended.clear()
+    second = Process()
+    other.process, other.state, other._probes = second, "running", 2
+    assert other._publish_health(second, ready, 2)["state"] == "running"
+    exited.append(True)  # the worker exits while an older answer is still on its way
+    assert other._publish_health(second, ready, 1)["state"] == "failed"
