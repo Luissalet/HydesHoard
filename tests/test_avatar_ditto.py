@@ -549,6 +549,12 @@ result["feed"] = {{"released": released is not None, **(adapter.RUNTIME.busy.sta
 # 2. cancelled while the end of a long reply waits for frames to be drawn
 pipeline = Pipeline()
 ending = job(pipeline, 20, 0)
+waiting = threading.Event()
+class Watched(threading.Condition):
+    def wait_for(self, *args, **kwargs):
+        waiting.set()  # the finisher is now waiting for frames
+        return super().wait_for(*args, **kwargs)
+ending.fed = Watched(ending.lock)
 adapter.RUNTIME.busy = Busy(lambda: None)
 errors = []
 def finish():
@@ -558,7 +564,7 @@ def finish():
         errors.append(repr(error))
 started = time.monotonic()
 finisher = threading.Thread(target=finish, daemon=True); finisher.start()
-time.sleep(0.3)
+waiting.wait(10)  # cancel only once the finisher waits, however loaded the machine is
 ending.cancel()
 finisher.join(10)
 time.sleep(0.3)
