@@ -503,7 +503,8 @@ class Engine:
         self.per_frame = 0.08  # seconds per drawn frame while frames are queued (measured as it goes)
         self.margin_ms = CADENCE_MARGIN_MS
         self.drawn_at = None
-        self.drawn_until = -1  # motion frame of the last drawn picture
+        self.drawn_until = -1  # motion frames up to here are drawn or skipped with nothing older still drawing
+        self.seen_until = -1  # last motion frame the cadence has decided on (sent or skipped)
         self.received = 0
         self.produced = 0
         self.progress = 0  # motion frames drawn or skipped so far
@@ -624,7 +625,8 @@ class Engine:
                 self.margin_ms = min(CADENCE_MARGIN_MAX_MS, self.margin_ms + 150)
             elif self.late_ms < -(self.margin_ms + 400):
                 self.margin_ms = max(CADENCE_MARGIN_MS, self.margin_ms - 5)
-            self.drawn_until = max(self.drawn_until, generated)  # skipped frames may already be past it
+            self.seen_until = max(self.seen_until, generated)
+            self._advance()
             # speech held back that now fits in the lead: turn it into features on another thread
             if not self.feeding and len(self.audio) >= WINDOW and self.processed + WINDOW <= self._limit():
                 self.feeding = True
@@ -648,14 +650,31 @@ class Engine:
         """A motion frame the cadence will not draw is done all the same: the lead moves past it, so speech keeps
         being turned into features while frames are skipped and drawing resumes once frames can be on time."""
         with self.lock:
-            if self.closed or number <= self.drawn_until:
+            if self.closed or number <= self.seen_until:
                 return
-            self.drawn_until = number
+            self.seen_until = number
             self.progress += 1
+            self._advance()
             self.fed.notify_all()
             if not self.feeding and len(self.audio) >= WINDOW and self.processed + WINDOW <= self._limit():
                 self.feeding = True
                 threading.Thread(target=self._backlog, name="avatar-feed", daemon=True).start()
+
+    def _advance(self) -> None:
+        """Move the lead to the last motion frame that is done (the caller holds ``self.lock``).
+
+        A skipped frame is done only once every older frame sent to the drawing stages has been drawn: a skip
+        decided while frames are still on their way must not let speech run ahead of what is on screen, or
+        turning it into features takes the card from the frames being drawn (measured: one frame in two is
+        always skipped, so counting those at once moved the lead a whole motion window ahead of the picture,
+        the first frame came a second later and frames came late)."""
+        sent = self.cadence.sent
+        try:
+            frontier = sent[0] - 1 if sent else self.seen_until
+        except IndexError:  # defensive: frames leave ``sent`` only in _frame, under the same lock as this call
+            frontier = self.seen_until
+        if frontier > self.drawn_until:
+            self.drawn_until = frontier
 
     def _limit(self) -> int:
         """Engine-rate samples that may be turned into features now: the lead plus what is already drawn."""

@@ -526,6 +526,8 @@ def job(pipeline, audio_windows, horizon):
     item.feeding = item.closed = item.released = item.flushed = False
     item.progress = 0
     item.processed, item.drawn_until, item.horizon, item.produced = 0, -1, horizon, 0
+    item.seen_until = -1
+    item.cadence = type("Sent", (), {{"sent": collections.deque()}})()
     item.audio = np.zeros(int(adapter.WINDOW * audio_windows), dtype=np.float32)
     item.resampler = type("R", (), {{"flush": lambda self: np.zeros(0, dtype=np.float32)}})()
     return item
@@ -735,6 +737,25 @@ for _ in range(20):
     skip.put(("motion",))
 watcher.join(5)
 result["paused"] = {{"lead": paused.drawn_until, "feeders": len(feeders), "woken": woken}}
+
+# 10. one frame in two is always skipped: a skip decided while older frames are still on their way to the screen
+# does not move the lead; it moves as those frames are drawn
+pipeline = Pipeline()
+ahead = job(pipeline, 0, 0)
+ahead._backlog = lambda: None
+adapter.encode_jpeg = lambda rgb, width, height: b"jpeg"
+ahead.emit = lambda sample, image: None
+ahead.first_at = ahead.drawn_at = ahead.late_ms = None
+ahead.per_frame, ahead.margin_ms, ahead.every, ahead.fps, ahead.rate = 0.08, 300, 2, 25, 16000
+ahead.last_index, ahead.received, ahead.width, ahead.height = -1, 10 ** 9, 64, 64
+ahead.cadence = adapter.Cadence(Queue(), 2, lambda: (None, 0.08, 0.3), adapt=True, skipped=ahead._skipped)
+for _ in range(10):
+    ahead.cadence.put(("motion",))
+leads = [ahead.drawn_until]
+for _ in range(5):
+    ahead._frame(None)
+    leads.append(ahead.drawn_until)
+result["ahead"] = leads
 print(json.dumps(result))
 """, encoding="utf-8")
     result = json.loads(engine_python(script, cwd=tmp_path).strip().splitlines()[-1])
@@ -749,6 +770,7 @@ print(json.dumps(result))
     assert result["setup"] == {"failed": "synthetic setup failure", "stopped": True, "released": True,
                                "alive_at_release": [False]}, result
     assert result["paused"]["lead"] == 59 and result["paused"]["feeders"] == 1 and result["paused"]["woken"] == [True], result
+    assert result["ahead"] == [-1, 1, 3, 5, 7, 9], result  # the lead follows the picture, not the motion
     assert result["widen"]["runs"] >= 2 and result["widen"]["chunks"] >= 2 and not result["widen"]["feeding"], result
 
 @pytest.mark.parametrize("stop_at", ["none", "after_setup", "mid_push", "mid_finish", "after_finish", "frame_refused"])
