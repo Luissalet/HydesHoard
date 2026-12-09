@@ -13,6 +13,7 @@
 - The browser composer clears the submitted draft immediately. A subsequent draft stays editable while a single request is in flight. A failed send restores the original draft in an empty composer or offers it separately when the next draft is already present.
 - Third-party replies can cite reviewed memories and owner statements returned by Dorian for the third-party audience, after independent clearance of the literal quotes and with the digital-double disclosure.
 - The audit stores delivered text and supporting metadata in the local app data directory. The owner can read the record. Replies are not sent to third parties by this app. Style trials use synthetic pairs and can run without turning on the double.
+- Family pieces: none. No `x-family.open` (no saved item with a page: blind packets are in memory, the reply log is an audit record), no "Related across the family", no "Family links". A `hoard://hyde/...` URI opens the home page. Do not add a pattern before an item has a stored record and a page that reads its id.
 
 ## MCP
 

@@ -20,6 +20,7 @@ Hyde is a local browser app for trying a digital double in writing and by voice.
 - Conversations use the demo archive only. They require a persona credential scoped to the selected audience and access to the common model through the local Hub. The owner switch starts off on each launch. **Third parties** prepares a reply for that audience inside Hyde. Sharing it is up to the owner.
 - With default-voice playback, replies for third parties include a spoken digital-double disclosure. The current implementation restricts granted voice profiles to **Just me** under its third-party watermark and synthetic-origin metadata requirements. Written replies remain available when voice is unavailable.
 - Blind packets use synthetic, independently completed pairs. They stay in memory and can be reviewed with the conversation switch off. The delivered reply log is append-only.
+- No item has an address of its own. The manifest declares no `x-family.open`, and the app mounts neither "Related across the family" nor "Family links": conversations run against the demo archive, blind packets stay in memory until the process ends and the reply log is an audit record, so there is no saved item for another app to open or ask about. A `hoard://hyde/...` URI opens the home page.
 
 ## Run
 

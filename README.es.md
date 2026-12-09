@@ -20,6 +20,7 @@ Hyde es una aplicación local de navegador para probar un doble digital por escr
 - Las conversaciones solo usan el archivo de demostración. Necesitan una credencial de la ficha con permiso para el público seleccionado y acceso al modelo común a través del Hub local. El interruptor de conversación empieza apagado en cada arranque. **Terceros** prepara una respuesta para ese público dentro de Hyde. Compartirla queda a cargo de la persona titular.
 - Con la lectura en la voz de serie, las respuestas para terceros incluyen un aviso hablado de doble digital. La versión actual restringe los perfiles autorizados a **Solo para mí** por los requisitos de marca de agua verificable y metadatos de origen sintético para terceros. Las respuestas escritas siguen disponibles si falla la voz.
 - Las evaluaciones a ciegas usan pares sintéticos escritos de forma independiente. Se guardan en memoria y pueden hacerse con la conversación apagada. El registro de respuestas entregadas es de solo adición.
+- Ningún elemento tiene dirección propia. El manifiesto no declara `x-family.open` y la aplicación no monta «Relacionado en la familia» ni «Enlaces de la familia»: las conversaciones usan el archivo de demostración, las evaluaciones a ciegas viven en memoria hasta que termina el proceso y el registro de respuestas es un registro de auditoría, así que no hay ningún elemento guardado que otra aplicación pueda abrir o sobre el que preguntar. Una URI `hoard://hyde/...` abre la portada.
 
 ## Arrancar
 
