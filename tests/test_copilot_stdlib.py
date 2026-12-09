@@ -80,7 +80,8 @@ def publication(response, destination, base=None):
     return info
 
 
-@pytest.mark.parametrize("query", ["", "?recheck=0", "?recheck=false", "?recheck=OFF"])
+# A value that is not a recognised truthy word (empty, unknown) reads the publication like a plain request.
+@pytest.mark.parametrize("query", ["", "?recheck=0", "?recheck=false", "?recheck=OFF", "?recheck=", "?recheck=invalid"])
 def test_plain_info_is_local_even_when_cold(rig, query):
     backend, relay, request = rig
     assert publication(request(INFO + query), "unknown") == {
@@ -88,13 +89,6 @@ def test_plain_info_is_local_even_when_cold(rig, query):
         "panel_url": PANEL, "server": "/", "tool_server_id": "qa",
         "settings_url": None, "destination": "unknown",
     }
-    assert backend.discoveries == backend.probes == []
-
-
-@pytest.mark.parametrize("query", ["?recheck=", "?recheck=invalid"])
-def test_invalid_recheck_is_rejected_without_discovery(rig, query):
-    backend, _, request = rig
-    assert request(INFO + query).status == 422
     assert backend.discoveries == backend.probes == []
 
 
