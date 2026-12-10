@@ -25,7 +25,9 @@ from .demo_setup import DemoSetup
 from .errors import DomainError
 from .hoard_link.guard import install_guard
 from .hoard_link.tokens import read_or_create_token
+from .hoard_link import family
 from .models import Language, StrictModel, Switch, TrialInput, TrialReview, Turn, UndoTrial
+from .style_pairs import DeliveryQuery, StylePairs, StyleRequest
 from .trials import Trials
 from .voice import MAX_RECORDING_BYTES, RECORDING_SUFFIXES, Voice, VoiceGrant, VoiceSettings
 
@@ -91,7 +93,10 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
     voice = voice if voice is not None else Voice(data_dir / "voice-settings.json")
     demo_setup = demo_setup if demo_setup is not None else DemoSetup(data_dir, None)
     trials = Trials()
+    family.configure("hyde", str(data_dir), token_file=str(app_token_file))
+    style_pairs = StylePairs(data_dir, model)
     app.state.conversation = conversation
+    app.state.style_pairs = style_pairs
 
     @app.exception_handler(DomainError)
     async def domain_failure(_: Request, error: DomainError):
@@ -366,6 +371,12 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
         "hyde_trial_create": (TrialInput, trials.create, False, "Open a blind comparison using synthetic pairs. Returns an undo token."),
         "hyde_trial_read": (TrialRef, lambda value: trials.read(value.id), True, "Read a blind comparison or its owner-approved reveal."),
         "hyde_trial_undo": (UndoTrial, trial_undo, False, "Discard a synthetic comparison with its undo token."),
+        "compare_style_pair": (StyleRequest, style_pairs.receive, False,
+                               "Judge which of two replies is closer to the owner's literal excerpts (Dorian's style "
+                               "comparison). Files the judgment as JSON in the request's Atlas project and returns a "
+                               "receipt with that file; the same request id returns the same receipt."),
+        "family_delivery_get": (DeliveryQuery, lambda value: style_pairs.delivery_get(value.request_id), True,
+                                "Read the receipt of a style comparison by its request id (pending, done or failed)."),
     }
 
     @app.get("/api/agent/tools")
