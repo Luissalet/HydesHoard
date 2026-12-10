@@ -6,7 +6,7 @@ import httpx
 from fastapi.testclient import TestClient
 
 from hyde_hoard.api import create_app
-from hyde_hoard.style_pairs import DorianInputs
+from hyde_hoard.style_pairs import DorianRoute
 
 AGENT = {"Authorization": "Bearer style-pair-test-token"}
 LEFT = {"uri": "hoard://dorian/turn/synthetic-left", "revision": "r-left"}
@@ -34,34 +34,39 @@ def envelope(request_id="synthetic-style-1"):
     }
 
 
-def setup(tmp_path):
+def setup(tmp_path, dorian_down=False):
+    """No grant file and no Atlas membership: Dorian's family route answers for its own request."""
     model, files, calls = Model(), {}, []
 
     def call(app, tool, args, **_):
         calls.append((app, tool))
-        if tool == "atlas_file_preview":
-            assert args == {"file_id": "synthetic-right", "revision": RIGHT["revision"]}
-            return {"ok": True, "result": {"state": "ready", "text": "Pues mira, depende."}}
-        assert (app, tool) == ("atlas", "atlas_file_upload") and args["project_id"] == "synthetic-project"
-        data = base64.b64decode(args["data"])
-        files[args["upload_id"]] = data
-        return {"ok": True, "result": {"ok": True, "file": {
-            "id": "judgment-1", "uri": "hoard://atlas/file/judgment-1", "revision": "sha256:" + sha256(data).hexdigest()}}}
+        raise AssertionError("a request Dorian sent never reaches Atlas directly")
 
     def dorian(request):
+        if dorian_down:
+            raise httpx.ConnectError("down")
         body = json.loads(request.content)
-        assert request.headers["Authorization"] == "Bearer demo-grant"
-        assert body == {"tool": "read_comparison_input",
-                        "arguments": {"request_id": "synthetic-style-1", "ref": LEFT}}
-        return httpx.Response(200, json={"ref": LEFT, "kind": "turn", "text": "Bueno, vamos por partes, sin prisa."})
+        assert request.url.path == "/family/comparisons/call" and request.headers["X-Hoard-App"] == "hyde"
+        assert "Authorization" not in request.headers and body["request_id"] == "synthetic-style-1"
+        tool, args = body["tool"], body["arguments"]
+        calls.append(("dorian", tool))
+        if tool == "read_comparison_input":
+            assert args == {"ref": LEFT}
+            return httpx.Response(200, json={"ok": True, "result": {"ref": LEFT, "kind": "turn",
+                                                                    "text": "Bueno, vamos por partes, sin prisa."}})
+        if tool == "atlas_file_preview":
+            assert args == {"file_id": "synthetic-right", "revision": RIGHT["revision"]}
+            return httpx.Response(200, json={"ok": True, "result": {"state": "ready", "text": "Pues mira, depende."}})
+        assert tool == "atlas_file_upload" and args["project_id"] == "synthetic-project"
+        data = base64.b64decode(args["data"])
+        files[args["upload_id"]] = data
+        return httpx.Response(200, json={"ok": True, "result": {"ok": True, "file": {
+            "id": "judgment-1", "uri": "hoard://atlas/file/judgment-1", "revision": "sha256:" + sha256(data).hexdigest()}}})
 
-    folder = tmp_path / "dorian-comparisons"
-    folder.mkdir()
-    (folder / "demo.json").write_text(json.dumps({"url": "http://127.0.0.1:8741", "token": "demo-grant"}))
     app = create_app(tmp_path, port=17932, token="style-pair-test-token", model=model)
     pairs = app.state.style_pairs
     pairs.call, pairs.background = call, False
-    pairs.inputs = DorianInputs(folder, transport=httpx.MockTransport(dorian))
+    pairs.inputs = DorianRoute("http://127.0.0.1:8741", transport=httpx.MockTransport(dorian))
     client = TestClient(app, base_url="http://127.0.0.1:17932", client=("127.0.0.1", 5000))
     return client, model, files, calls
 
@@ -91,18 +96,18 @@ def test_style_pair_is_judged_filed_in_atlas_and_kept_by_request_id(tmp_path):
 
         assert tool(client, "compare_style_pair", envelope()) == receipt
         assert tool(client, "family_delivery_get", {"request_id": "synthetic-style-1"}) == receipt
-        assert len(model.messages) == 1 and calls.count(("atlas", "atlas_file_upload")) == 1
+        assert len(model.messages) == 1 and calls.count(("dorian", "atlas_file_upload")) == 1
+        assert not [app for app, _ in calls if app != "dorian"]
         changed = envelope()
         changed["payload"]["prompt"] = "Otra."
         assert tool(client, "compare_style_pair", changed)["code"] == "request_mismatch"
         assert tool(client, "family_delivery_get", {"request_id": "unknown"}) == {"status": "missing", "request_id": "unknown"}
 
 
-def test_missing_dorian_grant_fails_retryably_and_names_it(tmp_path):
-    client, model, _, _ = setup(tmp_path)
-    (tmp_path / "dorian-comparisons" / "demo.json").unlink()
+def test_dorian_not_answering_fails_retryably_and_names_it(tmp_path):
+    client, model, _, _ = setup(tmp_path, dorian_down=True)
     with client:
         receipt = tool(client, "compare_style_pair", envelope())
-        assert receipt == {"status": "failed", "request_id": "synthetic-style-1", "code": "dorian_grant_missing",
+        assert receipt == {"status": "failed", "request_id": "synthetic-style-1", "code": "dorian_unavailable",
                            "retryable": True}
         assert model.messages == []

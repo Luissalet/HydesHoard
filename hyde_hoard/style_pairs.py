@@ -21,7 +21,7 @@ from pydantic import Field
 
 from .clients import local_url
 from .errors import DomainError
-from .hoard_link import fam_open, family
+from .hoard_link import fam_open, family, where
 from .models import StrictModel
 
 OPERATION = "compare_style_pair"
@@ -89,42 +89,54 @@ def failure(request_id: str, code: str, retryable: bool = False) -> dict:
     return {"status": "failed", "request_id": request_id, "code": code, "retryable": retryable}
 
 
-class DorianInputs:
-    """Reads a variant through Dorian's own agent call, with a grant the owner gives Hyde in Dorian (Agents, scope
-    "evidence.read", one per space). Dorian does not take calls through the hub, so the grant is the only way in.
-    The credential file is ``<dir>/<space>.json`` with ``{"url", "token"}``, the format Dorian's grants use."""
+DORIAN_URL = "http://127.0.0.1:8741"
+ROUTED = ("atlas_file_preview", "atlas_file_upload")
 
-    def __init__(self, folder: Path, transport: httpx.BaseTransport | None = None):
-        self.folder = folder
+
+class DorianRoute:
+    """Dorian's family route for the requests it sent (``POST /family/comparisons/call``, loopback). Hyde reads
+    Dorian's replies and the request's Atlas files through it and files the judgment in the request's project through
+    it, so no grant in Dorian and no Atlas membership is needed. Answers have the family-call shape ``{ok, result}``;
+    ``status`` is the HTTP status (``None`` when Dorian did not answer)."""
+
+    def __init__(self, url: str | None = None, transport: httpx.BaseTransport | None = None):
+        self.url = url
         self.transport = transport
 
-    def read(self, space: str, request_id: str, ref: dict) -> str:
-        path = self.folder / f"{space}.json"
-        try:
-            credential = json.loads(path.read_text(encoding="utf-8-sig"))
-            root, token = local_url(credential["url"]), credential["token"]
-        except (OSError, ValueError, TypeError, KeyError):
-            raise Unavailable("dorian_grant_missing") from None
+    def root(self) -> str:
+        return local_url(self.url or os.environ.get("HYDE_DORIAN_URL") or where.app_url("dorian", DORIAN_URL)
+                         or DORIAN_URL)
+
+    def __call__(self, request_id: str, tool: str, arguments: dict, timeout: float = 20) -> dict:
         try:
             with httpx.Client(trust_env=False, follow_redirects=False, transport=self.transport) as client:
-                answer = client.post(root + "/agent/call", headers={"Authorization": f"Bearer {token}"},
-                                     json={"tool": "read_comparison_input",
-                                           "arguments": {"request_id": request_id, "ref": ref}},
-                                     timeout=httpx.Timeout(10, connect=2))
-        except httpx.HTTPError:
-            raise Unavailable("dorian_unavailable") from None
-        if answer.status_code in (401, 403):
-            raise Unavailable("dorian_grant_refused")
-        if answer.status_code == 404:
+                answer = client.post(self.root() + "/family/comparisons/call", headers={"X-Hoard-App": "hyde"},
+                                     json={"request_id": request_id, "tool": tool, "arguments": arguments},
+                                     timeout=httpx.Timeout(timeout, connect=2))
+            body = answer.json()
+        except (httpx.HTTPError, ValueError):
+            return {"ok": False, "status": None, "error": "dorian_unavailable"}
+        if answer.status_code != 200 or not isinstance(body, dict):
+            error = body.get("error") if isinstance(body, dict) else None
+            return {"ok": False, "status": answer.status_code, "error": str(error or "refused")}
+        return {**body, "status": 200}
+
+    def read(self, request_id: str, ref: dict) -> str:
+        answer = self(request_id, "read_comparison_input", {"ref": ref})
+        if answer.get("status") == 404:
             raise Unavailable("comparison_input_missing", retryable=False)
-        try:
-            item = answer.json()
-        except ValueError:
-            item = None
-        text = item.get("text") if isinstance(item, dict) and answer.status_code == 200 else None
-        if not isinstance(text, str):
+        item = answer.get("result") if answer.get("ok") else None
+        if not isinstance(item, dict) or not isinstance(item.get("text"), str):
             raise Unavailable("dorian_unavailable")
-        return text
+        return item["text"]
+
+    def call_for(self, request_id: str, call: Callable) -> Callable:
+        """``call`` with the request's Atlas reads and its judgment upload sent through Dorian."""
+        def routed(app: str, tool: str, arguments: dict, timeout: float = 20) -> dict:
+            if app == "atlas" and tool in ROUTED:
+                return self(request_id, tool, arguments, timeout)
+            return call(app, tool, arguments, timeout=timeout)
+        return routed
 
 
 def atlas_text(call: Callable, ref: dict) -> str:
@@ -159,13 +171,12 @@ class StylePairs:
     """Receipts by request id in ``style-pairs.sqlite3``; the work runs in a background thread and a pending receipt
     left by a restart is picked up again by the next ``family_delivery_get``."""
 
-    def __init__(self, data_dir: Path, model, *, call: Callable | None = None, inputs: DorianInputs | None = None,
+    def __init__(self, data_dir: Path, model, *, call: Callable | None = None, inputs: DorianRoute | None = None,
                  background: bool = True):
         self.path = data_dir / "style-pairs.sqlite3"
         self.model = model
         self.call = call or family.call
-        folder = os.environ.get("HYDE_DORIAN_COMPARISON_DIR")
-        self.inputs = inputs or DorianInputs(Path(folder) if folder else data_dir / "dorian-comparisons")
+        self.inputs = inputs or DorianRoute()
         self.background = background
         self._running: set[str] = set()
         self._lock = threading.Lock()
@@ -239,14 +250,19 @@ class StylePairs:
             with self._lock:
                 self._running.discard(request_id)
 
+    def _call(self, envelope: dict) -> Callable:
+        """Atlas through Dorian for the requests Dorian sent (no Atlas membership needed), else directly."""
+        origin = fam_open.parse(envelope["origin"]["uri"]) or {}
+        return self.inputs.call_for(envelope["request_id"], self.call) if origin.get("app") == "dorian" else self.call
+
     def _text(self, envelope: dict, ref: dict) -> str:
         address = fam_open.parse(ref["uri"])
         if not address:
             raise Unavailable("comparison_input_missing", retryable=False)
         if address["app"] == "dorian":
-            text = self.inputs.read(envelope["scope"].get("sphere", "personal"), envelope["request_id"], ref)
+            text = self.inputs.read(envelope["request_id"], ref)
         elif address["app"] == "atlas" and address["kind"] == "file":
-            text = atlas_text(self.call, ref)
+            text = atlas_text(self._call(envelope), ref)
         else:
             raise Unavailable("comparison_input_unsupported", retryable=False)
         return text[:MAX_TEXT]
@@ -279,7 +295,7 @@ class StylePairs:
         }
         data = json.dumps(record, ensure_ascii=True, sort_keys=True, indent=1).encode("ascii")
         digest = sha256(data).hexdigest()
-        ref = atlas_upload(self.call, project["id"], f"hyde-style-judgment-{digest[:12]}.json", data,
+        ref = atlas_upload(self._call(envelope), project["id"], f"hyde-style-judgment-{digest[:12]}.json", data,
                            sha256(f"hyde:{OPERATION}:{request_id}:{digest}".encode()).hexdigest())
         return {
             "status": "done", "request_id": request_id, "result": ref, "outputs": [ref],
