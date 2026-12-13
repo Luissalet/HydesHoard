@@ -242,6 +242,7 @@ textarea {
   background: var(--hoard-sunken);
 }
 .avatar-stage img { display: block; inline-size: 100%; block-size: 100%; object-fit: contain; }
+#lip-portrait { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; z-index: 1; }
 #avatar-outgoing { position: absolute; inset: 0; pointer-events: none; }
 .avatar-panel[hidden], .avatar-panel [hidden] { display: none; }
 .avatar-waiting { margin: 0; text-align: center; padding: .55rem; }

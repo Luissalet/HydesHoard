@@ -59,6 +59,12 @@ The audit of a delivered reply is append-only. Trial data and reveal keys live i
 - `POST /api/voice/transcribe?lang=es|en` takes the recorded audio body with its media type and returns `{ "text": "…" }`. Hyde forwards it as multipart to Boltagon's `POST /v1/audio/transcriptions`. The browser retries that same recording once on `transcription_retry` after a 503, with a visible notice. Hyde keeps the recording in memory for the request.
 - Configure `CYRANO_URL` for the local voice service. In the page, open **Configure voice profile**, paste the profile credentials and select **Save profile**, or choose **Import file…** and select a grant file up to 64 KiB. File import reports whether the file exceeds that limit or lacks a valid grant for Hyde. Hyde clears the input after saving, and the response omits the key. An owner can also provision the private grant `{"profile_id":"…","app_id":"hyde","key":"…"}` on the server through `HYDE_VOICE_PROFILE_GRANT_FILE` or the existing owner-only `PUT /api/voice/profile` from a trusted local client. The browser only selects `default` or `own_voice` through `PUT /api/voice/settings`. Existing explicit profile IDs still work. A denied or missing profile falls back to the default voice before PCM is delivered and includes a bilingual `warning` in the voice receipt or stream. If PCM was already delivered, the stream ends with a warning and the next turn can use the default voice.
 
+### Mouth cues
+
+The owner can opt in with **Sync lips** or send `{"lip_sync":true}` to `PUT /api/voice/settings`. Read `voice.lip_sync` and `voice.lip_sync_available` in `hyde_status`. For an owner reply with `speak=true`, check the `voice.lip_sync` receipt before reading the speech stream. Lead-ins and third-party turns omit this option.
+
+Each synchronized audio block carries `visemes`, an ordered list of estimated mouth shapes. The absolute PCM frame in each entry maps to playback time as `blockStart + (frame - offset_frames) / sample_rate`. Hold the last shape across contiguous blocks, rest during gaps and clear it on stop. A `lip_sync_error` leaves the audio usable. A compatible engine may buffer the utterance before streaming to estimate the timings.
+
 ## Avatar at rest
 
 - The avatar worker uses its silent warm-up run to capture up to six seconds of square JPEGs at the configured drawing cadence. It starts the capture after the first 400 ms of generated motion. The owner page fetches that clip from `GET /api/avatar/idle` once the engine is running.

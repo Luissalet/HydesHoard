@@ -234,3 +234,144 @@ export function createAvatarPanel({ image, outgoing, waiting }) {
 
   return { start, stop, setIdle };
 }
+
+// Web Audio blocks may be delivered well ahead of playback, or have a gap between them.
+// Keep the shape from the preceding block only while real samples are on screen.
+export class MouthTimeline {
+  constructor() {
+    this.blocks = [];
+    this.shape = "rest";
+  }
+
+  schedule(block) {
+    this.blocks.push(block);
+  }
+
+  at(time) {
+    while (this.blocks.length && this.blocks[0].end <= time) {
+      const block = this.blocks.shift();
+      this.shape = block.visemes?.at(-1)?.shape ?? this.shape;
+    }
+    const sample = presentedSample(this.blocks, time);
+    if (sample == null) return "rest";
+    let shape = this.shape;
+    for (const mark of this.blocks[0].visemes ?? []) {
+      if (sample < mark.frame) break;
+      shape = mark.shape;
+    }
+    return shape;
+  }
+}
+
+// Half width, opening, upper teeth, tongue, smile, lower lip tuck. Units on a 512 px portrait.
+const MOUTH = {
+  rest: [39, 0, 0, 0, 6, 0], MBP: [35, 0, 0, 0, 1, 0], FV: [34, 9, 8, 0, 2, 4],
+  A: [39, 37, 6, 11, 3, 0], E: [44, 21, 7, 5, 6, 0], I: [46, 11, 7, 1, 7, 0],
+  O: [25, 32, 1, 4, 0, 0], U: [18, 19, 0, 1, 0, 0], L: [36, 20, 6, 16, 3, 0],
+  S: [40, 9, 6, 0, 5, 0], T: [36, 14, 6, 6, 3, 0], K: [35, 24, 4, 3, 2, 0],
+};
+
+function drawPortrait(canvas, pose, blink) {
+  const c = canvas.getContext("2d");
+  const [w, gap, teeth, tongue, smile, tuck] = pose;
+  const ink = "#282138", face = "#f4b282", shade = "#d78063";
+  function path(d, color, stroke = null, width = 1) {
+    const p = new Path2D(d);
+    if (color) { c.fillStyle = color; c.fill(p); }
+    if (stroke) { c.strokeStyle = stroke; c.lineWidth = width; c.stroke(p); }
+    return p;
+  }
+  function oval(x, y, rx, ry, color) {
+    c.fillStyle = color;
+    c.beginPath();
+    c.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+    c.fill();
+  }
+  c.save();
+  c.scale(canvas.width / 512, canvas.height / 512);
+  c.lineCap = c.lineJoin = "round";
+  const bg = c.createLinearGradient(0, 0, 440, 512);
+  bg.addColorStop(0, "#184b53"); bg.addColorStop(1, "#54a690");
+  c.fillStyle = bg;
+  c.fillRect(0, 0, 512, 512);
+  oval(256, 265, 211, 211, "#e5f5ce29");
+  path("M73 198Q56 90 177 66Q216 9 311 44Q402 51 422 157Q462 203 416 283L384 344H126L83 280Q52 245 73 198Z", ink);
+  path("M201 326L197 417Q99 438 70 512H442Q413 438 315 417L311 326Z", face);
+  path("M201 340L198 406Q252 442 313 392L311 340Z", shade);
+  path("M48 512Q51 445 184 417L191 390Q256 420 321 390L328 417Q461 445 464 512Z", "#173249");
+  path("M184 417Q256 455 328 417M156 454L138 512M356 454L374 512", null, "#41627a", 4);
+  for (const x of [126,386]) {
+    oval(x,248,32,45,face); oval(x,250,18,26,shade);
+    oval(x,289,9,10,"#ffd177");
+  }
+  const chin = 389 + gap * .29;
+  path(`M125 196Q132 70 257 79Q388 81 387 209L380 279Q371 347 290 ${chin-6}Q256 ${chin+8} 222 ${chin-6}Q141 347 132 279Z`, face);
+  path("M116 230Q78 141 153 89Q194 30 302 50Q415 58 394 230Q367 211 336 119Q314 172 215 174Q245 162 251 139Q214 178 143 185L136 232Z", ink);
+  path("M122 146Q147 83 216 82M184 124Q218 77 284 76M346 83Q384 107 386 147", null, "#51405b", 9);
+  for (const side of [-1,1]) {
+    c.save();
+    c.translate(256,0); c.scale(side,1);
+    oval(85,278,27,12,"#ed936e");
+    path("M30 204Q58 187 90 200", null, ink, 8);
+    oval(61,239,29,17*(1-blink),"#ffebcf");
+    if (blink < .93) {
+      oval(58,239,12,16*(1-blink),ink);
+      oval(54,235,4,4*(1-blink),"#fff5dc");
+    }
+    path(`M32 239 Q60 ${205+44*blink} 90 239 L96 236`, null, ink, 5);
+    oval(62,240,49,43,"#fff8cd16");
+    path("M13 232C12 207 112 202 111 231Q110 280 65 280Q17 281 13 232Z M111 229L134 222", null, ink, 5);
+    for (const [x,y] of [[43,270],[62,278],[55,265]]) oval(x,y,2,2,"#b96852");
+    c.restore();
+  }
+  path("M243 232Q256 224 269 232", null, ink, 5);
+  path("M254 252L245 277Q243 285 261 284", null, "#bb644f", 4);
+  c.translate(256,313);
+  const lip = `M${-w} ${-smile} Q0 ${smile-gap*.45} ${w} ${-smile} Q0 ${smile+gap*1.55} ${-w} ${-smile}Z`;
+  path(`M${-w*.56} ${gap*.55+6-tuck} Q0 ${gap+13-tuck} ${w*.56} ${gap*.55+6-tuck}`, null, "#db826d", 6);
+  const opening = path(lip, "#57243a", "#792d38", 4);
+  c.clip(opening);
+  if (teeth > 0) path(`M-31 -18H31V${teeth-gap*.23-2}Q0 ${teeth-gap*.23+3} -31 ${teeth-gap*.23-2}Z`, "#fff2de");
+  if (tongue > 0) oval(0, gap*.78+10-tongue, 22, 10, "#e4777d");
+  c.restore();
+}
+
+export function createLipPortrait(canvas) {
+  let raf, active;
+  function paint(shape, pose, blink = 0) {
+    canvas.dataset.shape = shape;
+    drawPortrait(canvas, pose, blink);
+  }
+  function stop() {
+    if (active) {
+      cancelAnimationFrame(raf);
+      active.signal.removeEventListener("abort", stop);
+      active = null;
+    }
+    if (!canvas.hidden) paint("rest", MOUTH.rest);
+  }
+  function start(context, signal) {
+    stop();
+    if (signal.aborted) return;
+    const timeline = new MouthTimeline();
+    active = { signal, timeline };
+    signal.addEventListener("abort", stop, { once: true });
+    let pose = MOUTH.rest;
+    let last = context.currentTime;
+    function tick() {
+      if (active?.timeline !== timeline) return;
+      const time = outputTime(context);
+      const shape = timeline.at(time);
+      const goal = MOUTH[shape] ?? MOUTH.rest;
+      const mix = shape === "MBP" || shape === "rest" ? 1 : Math.min(1, Math.max(0, time-last)*38);
+      pose = pose.map((value, i) => value + (goal[i]-value)*mix);
+      const blink = Math.max(0, 1 - Math.abs(time%3.8 - 2.5)*12);
+      paint(shape, pose, blink);
+      last = time;
+      raf = requestAnimationFrame(tick);
+    }
+    raf = requestAnimationFrame(tick);
+    return block => timeline.schedule(block);
+  }
+  return { start, stop };
+}

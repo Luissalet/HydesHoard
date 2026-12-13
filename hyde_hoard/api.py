@@ -374,7 +374,8 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
         "hyde_status": (NoArguments, lambda _: status(), True,
                         "Read the owner switch, demo setup and voice availability. "
                         "voice.dictation_pause_ms is the browser's end-of-turn pause (0 means manual). "
-                        "voice.cadence_playback reports the owner's reply speed and pause_ms, or null."),
+                        "voice.cadence_playback reports the owner's reply speed and pause_ms, or null. "
+                        "voice.lip_sync and lip_sync_available report mouth animation preference and support."),
         "hyde_reply": (Turn, lambda value: deliver(value, "agent"), False,
                        "Return the written reply and evidence. With speak, use the saved cadence and return "
                        "a live voice link and undo token when available."),

@@ -19,7 +19,7 @@ import httpx
 from pydantic import Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from .avatar import AvatarSession
+from .avatar import AvatarSession, mouth_cues
 from .cadence import Cadence
 from .clients import local_url
 from .conversation import AUDIO_POLICY, COPY, TurnTiming
@@ -64,6 +64,7 @@ class VoiceSettings(StrictModel):
     acknowledge: bool = True
     dictation_pause_ms: Literal[0, 1200, 2400] = 0
     cadence: Cadence | None = None
+    lip_sync: bool = False
 
 
 class VoiceGrant(StrictModel):
@@ -88,6 +89,7 @@ class VoiceJob:
     default_request: dict | None = None
     cancel_requested: bool = False
     avatar: AvatarSession | None = None
+    lip_sync: bool = False
 
     @property
     def path(self) -> str:
@@ -171,16 +173,20 @@ class Voice:
     def status(self) -> dict:
         settings = self.settings()
         state = "unavailable"
+        supports_lips = False
         try:
             response = self._request("GET", "/api/voice/status", timeout=1)
             response.raise_for_status()
-            reported = response.json()["state"]
+            status = response.json()
+            reported = status["state"]
+            supports_lips = status.get("lip_sync") is True
             if reported in ("ready", "cold", "loading", "busy", "paused", "disabled", "error", "no_hub",
                             "closed", "stopping"):
                 state = reported
         except (DomainError, httpx.HTTPError, ValueError, KeyError, TypeError):
             pass
-        return {**settings, "available": state in ("ready", "cold", "loading", "busy"), "state": state}
+        return {**settings, "available": state in ("ready", "cold", "loading", "busy"), "state": state,
+                "lip_sync_available": supports_lips}
 
     def queue(self, turn: Turn, reply: dict, channel: str, *, timing=None, disclosed=False) -> dict:
         text = reply.get("display_text")
@@ -220,6 +226,9 @@ class Voice:
 
         body = {"version": "cyrano.voice/v0", "text": text, "voice": "default",
                 "lang": "es-ES" if turn.lang == "es" else "en", "wait": False}
+        lips = settings["lip_sync"] and not lead and turn.audience == "owner"
+        if lips and self.status()["lip_sync_available"]:
+            body["lip_sync"] = True
         if settings["cadence"] and not lead:
             cadence = Cadence.model_validate(settings["cadence"])
             body["speed"] = settings["cadence_playback"]["speed"]
@@ -244,9 +253,11 @@ class Voice:
         with self._lock:
             self._jobs = {key: job for key, job in self._jobs.items() if job.expires > now}
             self._jobs[job_id] = VoiceJob(upstream_id, grant, channel, now + _JOB_TTL, timing, lead,
-                                          default_request=body if grant else None)
+                                          default_request=body if grant else None, lip_sync=body.get("lip_sync", False))
         receipt = {"state": state, "job_id": job_id, "stream_url": f"/api/voice/jobs/{job_id}/stream",
                    "cancel_url": f"/api/voice/jobs/{job_id}", "undo_token": job_id}
+        if lips:
+            receipt["lip_sync"] = body.get("lip_sync", False)
         if fallback:
             receipt["warning"] = _FALLBACK_NOTICE
         return receipt
@@ -350,6 +361,10 @@ class Voice:
                                     pending_start = forwarded
                                     continue
                                 if kind == "audio":
+                                    if job.lip_sync:
+                                        forwarded["visemes"] = mouth_cues(event)
+                                        if event.get("lip_sync_error"):
+                                            forwarded["lip_sync_error"] = "alignment_unavailable"
                                     if pending_start:
                                         yield _json_line(pending_start)
                                         pending_start = None

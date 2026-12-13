@@ -1,4 +1,4 @@
-import { createAvatarPanel, VIDEO_LEAD_MS, VIDEO_WAIT_MS } from "./avatar.js";
+import { createAvatarPanel, createLipPortrait, VIDEO_LEAD_MS, VIDEO_WAIT_MS } from "./avatar.js";
 import { finishOnPause, playSpeech, readEvents } from "./voice.js";
 
 const $ = (id) => document.getElementById(id);
@@ -69,6 +69,7 @@ const COPY = {
     voice_grant_saved: "Perfil guardado. Puedes elegirlo en el selector de voz.",
     importCadence: "Importar cadencia de Dorian…", removeCadence: "Quitar cadencia",
     noCadence: "Cadencia natural de la voz", cadenceRate: "palabras/min", cadencePause: "Pausa",
+    lipSync: "Sincronizar labios", lipsMissing: "La voz no ha proporcionado movimientos de boca.",
     cadence_invalid: "Elige un archivo JSON de cadencia exportado por Dorian.",
     cadence_removed: "Se ha restablecido la cadencia natural de la voz.",
     voiceAck: "Avisarme mientras prepara una respuesta", voice_disclosure: "Soy un doble digital.",
@@ -162,6 +163,7 @@ const COPY = {
     voice_grant_saved: "Profile saved. You can select it in the voice profile list.",
     importCadence: "Import cadence from Dorian…", removeCadence: "Remove cadence",
     noCadence: "Natural voice timing", cadenceRate: "words/min", cadencePause: "Pause",
+    lipSync: "Sync lips", lipsMissing: "The voice did not provide mouth movements.",
     cadence_invalid: "Choose a cadence JSON file exported by Dorian.",
     cadence_removed: "Natural voice timing restored.",
     voiceAck: "Acknowledge while preparing a reply", voice_disclosure: "You are speaking with a digital replica.",
@@ -209,6 +211,7 @@ const demoTurnErrors = new Set([
   "persona_unconfigured", "persona_unavailable", "persona_denied", "demo_archive_stopped", "demo_archive_not_demo",
 ]);
 let audioContext;
+const lipPortrait = createLipPortrait($("lip-portrait"));
 const avatarPanel = createAvatarPanel({
   image: $("avatar-frame"), outgoing: $("avatar-outgoing"), waiting: $("avatar-waiting"),
 });
@@ -311,14 +314,23 @@ function refreshSwitch() {
   $("voice-grant").disabled = $("save-voice-grant").disabled = $("import-voice-grant").disabled =
     !state.voice || state.savingVoice;
   $("voice-stop").hidden = !state.playback;
-  const showAvatar = state.avatarEnabled && $("audience").value === "owner";
+  const owner = $("audience").value === "owner";
+  $("lip-option").hidden = !owner;
+  $("lip-sync").disabled = !state.voice || state.savingVoice || Boolean(state.playback);
+  const light = owner && state.voice?.enabled && state.voice.lip_sync &&
+    (!state.avatarEnabled || (state.avatarEngine && state.avatarEngine.state !== "running"));
+  const showAvatar = owner && (state.avatarEnabled || Boolean(light));
+  if ($("lip-portrait").hidden === Boolean(light)) {
+    $("lip-portrait").hidden = !light;
+    lipPortrait.stop();
+  }
   $("avatar-panel").hidden = !showAvatar;
   $("chat-stage").dataset.avatar = String(showAvatar);
   const engine = state.avatarEngine;
   $("avatar-engine").hidden = $("avatar-engine-state").hidden = !engine;
   const choices = engine?.choices || [];
   $("avatar-engine-choice").hidden = !engine || choices.length < 2;
-  syncIdleLoop(engine, showAvatar);
+  syncIdleLoop(engine, showAvatar && !light);
   if (engine) {
     const running = Object.hasOwn(AVATAR_POLL_MS, engine.state);
     const failed = engine.state === "failed";
@@ -441,6 +453,7 @@ function renderVoiceSettings() {
   if (!state.voice) return;
   $("voice-enabled").checked = state.voice.enabled;
   $("voice-ack").checked = state.voice.acknowledge;
+  $("lip-sync").checked = Boolean(state.voice.lip_sync);
   $("dictation-pause").value = String(state.voice.dictation_pause_ms ?? 0);
   const { cadence, cadence_playback: playback } = state.voice;
   $("remove-cadence").hidden = !cadence;
@@ -463,6 +476,7 @@ function cancelJob(voice) {
 }
 
 function stopVoice(showNotice = false) {
+  lipPortrait.stop();
   avatarPanel.stop();
   const playback = state.playback;
   if (!playback) return;
@@ -498,7 +512,12 @@ async function speakReply(playback, voice, reply) {
     }
     notice("voice-status", voice.warning?.code);
     let scheduleAvatar;
-    try { scheduleAvatar = avatarPanel.start(voice, audioContext, playback.controller.signal); }
+    if (voice.lip_sync === false && !voice.warning) notice("voice-status", "lipsMissing");
+    try {
+      scheduleAvatar = !$("lip-portrait").hidden && !voice.avatar_url
+        ? lipPortrait.start(audioContext, playback.controller.signal)
+        : avatarPanel.start(voice, audioContext, playback.controller.signal);
+    }
     catch { /* The visual feed must not keep audio from playing. */ }
     // With the avatar on, the voice starts with the first video frame (or alone if none comes in time).
     const hold = scheduleAvatar?.ready
@@ -516,6 +535,7 @@ async function speakReply(playback, voice, reply) {
     }
   } finally {
     if (state.playback === playback) {
+      lipPortrait.stop();
       avatarPanel.stop();
       state.playback = null;
       refreshSwitch();
@@ -574,6 +594,7 @@ async function saveVoiceSettings() {
     const saved = await api("/api/voice/settings", "PUT", {
       enabled, voice_profile: selected === current ? state.voice.voice_profile : selected, acknowledge: $("voice-ack").checked,
       dictation_pause_ms: Number($("dictation-pause").value),
+      lip_sync: $("lip-sync").checked,
     });
     state.voice = { ...state.voice, ...saved };
     notice("voice-status");
@@ -950,6 +971,7 @@ $("audience").addEventListener("change", () => {
 $("voice-enabled").addEventListener("change", saveVoiceSettings);
 $("voice-profile").addEventListener("change", saveVoiceSettings);
 $("voice-ack").addEventListener("change", saveVoiceSettings);
+$("lip-sync").addEventListener("change", saveVoiceSettings);
 $("dictation-pause").addEventListener("change", saveVoiceSettings);
 $("import-cadence").addEventListener("click", () => $("cadence-file").click());
 $("cadence-file").addEventListener("change", (event) => {

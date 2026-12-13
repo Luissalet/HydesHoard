@@ -17,6 +17,12 @@ Hyde is a local browser app for trying a digital double in writing and by voice.
 - **Blind style review.** Open **Style trial** and choose **Start demo trial** to compare synthetic A/B pairs. Rate catchphrases, turns of phrase, rhythm, humour and register. You can abstain on any dimension or on a whole pair if you recognise its authorship. The reference and double slots are revealed after submission, with separate rating and abstention counts for each dimension.
 - **Style judgments for Dorian's Hoard.** From a reflection card, Dorian sends `compare_style_pair`: the owner's literal excerpts and two replies by reference. Hyde reads the two replies (Dorian's own items and the request's Atlas files through Dorian's family route), asks the common model which reply is closer to the excerpts (`left`, `right` or `tie`, with a short reason), files the judgment as a JSON file in the request's Atlas project and returns a receipt with that exact file revision, the choice, the reason and the file's digest. It answers `pending` at once and works in the background; `family_delivery_get` returns the same receipt for the same request id, also after a restart.
 
+### Sync lips
+
+In an owner conversation, enable voice and select **Sync lips**. When the avatar engine is idle, Hyde draws a moving portrait in the browser without a photo or an additional GPU. Import a cadence profile from Dorian to adjust speech rhythm as well.
+
+Boltagon estimates twelve mouth positions from phonemes and pauses in the audio. The portrait follows the playback clock, including silences. With adaptive Ditto playback the cues help retain lip contact frames when skipping images. The photo model still drives the actual facial motion. Audio continues if cues are unavailable.
+
 ## Limits
 
 - Conversations use the demo archive only. They require a persona credential scoped to the selected audience and access to the common model through the local Hub. The owner switch starts off on each launch. **Third parties** prepares a reply for that audience inside Hyde. Sharing it is up to the owner.

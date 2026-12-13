@@ -49,6 +49,7 @@
               <button id="avatar-engine" type="button" class="quiet" hidden></button>
             </figcaption>
             <div class="avatar-stage">
+              <canvas id="lip-portrait" width="768" height="768" aria-hidden="true" hidden></canvas>
               <img id="avatar-frame" alt="" hidden>
               <img id="avatar-outgoing" alt="" aria-hidden="true" hidden>
               <p id="avatar-waiting" class="avatar-waiting"><span data-copy="avatarWaiting"></span></p>
@@ -95,6 +96,10 @@
               </select>
             </label>
             <button id="voice-stop" class="quiet" data-copy="voiceStop" type="button" hidden></button>
+            <label class="voice-switch" id="lip-option">
+              <input id="lip-sync" type="checkbox" role="switch" disabled>
+              <span data-copy="lipSync"></span>
+            </label>
           </div>
           <details class="voice-setup">
             <summary data-copy="voiceSetup"></summary>

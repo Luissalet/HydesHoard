@@ -273,6 +273,15 @@ class Cadence:
         self.count, self.last = 0, None
         self.sent = collections.deque()
         self.put_original = target.put
+        self.closures = set()
+
+    def mark_lips(self, marks, rate: int) -> None:
+        # Audio drives the actual facial motion. When subsampling, preserve a brief
+        # lip contact by saving a drawing slot for its first 25 Hz motion frame.
+        if self.adapt and self.every > 1:
+            for mark in marks:
+                if mark["label"] in ("MBP", "FV"):
+                    self.closures.add((mark["sample"] * DITTO_FPS + rate - 1) // rate)
 
     def due(self, number: int) -> bool:
         if self.last is None:
@@ -282,6 +291,8 @@ class Cadence:
             return False
         if not self.adapt:
             return True
+        if gap < MAX_STEP and number not in self.closures and number + 1 in self.closures:
+            return False
         first_at, per_frame, margin = self.clock()
         if first_at is None:
             return True
@@ -736,6 +747,8 @@ class Engine:
             if self.closed:
                 raise RuntimeError("The job is closed")
             self.received = offset + samples
+            if marks:
+                self.cadence.mark_lips(marks, self.rate)
         source = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768.0
         self._run(final=False, more=self.resampler.feed(source))
 

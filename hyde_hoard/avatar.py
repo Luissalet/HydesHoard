@@ -18,6 +18,29 @@ _ROUTE = re.compile(r"/(?:api/avatar|api/apps/[a-z0-9_-]{1,64}/stream/avatar)")
 _MAX_FRAME_LINE = 40 * 1024
 _MAX_EVENTS = 4096 + 2  # start, the worker's block limit, end
 _ENGINE_EVENTS = ("start", "audio", "end")
+_MOUTH_SHAPES = frozenset(("rest", "MBP", "FV", "A", "E", "I", "O", "U", "L", "S", "T", "K"))
+
+
+def mouth_cues(event: dict) -> list:
+    """Keep only ordered changes in this PCM block. Invalid cues never interrupt speech."""
+    cues = event.get("visemes")
+    offset, frames = event.get("offset_frames"), event.get("frames")
+    if not isinstance(cues, list) or len(cues) > 128 or type(offset) is not int or type(frames) is not int:
+        return []
+    checked = []
+    previous = offset - 1
+    for cue in cues:
+        if not isinstance(cue, dict):
+            return []
+        frame, shape = cue.get("frame"), cue.get("shape")
+        if (type(frame) is not int or not previous < frame < offset + frames
+                or not isinstance(shape, str) or shape not in _MOUTH_SHAPES):
+            return []
+        checked.append({"frame": frame, "shape": shape})
+        previous = frame
+    return checked
+
+
 FRAME_SIDE = 512
 _MAX_IDLE_FRAMES = 150
 _BASE64 = re.compile(r"[A-Za-z0-9+/]+=*")
@@ -165,10 +188,14 @@ class AvatarSession:
                         continue  # notices travel with the voice; the picture keeps going
                     if event["type"] != "audio":
                         return
-                    result = await client.post(f"jobs/{job_id}/chunks", json={
+                    chunk = {
                         "sequence": sequence, "offset_samples": event["offset_frames"],
                         "samples": event["frames"], "data_base64": event["data_base64"],
-                    })
+                    }
+                    cues = mouth_cues(event)
+                    if cues:
+                        chunk["marks"] = [{"sample": cue["frame"], "label": cue["shape"]} for cue in cues]
+                    result = await client.post(f"jobs/{job_id}/chunks", json=chunk)
                     result.raise_for_status()
                     sequence += 1
         except (OSError, httpx.HTTPError, ValueError, KeyError, TypeError):

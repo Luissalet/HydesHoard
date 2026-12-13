@@ -77,11 +77,12 @@ export async function playSpeech(url, context, signal, onTiming, onWarning, onSc
     let sampleRate;
     let bufferFrames = 0;
     let queuedFrames = 0;
+    let warnedAboutLips = false;
     let buffered = [];
     let cursor;
     let end;
 
-    function schedule({ buffer, offsetFrames }) {
+    function schedule({ buffer, offsetFrames, visemes }) {
       const source = context.createBufferSource();
       source.buffer = buffer;
       source.connect(context.destination);
@@ -94,7 +95,8 @@ export async function playSpeech(url, context, signal, onTiming, onWarning, onSc
       source.start(start);
       cursor = start + buffer.duration;
       try {
-        onScheduled?.({ start, end: cursor, offsetFrames, frames: buffer.length, sampleRate: buffer.sampleRate });
+        onScheduled?.({ start, end: cursor, offsetFrames, frames: buffer.length, sampleRate: buffer.sampleRate,
+          ...(visemes ? { visemes } : {}) });
       } catch { /* Visual observers do not control audio. */ }
       return source;
     }
@@ -138,8 +140,12 @@ export async function playSpeech(url, context, signal, onTiming, onWarning, onSc
           samples[i] = (word < 32768 ? word : word - 65536) / 32768;
         }
         queuedFrames += event.frames;
+        if (event.lip_sync_error && !warnedAboutLips) {
+          warnedAboutLips = true;
+          onWarning?.({ code: "lipsMissing" });
+        }
         if (event.timings_ms) onTiming?.(event.timings_ms);
-        buffered.push({ buffer, offsetFrames: event.offset_frames });
+        buffered.push({ buffer, offsetFrames: event.offset_frames, visemes: event.visemes });
         if (last || queuedFrames >= bufferFrames) flush();
       } else if (event.type === "warning") {
         onWarning?.(event.warning);

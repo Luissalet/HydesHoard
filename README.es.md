@@ -17,6 +17,12 @@ Hyde es una aplicación local de navegador para probar un doble digital por escr
 - **Evaluación de estilo a ciegas.** Abre **Ensayo de estilo** y pulsa **Iniciar ensayo demo** para comparar parejas sintéticas A/B. Puntúa muletillas, giros, ritmo, humor y registro. Puedes abstenerte en cada criterio o en toda la pareja si reconoces la autoría. Al enviar la evaluación se revela qué texto era la referencia y cuál el del doble, con el recuento de puntuaciones y abstenciones de cada criterio.
 - **Juicios de estilo para Dorian's Hoard.** Desde una ficha del reflejo, Dorian envía `compare_style_pair`: los extractos literales de la persona titular y dos respuestas por referencia. Hyde lee las dos respuestas (los elementos de Dorian y los archivos de Atlas del envío a través de la ruta de familia de Dorian), pregunta al modelo común cuál se acerca más a los extractos (`left`, `right` o `tie`, con un motivo breve), guarda el juicio como archivo JSON en el proyecto de Atlas del envío y devuelve un recibo con esa revisión exacta del archivo, la elección, el motivo y la huella del archivo. Responde `pending` al momento y trabaja en segundo plano; `family_delivery_get` devuelve el mismo recibo para la misma clave de envío, también tras un reinicio.
 
+### Sincronizar los labios
+
+En una conversación propia, activa la voz y marca **Sincronizar labios**. Si no está funcionando el motor de avatar, Hyde dibuja un retrato animado en el navegador. No requiere una foto ni otra GPU. Para ajustar también el ritmo, importa el perfil de cadencia exportado desde Dorian.
+
+Boltagon estima doce posiciones de boca a partir de los fonemas y los silencios del audio. El retrato sigue el reloj de reproducción, incluidas las pausas. Con Ditto en modo adaptativo, las marcas ayudan a elegir fotogramas de contacto labial cuando hay que saltarse imágenes. El movimiento de la foto sigue dependiendo del modelo. Si faltan marcas, la voz sigue sonando.
+
 ## Límites
 
 - Las conversaciones solo usan el archivo de demostración. Necesitan una credencial de la ficha con permiso para el público seleccionado y acceso al modelo común a través del Hub local. El interruptor de conversación empieza apagado en cada arranque. **Terceros** prepara una respuesta para ese público dentro de Hyde. Compartirla queda a cargo de la persona titular.
