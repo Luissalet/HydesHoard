@@ -1,3 +1,39 @@
+// Observe the microphone without routing it to the speakers. Manual stop remains
+// available if the room is noisy or the signal is too quiet to arm detection.
+export function finishOnPause(context, recorder, pauseMs) {
+  if (context?.state !== "running") throw new Error("pauseUnavailable");
+  const analyser = context.createAnalyser();
+  const samples = new Float32Array(analyser.fftSize);
+  const input = context.createMediaStreamSource(recorder.stream);
+  input.connect(analyser);
+  let activeMs = 0;
+  let quietMs = 0;
+  let previous = context.currentTime;
+  const timer = setInterval(() => {
+    if (recorder.state !== "recording") return;
+    const now = context.currentTime;
+    // A throttled tab cannot tell whether there was a pause between samples.
+    const elapsed = Math.min(60, (now - previous) * 1000);
+    previous = now;
+    analyser.getFloatTimeDomainData(samples);
+    let power = 0;
+    for (const sample of samples) power += sample * sample;
+    if (power / samples.length >= 0.0001) { // -40 dBFS
+      activeMs += elapsed;
+      quietMs = 0;
+    } else if (activeMs < 150) {
+      activeMs = 0; // Ignore leading silence and isolated clicks.
+    } else {
+      quietMs += elapsed;
+      if (quietMs >= pauseMs) recorder.stop();
+    }
+  }, 40);
+  recorder.addEventListener("stop", () => {
+    clearInterval(timer);
+    input.disconnect();
+  }, { once: true });
+}
+
 export async function* readEvents(response) {
   if (!response.body) throw new Error("network");
   const reader = response.body.getReader();

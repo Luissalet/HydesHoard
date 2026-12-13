@@ -362,7 +362,9 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
         return trials.undo(data.undo_token)
 
     tools = {
-        "hyde_status": (NoArguments, lambda _: status(), True, "Read the owner switch, demo setup and voice availability."),
+        "hyde_status": (NoArguments, lambda _: status(), True,
+                        "Read the owner switch, demo setup and voice availability. "
+                        "voice.dictation_pause_ms is the browser's end-of-turn pause (0 means manual)."),
         "hyde_reply": (Turn, lambda value: deliver(value, "agent"), False,
                        "Return the written reply and evidence. With speak, return a live voice link and undo token when available."),
         "hyde_voice_cancel": (VoiceCancel, lambda value: voice.cancel(value.undo_token, "agent"), False,

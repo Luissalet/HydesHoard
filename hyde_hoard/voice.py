@@ -61,6 +61,7 @@ class VoiceSettings(StrictModel):
     enabled: bool = False
     voice_profile: VoiceProfileId | Literal["own_voice"] = "default"
     acknowledge: bool = True
+    dictation_pause_ms: Literal[0, 1200, 2400] = 0
 
 
 class VoiceGrant(StrictModel):

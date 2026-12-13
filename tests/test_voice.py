@@ -98,6 +98,19 @@ def test_owner_controls_persisted_profile_and_default_text_path(voice_rig):
     assert "active_job_id" not in status
 
 
+def test_dictation_pause_is_owner_controlled_and_visible_to_agents(voice_rig):
+    client, _, _, prefs = voice_rig
+    url = "/api/voice/settings"
+    assert agent(client, "hyde_status").json()["voice"]["dictation_pause_ms"] == 0
+    assert client.put(url, headers=AGENT, json={"dictation_pause_ms": 1200}).status_code == 401
+    assert client.put(url, headers=HEADERS, json={"dictation_pause_ms": 20}).status_code == 422
+    for pause in (1200, 2400, 0):
+        client.put(url, headers=HEADERS, json={"dictation_pause_ms": pause}).raise_for_status()
+        settings(client, enabled=False).raise_for_status()
+        assert Voice(prefs).settings()["dictation_pause_ms"] == pause
+        assert agent(client, "hyde_status").json()["voice"]["dictation_pause_ms"] == pause
+
+
 def test_owner_can_import_a_grant_without_returning_the_key(voice_rig):
     client, requests, _, prefs = voice_rig
     imported = {**GRANT, "profile_id": "c" * 32, "key": "y" * 43}

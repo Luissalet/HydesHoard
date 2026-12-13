@@ -1,5 +1,5 @@
 import { createAvatarPanel, VIDEO_LEAD_MS, VIDEO_WAIT_MS } from "./avatar.js";
-import { playSpeech, readEvents } from "./voice.js";
+import { finishOnPause, playSpeech, readEvents } from "./voice.js";
 
 const $ = (id) => document.getElementById(id);
 const COPY = {
@@ -74,6 +74,8 @@ const COPY = {
     timing_recall: "Consulta de recuerdos", timing_publication: "Publicación", timing_text_ready: "Hasta el texto",
     timing_first_audio: "Hasta el primer audio", timing_first_reply_audio: "Hasta el audio de la respuesta",
     microphone: "Dictar con el micrófono", recording: "Terminar grabación", transcribing: "Transcribiendo…",
+    dictationEnd: "Fin del dictado", manualEnd: "Manual", shortPause: "Tras 1,2 s de silencio", longPause: "Tras 2,4 s de silencio",
+    pauseUnavailable: "No se puede detectar el silencio. Pulsa «Terminar grabación» cuando acabes.",
     transcription_retry: "La transcripción no ha respondido. Reintentando…",
     transcription_unavailable: "La transcripción no está disponible. Puedes dictar de nuevo o escribir.",
     microphone_unavailable: "No se ha podido acceder al micrófono. Puedes escribir el mensaje.",
@@ -161,6 +163,8 @@ const COPY = {
     timing_recall: "Memory lookup", timing_publication: "Publication", timing_text_ready: "Time to text",
     timing_first_audio: "Time to first audio", timing_first_reply_audio: "Time to reply audio",
     microphone: "Dictate with microphone", recording: "Finish recording", transcribing: "Transcribing…",
+    dictationEnd: "End dictation", manualEnd: "Manual", shortPause: "After 1.2 s of silence", longPause: "After 2.4 s of silence",
+    pauseUnavailable: "Silence detection is unavailable. Select “Finish recording” when you are done.",
     transcription_retry: "Transcription did not respond. Retrying…",
     transcription_unavailable: "Transcription is unavailable. Try dictating again or type your message.",
     microphone_unavailable: "The microphone could not be accessed. You can type your message.",
@@ -294,6 +298,7 @@ function refreshSwitch() {
   $("composer-note").textContent = tr($("audience").value === "third_party" ? "thirdNote" : "ownerNote");
   $("voice-enabled").disabled = $("voice-profile").disabled = !state.voice || state.savingVoice;
   $("voice-ack").disabled = !state.voice || state.savingVoice;
+  $("dictation-pause").disabled = !state.voice || state.savingVoice || state.dictating;
   $("voice-grant").disabled = $("save-voice-grant").disabled = $("import-voice-grant").disabled =
     !state.voice || state.savingVoice;
   $("voice-stop").hidden = !state.playback;
@@ -335,7 +340,8 @@ function refreshSwitch() {
       select.value = running ? current : (state.avatarChoice || current);
     }
   }
-  $("microphone").disabled = !state.enabled || state.sending || state.demoBusy || (state.dictating && !state.microphone);
+  $("microphone").disabled = !state.enabled || state.sending || state.demoBusy ||
+    ((state.dictating || state.savingVoice) && !state.microphone);
   $("microphone").setAttribute("aria-pressed", String(Boolean(state.microphone)));
   $("microphone").textContent = tr(state.microphone ? "recording" : "microphone");
   renderDemoSetup();
@@ -426,6 +432,7 @@ function renderVoiceSettings() {
   if (!state.voice) return;
   $("voice-enabled").checked = state.voice.enabled;
   $("voice-ack").checked = state.voice.acknowledge;
+  $("dictation-pause").value = String(state.voice.dictation_pause_ms ?? 0);
   $("voice-profile").value = state.voice.voice_profile === "default" ? "default" : "own_voice";
 }
 
@@ -551,6 +558,7 @@ async function saveVoiceSettings() {
   try {
     const saved = await api("/api/voice/settings", "PUT", {
       enabled, voice_profile: selected === current ? state.voice.voice_profile : selected, acknowledge: $("voice-ack").checked,
+      dictation_pause_ms: Number($("dictation-pause").value),
     });
     state.voice = { ...state.voice, ...saved };
     notice("voice-status");
@@ -634,7 +642,8 @@ async function toggleMicrophone() {
   }
   if (!state.enabled || state.dictating || state.sending) return;
   stopVoice();
-  if (state.voice?.enabled) unlockAudio();
+  const pauseMs = state.voice?.dictation_pause_ms;
+  if (state.voice?.enabled || pauseMs) unlockAudio();
   state.dictating = true;
   refreshSwitch();
   let stream;
@@ -674,6 +683,10 @@ async function toggleMicrophone() {
     recorder.start();
     state.microphone = recorder;
     notice("voice-status");
+    if (pauseMs) {
+      try { finishOnPause(audioContext, recorder, pauseMs); }
+      catch { notice("voice-status", "pauseUnavailable", true); }
+    }
     refreshSwitch();
   } catch {
     stream?.getTracks().forEach((track) => track.stop());
@@ -898,6 +911,7 @@ $("audience").addEventListener("change", () => {
 $("voice-enabled").addEventListener("change", saveVoiceSettings);
 $("voice-profile").addEventListener("change", saveVoiceSettings);
 $("voice-ack").addEventListener("change", saveVoiceSettings);
+$("dictation-pause").addEventListener("change", saveVoiceSettings);
 $("save-voice-grant").addEventListener("click", saveVoiceGrant);
 // The grant file exported from Boltagon goes through the same checks as a pasted one, without showing the key.
 $("import-voice-grant").addEventListener("click", () => $("voice-grant-file").click());

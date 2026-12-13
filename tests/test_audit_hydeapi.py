@@ -65,6 +65,57 @@ def open_chat(page, *, voice=False, reply_route, refresh_route=None):
     expect(page.locator("#send")).to_be_enabled()
 
 
+def test_dictation_waits_for_activity_and_a_complete_pause(page):
+    sent = []
+
+    def reply(route):
+        sent.append(route.request.post_data_json["message"])
+        route.fulfill(json=REPLY)
+
+    open_chat(page, reply_route=reply)
+    page.route("**/api/voice/settings", lambda route: route.fulfill(json=route.request.post_data_json))
+    page.route("**/api/voice/transcribe?*", lambda route: route.fulfill(json={"text": "Frase completa"}))
+    # Real MediaRecorder and Web Audio. Only the microphone input is synthetic.
+    page.evaluate("""() => {
+      navigator.mediaDevices.getUserMedia = async () => {
+        const ctx = new AudioContext();
+        await ctx.resume();
+        const destination = ctx.createMediaStreamDestination();
+        window.track = destination.stream.getAudioTracks()[0];
+        window.tone = delay => {
+          const osc = ctx.createOscillator();
+          osc.connect(destination);
+          osc.start(ctx.currentTime + delay);
+          osc.stop(ctx.currentTime + delay + 0.45);
+        };
+        return destination.stream;
+      };
+    }""")
+    pause = page.locator("#dictation-pause")
+    mic = page.locator("#microphone")
+    expect(pause).to_have_value("0")
+    pause.select_option("1200")
+    mic.click()
+    expect(mic).to_have_attribute("aria-pressed", "true")
+    page.wait_for_timeout(1450)
+    expect(mic).to_be_enabled()
+    assert page.evaluate("track.readyState") == "live"
+    page.evaluate("tone(0); tone(1.1)")
+    page.wait_for_timeout(1950)
+    assert page.evaluate("track.readyState") == "live"
+    expect(page.locator("#turns")).to_contain_text(REPLY["text"])
+    assert sent == ["Frase completa"]
+    assert page.evaluate("track.readyState") == "ended"
+    # The manual stop is still usable even without activity. Preserve an existing draft.
+    page.locator("#message").fill("Borrador")
+    mic.click()
+    expect(mic).to_have_attribute("aria-pressed", "true")
+    page.wait_for_timeout(200)
+    mic.click()
+    expect(page.locator("#message")).to_have_value("Borrador Frase completa")
+    assert sent == ["Frase completa"]
+
+
 def submit(page, text="Solicitud sintética"):
     page.locator("#message").fill(text)
     page.locator("#send").click()

@@ -86,6 +86,14 @@
                 <option value="own_voice" data-copy="voiceOwn"></option>
               </select>
             </label>
+            <label class="voice-profile">
+              <span data-copy="dictationEnd"></span>
+              <select id="dictation-pause" disabled>
+                <option value="0" data-copy="manualEnd"></option>
+                <option value="1200" data-copy="shortPause"></option>
+                <option value="2400" data-copy="longPause"></option>
+              </select>
+            </label>
             <button id="voice-stop" class="quiet" data-copy="voiceStop" type="button" hidden></button>
           </div>
           <details class="voice-setup">
