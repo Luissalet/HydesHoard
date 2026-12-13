@@ -38,8 +38,9 @@ class Cadence(StrictModel):
             breaks = [m.start() for m in re.finditer(r"(?<=[,;])\s+(?=\S)", text)]
         if not breaks:
             return text
-        expected = round(len(text.split()) * (self.pause_count / self.words))
-        count = min(8, len(breaks), max(1, expected))
+        # Round half up, without forcing a pause in every short reply.
+        expected = (len(text.split()) * self.pause_count + self.words // 2) // self.words
+        count = min(8, len(breaks), expected)
         marker = f" [[pause:{pause_ms}ms]]"
         count = min(count, (20_000 - len(text)) // len(marker))
         # Work backwards so insertions do not move the remaining boundaries.

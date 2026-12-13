@@ -62,10 +62,18 @@ def test_invalid_profile_does_not_replace_previous_timing(voice_rig):
     assert Voice(prefs).settings()["cadence"] == PROFILE_DATA
 
 
+def test_sparse_pauses_and_half_up_rounding():
+    sparse = Cadence(**{**PROFILE_DATA, "words": 500})
+    assert sparse.spoken_text("Hola. Buenos días.") == "Hola. Buenos días."
+    regular = Cadence(**PROFILE_DATA)
+    assert regular.spoken_text("Hola. ¿Cómo estás hoy?") == "Hola. ¿Cómo estás hoy?"
+    assert regular.spoken_text("Hola. ¿Cómo estás esta tarde?") == "Hola. [[pause:650ms]] ¿Cómo estás esta tarde?"
+
+
 def test_limits_and_pause_placement():
     cadence = Cadence(**{**PROFILE_DATA, "words_per_minute": 267.4, "median_pause_seconds": 1.976})
     assert cadence.playback() == {"speed": 1.35, "pause_ms": 1500}
-    assert cadence.spoken_text("1. Hola, mundo.") == "1. Hola, [[pause:1500ms]] mundo."
+    assert cadence.spoken_text("1. Hola, ¿cómo estás hoy?") == "1. Hola, [[pause:1500ms]] ¿cómo estás hoy?"
     assert cadence.spoken_text("Una. Dos. " * 100).count("[[pause:1500ms]]") == 8
     assert len(cadence.spoken_text("Una. " * 4000)) == 20_000
     marked = "Una. [[pause:250ms]] Dos."
