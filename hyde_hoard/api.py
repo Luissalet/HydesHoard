@@ -18,6 +18,7 @@ from pydantic import Field, ValidationError
 from . import DEFAULT_PORT, SERVICE, __version__, display_name, manifest_path
 from .avatar import AvatarLink
 from .avatar_engine import AvatarEngine, MisconfiguredEngine
+from .cadence import Cadence
 from .clients import DorianTools
 from .conversation import Audit, Conversation, TurnTiming
 from .demo import style_demo
@@ -295,6 +296,14 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
     def voice_profile(grant: VoiceGrant):
         return voice.import_grant(grant)
 
+    @app.put("/api/voice/cadence", dependencies=[Depends(owner)])
+    def import_cadence(data: Cadence):
+        return voice.save(VoiceSettings(cadence=data))
+
+    @app.delete("/api/voice/cadence", dependencies=[Depends(owner)])
+    def clear_cadence():
+        return voice.save(VoiceSettings(cadence=None))
+
     @app.post("/api/voice/transcribe", dependencies=[Depends(owner)])
     async def voice_transcribe(request: Request, lang: Language = Query("es")):
         if not conversation.status()["enabled"]:
@@ -364,9 +373,11 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
     tools = {
         "hyde_status": (NoArguments, lambda _: status(), True,
                         "Read the owner switch, demo setup and voice availability. "
-                        "voice.dictation_pause_ms is the browser's end-of-turn pause (0 means manual)."),
+                        "voice.dictation_pause_ms is the browser's end-of-turn pause (0 means manual). "
+                        "voice.cadence_playback reports the owner's reply speed and pause_ms, or null."),
         "hyde_reply": (Turn, lambda value: deliver(value, "agent"), False,
-                       "Return the written reply and evidence. With speak, return a live voice link and undo token when available."),
+                       "Return the written reply and evidence. With speak, use the saved cadence and return "
+                       "a live voice link and undo token when available."),
         "hyde_voice_cancel": (VoiceCancel, lambda value: voice.cancel(value.undo_token, "agent"), False,
                               "Cancel a voice job with its undo token."),
         "hyde_trial_demo": (DemoTrial, trial_demo, False, "Open a blind style comparison with synthetic pairs."),

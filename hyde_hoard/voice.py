@@ -20,6 +20,7 @@ from pydantic import Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from .avatar import AvatarSession
+from .cadence import Cadence
 from .clients import local_url
 from .conversation import AUDIO_POLICY, COPY, TurnTiming
 from .errors import DomainError
@@ -62,6 +63,7 @@ class VoiceSettings(StrictModel):
     voice_profile: VoiceProfileId | Literal["own_voice"] = "default"
     acknowledge: bool = True
     dictation_pause_ms: Literal[0, 1200, 2400] = 0
+    cadence: Cadence | None = None
 
 
 class VoiceGrant(StrictModel):
@@ -132,7 +134,8 @@ class Voice:
         except ValidationError:
             settings = VoiceSettings()
         grant = self._grant()
-        return {**settings.model_dump(), "profiles": ["default", grant.profile_id] if grant else ["default"]}
+        return {**settings.model_dump(), "profiles": ["default", grant.profile_id] if grant else ["default"],
+                "cadence_playback": settings.cadence.playback() if settings.cadence else None}
 
     def save(self, settings: VoiceSettings) -> dict:
         with self._lock:
@@ -217,6 +220,12 @@ class Voice:
 
         body = {"version": "cyrano.voice/v0", "text": text, "voice": "default",
                 "lang": "es-ES" if turn.lang == "es" else "en", "wait": False}
+        if settings["cadence"] and not lead:
+            cadence = Cadence.model_validate(settings["cadence"])
+            body["speed"] = settings["cadence_playback"]["speed"]
+            disclosure = COPY[turn.lang]["double"] + "\n\n"
+            prefix = disclosure if turn.audience == "third_party" and text.startswith(disclosure) else ""
+            body["text"] = prefix + cadence.spoken_text(text[len(prefix):])
         try:
             if grant:
                 response = self._request("POST", "/api/voice/speak",

@@ -67,6 +67,10 @@ const COPY = {
     voice_grant_file_invalid: "El archivo no contiene una concesión válida para Hyde.",
     voice_grant_file_too_large: "El archivo supera el límite de 64 KiB.",
     voice_grant_saved: "Perfil guardado. Puedes elegirlo en el selector de voz.",
+    importCadence: "Importar cadencia de Dorian…", removeCadence: "Quitar cadencia",
+    noCadence: "Cadencia natural de la voz", cadenceRate: "palabras/min", cadencePause: "Pausa",
+    cadence_invalid: "Elige un archivo JSON de cadencia exportado por Dorian.",
+    cadence_removed: "Se ha restablecido la cadencia natural de la voz.",
     voiceAck: "Avisarme mientras prepara una respuesta", voice_disclosure: "Soy un doble digital.",
     voice_acknowledgement: "Un momento.", turnTimings: "Tiempos del turno",
     timing_persona: "Lectura de la ficha",
@@ -156,6 +160,10 @@ const COPY = {
     voice_grant_file_invalid: "The file does not contain a valid grant for Hyde.",
     voice_grant_file_too_large: "The file exceeds the 64 KiB limit.",
     voice_grant_saved: "Profile saved. You can select it in the voice profile list.",
+    importCadence: "Import cadence from Dorian…", removeCadence: "Remove cadence",
+    noCadence: "Natural voice timing", cadenceRate: "words/min", cadencePause: "Pause",
+    cadence_invalid: "Choose a cadence JSON file exported by Dorian.",
+    cadence_removed: "Natural voice timing restored.",
     voiceAck: "Acknowledge while preparing a reply", voice_disclosure: "You are speaking with a digital replica.",
     voice_acknowledgement: "One moment.", turnTimings: "Turn timings",
     timing_persona: "Persona sheet lookup",
@@ -299,6 +307,7 @@ function refreshSwitch() {
   $("voice-enabled").disabled = $("voice-profile").disabled = !state.voice || state.savingVoice;
   $("voice-ack").disabled = !state.voice || state.savingVoice;
   $("dictation-pause").disabled = !state.voice || state.savingVoice || state.dictating;
+  $("import-cadence").disabled = $("remove-cadence").disabled = !state.voice || state.savingVoice;
   $("voice-grant").disabled = $("save-voice-grant").disabled = $("import-voice-grant").disabled =
     !state.voice || state.savingVoice;
   $("voice-stop").hidden = !state.playback;
@@ -433,6 +442,12 @@ function renderVoiceSettings() {
   $("voice-enabled").checked = state.voice.enabled;
   $("voice-ack").checked = state.voice.acknowledge;
   $("dictation-pause").value = String(state.voice.dictation_pause_ms ?? 0);
+  const { cadence, cadence_playback: playback } = state.voice;
+  $("remove-cadence").hidden = !cadence;
+  $("cadence-summary").textContent = cadence && playback
+    ? [`${cadence.words_per_minute.toLocaleString(state.lang)} ${tr("cadenceRate")}`,
+       `${playback.speed.toLocaleString(state.lang)}×`, `${tr("cadencePause")} ${playback.pause_ms} ms`].join(" · ")
+    : tr("noCadence");
   $("voice-profile").value = state.voice.voice_profile === "default" ? "default" : "own_voice";
 }
 
@@ -564,6 +579,30 @@ async function saveVoiceSettings() {
     notice("voice-status");
   } catch (error) { notice("voice-status", error.message, true); }
   finally {
+    state.savingVoice = false;
+    renderVoiceSettings();
+    refreshSwitch();
+  }
+}
+
+async function changeCadence(file) {
+  if (!state.voice || state.savingVoice) return;
+  state.savingVoice = true;
+  refreshSwitch();
+  try {
+    let data;
+    if (file) {
+      if (file.size > 65536) throw new Error("voice_grant_file_too_large");
+      try { data = JSON.parse(await file.text()); }
+      catch { throw new Error("cadence_invalid"); }
+      if (data?.version !== "hoard.cadence/v1") throw new Error("cadence_invalid");
+    }
+    const saved = await api("/api/voice/cadence", file ? "PUT" : "DELETE", data);
+    state.voice = { ...state.voice, ...saved };
+    notice("voice-status", file ? "" : "cadence_removed");
+  } catch (error) {
+    notice("voice-status", error.message === "invalid_fields" ? "cadence_invalid" : error.message, true);
+  } finally {
     state.savingVoice = false;
     renderVoiceSettings();
     refreshSwitch();
@@ -912,6 +951,13 @@ $("voice-enabled").addEventListener("change", saveVoiceSettings);
 $("voice-profile").addEventListener("change", saveVoiceSettings);
 $("voice-ack").addEventListener("change", saveVoiceSettings);
 $("dictation-pause").addEventListener("change", saveVoiceSettings);
+$("import-cadence").addEventListener("click", () => $("cadence-file").click());
+$("cadence-file").addEventListener("change", (event) => {
+  const [file] = event.target.files;
+  event.target.value = "";
+  if (file) void changeCadence(file);
+});
+$("remove-cadence").addEventListener("click", () => changeCadence());
 $("save-voice-grant").addEventListener("click", saveVoiceGrant);
 // The grant file exported from Boltagon goes through the same checks as a pasted one, without showing the key.
 $("import-voice-grant").addEventListener("click", () => $("voice-grant-file").click());

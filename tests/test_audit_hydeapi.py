@@ -116,6 +116,34 @@ def test_dictation_waits_for_activity_and_a_complete_pause(page):
     assert sent == ["Frase completa"]
 
 
+def test_import_and_remove_speech_cadence(page):
+    open_chat(page, reply_route=lambda route: route.abort())
+    sample = {"version": "hoard.cadence/v1", "words_per_minute": 180.0, "median_pause_seconds": 0.65,
+              "pause_count": 1, "words": 10}
+    methods = []
+
+    def update(route):
+        methods.append(route.request.method)
+        if route.request.method == "PUT":
+            assert route.request.post_data_json == sample
+            return route.fulfill(json={"cadence": sample, "cadence_playback": {"speed": 1.2, "pause_ms": 650}})
+        route.fulfill(json={"cadence": None, "cadence_playback": None})
+
+    page.route("**/api/voice/cadence", update)
+    page.get_by_text("Configurar perfil de voz", exact=True).click()
+    with page.expect_file_chooser() as picker:
+        page.locator("#import-cadence").click()
+    picker.value.set_files({"name": "timing.json", "mimeType": "application/json", "buffer": json.dumps(sample).encode()})
+    expect(page.locator("#cadence-summary")).to_contain_text("1,2× · Pausa 650 ms")
+    page.locator("#cadence-file").set_input_files({"name": "bad.json", "mimeType": "application/json", "buffer": b"{}"})
+    expect(page.locator("#voice-status")).to_contain_text("Elige un archivo")
+    page.locator("#lang").select_option("en")
+    expect(page.locator("#cadence-summary")).to_contain_text("1.2× · Pause 650 ms")
+    page.get_by_role("button", name="Remove cadence").click()
+    expect(page.locator("#cadence-summary")).to_have_text("Natural voice timing")
+    assert methods == ["PUT", "DELETE"]
+
+
 def submit(page, text="Solicitud sintética"):
     page.locator("#message").fill(text)
     page.locator("#send").click()
