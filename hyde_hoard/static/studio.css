@@ -32,7 +32,7 @@
 .st-progress { border-block: var(--rim); padding-block: .9rem; margin-block: 1.4rem; gap: .4rem 1.35rem; font-size: .9rem; }
 .st-progress span { color: var(--hoard-text-muted); }
 .st-progress .st-covered { color: var(--hoard-accent-strong); }
-.st-library { grid-template-columns: minmax(13rem, 2fr) minmax(0, 3fr); align-items: start; }
+.st-library { grid-template-columns: clamp(13rem, 24vw, 17rem) minmax(0, 1fr); align-items: start; }
 #st-list { max-height: 36rem; overflow: auto; }
 #st-list button { width: 100%; text-align: start; padding: .9rem; border: 0; border-bottom: var(--rim); border-radius: 0; background: transparent; }
 #st-list button:hover { background: var(--hoard-surface); }
@@ -46,6 +46,18 @@
 #st-review textarea { width: 100%; min-height: 5rem; resize: vertical; }
 #st-dictation { border-bottom: var(--rim); padding-bottom: .6rem; overflow-wrap: anywhere; }
 #st-dictation p { margin: .55rem 0; }
+.st-compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.st-compare > div { display: grid; grid-row: span 2; grid-template-rows: subgrid; row-gap: 0; min-width: 0; }
+.st-field-head { display: flex; justify-content: space-between; gap: .4rem; align-items: baseline; margin-bottom: .45rem; }
+.st-field-head label { font-weight: 600; }
+.st-field-head small { font-size: .8rem; }
+#st-review .st-compare textarea { display: block; min-height: 10rem; font: inherit; line-height: 1.55; padding: .8rem; }
+#st-heard { color: var(--hoard-text-muted); }
+#st-transcript { background: var(--hoard-elevated); border-color: var(--hoard-accent); }
+#st-editState { color: var(--hoard-accent-strong); }
+#st-scriptReview, #st-quiet { margin-block: .85rem; }
+#st-scriptReview summary { cursor: pointer; color: var(--hoard-accent-strong); }
+#st-scriptReview p { white-space: pre-wrap; }
 #st-terms, #st-accuracy, #st-rates { margin-block: .6rem; }
 #st-diff, #st-repeat { color: var(--hoard-accent-strong); }
 #st-terms label { cursor: pointer; }
@@ -59,4 +71,8 @@
   .st-controls select { padding-inline: .35rem; }
   .nav { gap: .35rem .65rem; }
   .nav button { font-size: .88rem; }
+}
+@media (max-width: 580px) {
+  .st-compare { grid-template-columns: minmax(0,1fr); }
+  #st-review .st-compare textarea { min-height: 8rem; height: 8rem; }
 }

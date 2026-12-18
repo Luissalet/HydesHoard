@@ -86,19 +86,35 @@ export function mountStudio(root, lang, api, sync) {
         <video id="st-replay" playsinline controls preload="metadata"></video>
         <p id="st-detail"></p>
         <div id="st-dictation">
-          <h3>${t("Prueba de dictado","Dictation test")}</h3>
-          <strong>${t("Boltagon entendió","Boltagon heard")}</strong>
-          <p id="st-heard"></p>
+          <h3>${t("Corregir dictado","Correct dictation")}</h3>
+          <div class="st-compare">
+            <div>
+              <div class="st-field-head"><label for="st-heard">${t("Original de Boltagon","Boltagon original")}</label>
+                <small class="muted">${t("Solo lectura","Read only")}</small></div>
+              <textarea id="st-heard" readonly rows="6" spellcheck="false"></textarea>
+            </div>
+            <div>
+              <div class="st-field-head"><label for="st-transcript">${t("Tu corrección","Your correction")}</label>
+                <small id="st-editState" role="status"></small></div>
+              <textarea id="st-transcript" rows="6" maxlength="1000" placeholder="${t("Escribe lo que dijiste","Enter what you said")}"></textarea>
+            </div>
+          </div>
+          <details id="st-scriptReview" hidden>
+            <summary>${t("Consultar guion de lectura","View reading script")}</summary>
+            <p id="st-scriptText"></p>
+            <p id="st-scriptScore" class="muted"></p>
+            <button type="button" id="st-useScript">${t("Copiar guion a mi corrección","Copy script to my correction")}</button>
+          </details>
           <div id="st-quiet" hidden>
             <button type="button" id="st-boost">${t("Probar el audio completo con más volumen","Try the full recording with more volume")}</button>
             <p class="muted" id="st-candidate"></p>
             <button type="button" id="st-copyCandidate" hidden>${t("Copiar al campo para revisar","Copy to field for review")}</button>
           </div>
-          <label>${t("Lo que dijiste exactamente","Your exact words")}<textarea id="st-transcript" rows="2" maxlength="1000"></textarea></label>
           <p id="st-score" class="muted"></p>
           <p id="st-diff"></p>
           <div class="st-buttons">
-            <button type="button" class="primary" id="st-check">${t("Confirmar transcripción","Confirm transcript")}</button>
+            <button type="button" class="primary" id="st-check">${t("Guardar corrección","Save correction")}</button>
+            <button type="button" id="st-resetText">${t("Recuperar original","Restore original")}</button>
             <button type="button" id="st-retest">${t("Repetir con el mismo audio","Retest same audio")}</button>
           </div>
           <div id="st-suggestions" hidden>
@@ -360,29 +376,48 @@ export function mountStudio(root, lang, api, sync) {
     if (audioURL) URL.revokeObjectURL(audioURL);
     audioURL = null;
   }
-  const score = data => data.errors + t(" errores en "," errors in ") + data.words +
-    t(" palabras · Tasa de error "," words · Word error rate ") + data.wer.toLocaleString(lang) + "%";
+  const score = data => data.errors + (data.errors === 1 ? t(" error en "," error in ") : t(" errores en "," errors in ")) +
+    data.words + (data.words === 1 ? t(" palabra"," word") : t(" palabras"," words")) +
+    t(" · Tasa de error "," · Word error rate ") + data.wer.toLocaleString(lang) + "%";
   const diff = data => data.changes.map(c => (c.heard || "∅")+" → "+(c.expected || "∅")).join("  ·  ");
+  const drafts = new Map();
+  function updateCorrection(row) {
+    const value = $("transcript").value, check = row.dictation;
+    const dirty = value !== (check?.reference ?? $("heard").value);
+    if (dirty) drafts.set(row.id, value);
+    else drafts.delete(row.id);
+    $("editState").textContent = dirty ? t("Sin guardar","Unsaved") : check ? t("Guardada","Saved") : t("Editable","Editable");
+    $("resetText").disabled = !$("heard").value || value === $("heard").value;
+    $("check").disabled = !value.trim() || (!!check && !dirty);
+    $("retest").disabled = !check || dirty;
+    $("score").textContent = dirty ? t("Guarda la corrección para calcular los errores.","Save the correction to calculate errors.") :
+      check ? score(check.original) : t("Escucha la toma y corrige la copia. Si ya es exacta, guárdala tal cual.",
+      "Listen and edit the copy. If it is already accurate, save it unchanged.");
+    $("diff").textContent = !dirty && check ? diff(check.original) : "";
+    $("suggestions").hidden = dirty || !$("terms").childElementCount;
+    $("repeat").hidden = dirty;
+  }
   function showDictation(row) {
     $("dictation").hidden = row.mode === "face";
     $("quiet").hidden = row.issue !== "no_speech" && row.heard !== "";
     $("candidate").textContent = "";
     $("copyCandidate").hidden = true;
-    const check = row.dictation, first = check?.original || row.preview, last = check?.repeat;
-    $("heard").textContent = row.heard ?? (row.prepared ? "" : row.transcript);
-    if (!$("heard").textContent) $("heard").textContent = row.heard === "" || row.issue === "no_speech" ? t("Sin voz reconocida","No speech detected") :
-      t("Se transcribirá de nuevo al confirmar.","Audio will be transcribed again on confirmation.");
-    $("transcript").value = check?.reference || row.script || row.transcript;
-    $("score").textContent = check ? score(first) : row.script ?
-      t("Comprueba el guion con el audio. ","Compare the script to the recording. ")+(first ? score(first) : "") :
-      t("Escucha la toma y corrige el texto. Se ignoran signos y mayúsculas.","Listen and correct the text. Punctuation and case are ignored.");
-    $("diff").textContent = first ? diff(first) : "";
-    $("check").disabled = !$("transcript").value.trim();
-    $("retest").disabled = !check;
+    const check = row.dictation, last = check?.repeat;
+    $("heard").value = row.heard ?? (row.prepared ? "" : row.transcript);
+    $("heard").placeholder = row.heard === "" || row.issue === "no_speech" ? t("Sin voz reconocida","No speech detected") :
+      t("Se transcribirá de nuevo al guardar.","Audio will be transcribed again when saving.");
+    $("transcript").value = drafts.get(row.id) ?? check?.reference ?? $("heard").value;
+    for (const field of [$("heard"), $("transcript")]) {
+      field.lang = row.lang;
+      field.scrollTop = 0;
+    }
+    $("scriptReview").hidden = !row.script;
+    $("scriptReview").open = false;
+    $("scriptText").textContent = row.script || "";
+    $("scriptScore").textContent = row.preview ? score(row.preview)+" · "+diff(row.preview) : "";
     $("repeat").textContent = last ? (last.hints ? t("Con vocabulario","With vocabulary") : t("Sin vocabulario","Without vocabulary"))+
       " · "+score(last)+" · "+(last.text || t("Sin voz reconocida","No speech detected"))+" "+diff(last) : "";
     const terms = [...new Set((check?.original.changes || []).map(c=>c.expected).filter(s=>s && s.length<=128))];
-    $("suggestions").hidden = !terms.length;
     $("add").disabled = true;
     $("terms").replaceChildren(...terms.map(term=>{
       const label=document.createElement("label"), box=document.createElement("input");
@@ -392,6 +427,7 @@ export function mountStudio(root, lang, api, sync) {
       label.append(box, " "+term);
       return label;
     }));
+    updateCorrection(row);
   }
   function show(row) {
     selected = row;
@@ -550,21 +586,20 @@ export function mountStudio(root, lang, api, sync) {
     if (closed) return;
     $("candidate").textContent = t("Propuesta sin verificar · ","Unverified suggestion · ")+result.text;
     $("copyCandidate").hidden = false;
-    $("copyCandidate").onclick = () => {
-      $("transcript").value = result.text;
-      $("transcript").oninput();
-      $("transcript").focus();
-    };
+    $("copyCandidate").onclick = () => replaceCorrection(result.text);
   });
-  $("transcript").oninput = () => {
-    $("check").disabled = !$("transcript").value.trim();
-    $("retest").disabled = $("suggestions").hidden = true;
-    $("score").textContent = t("Confirma el texto corregido para calcular los errores.","Confirm the edited text to calculate errors.");
-    $("diff").textContent = $("repeat").textContent = "";
-  };
+  $("transcript").oninput = () => updateCorrection(selected);
+  function replaceCorrection(value) {
+    $("transcript").value = value;
+    updateCorrection(selected);
+    $("transcript").focus();
+  }
+  $("resetText").onclick = () => replaceCorrection($("heard").value);
+  $("useScript").onclick = () => replaceCorrection(selected.script);
   function dictation(path,method,body,notice) {
     return operation(async()=>{
       const data = await api(url+"/dictation"+path,method,body);
+      if (!path) drafts.delete(body.id);
       if (!closed) {
         renderLibrary(data,selected?.id);
         inform(notice);
@@ -572,12 +607,12 @@ export function mountStudio(root, lang, api, sync) {
     });
   }
   $("check").onclick = ()=>dictation("","PUT",{id:selected.id,reference:$("transcript").value},
-    t("Transcripción revisada. Se conserva el reconocimiento inicial.","Transcript checked. Initial recognition is preserved."));
+    t("Corrección guardada. Se conserva el original de Boltagon.","Correction saved. The original recognition is preserved."));
   $("retest").onclick = ()=>dictation("/retest","POST",{id:selected.id},t("Prueba repetida.","Retest completed."));
   $("vocab").onchange = ()=>dictation("/vocabulary","PUT",{enabled:$("vocab").checked},t("Preferencia actualizada.","Preference updated."));
   $("add").onclick = ()=>dictation("/terms","POST",{id:selected.id,terms:[...$("terms").querySelectorAll("input:checked")].map(b=>b.value)},
     t("Vocabulario actualizado. Repite la prueba para comprobar el resultado.","Vocabulary updated. Retest to check the result."));
-    $("answer").oninput = $("topic").onchange = () => {
+  $("answer").oninput = $("topic").onchange = () => {
     $("verified").checked = false;
     $("propose").disabled = true;
   };
@@ -608,6 +643,7 @@ export function mountStudio(root, lang, api, sync) {
     if (confirm(t("¿Borrar la toma y su perfil de voz? Las fichas de Dorian se conservan.","Delete this take and its voice profile? Dorian cards are kept."))) {
       operation(async()=>{
         const data = await api(url+"/takes/"+selected.id,"DELETE");
+        drafts.delete(selected.id);
         if (selected.idle) await sync();
         if (!closed) { renderLibrary(data); resetGuide(false); }
       });

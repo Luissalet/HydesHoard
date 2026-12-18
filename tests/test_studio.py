@@ -427,10 +427,24 @@ def test_camera_call_in_browser(tmp_path):
             page.click("#nav-studio")
             page.wait_for_selector("#st-list button")
             assert page.locator("#st-list button").count() == 1
+            left, right = page.locator("#st-heard"), page.locator("#st-transcript")
+            assert not left.is_editable() and right.is_editable()
+            assert left.input_value() == right.input_value() == "The telescope."
+            a, b = left.bounding_box(), right.bounding_box()
+            assert a["x"] + a["width"] < b["x"] and abs(a["y"] - b["y"]) <= 1
+            page.set_viewport_size({"width":765, "height":820})
+            assert abs(left.bounding_box()["y"] - right.bounding_box()["y"]) <= 1
+            page.set_viewport_size({"width":1280, "height":820})
+            right.fill("Temporary edit")
+            assert left.input_value() == "The telescope."
+            page.click("#st-resetText")
+            assert right.input_value() == left.input_value()
             page.fill("#st-transcript", "The telescope moves.")
             page.click("#st-check")
             page.wait_for_selector("#st-terms input")
             assert "33,3%" in page.inner_text("#st-score")
+            assert "1 error en 3 palabras" in page.inner_text("#st-score")
+            assert right.input_value() == "The telescope moves." and left.input_value() == "The telescope."
             assert not page.locator("#st-terms input").is_checked()
             page.click("#st-retest")
             page.wait_for_selector("#st-repeat:not(:empty)")
@@ -454,7 +468,13 @@ def test_camera_call_in_browser(tmp_path):
             page.wait_for_selector("#st-propose", state="hidden")
             assert "Propuesta enviada" in page.inner_text("#st-note")
             assert "2 tomas revisadas" in page.inner_text("#st-accuracy")
+            right.fill("A draft")
+            page.locator("#st-list button").nth(1).click()
+            assert right.input_value() == "The telescope moves." and left.input_value() == "The telescope."
+            page.locator("#st-list button").first.click()
+            assert right.input_value() == "A draft" and left.input_value() == "The telescope."
             page.set_viewport_size({"width":390, "height":820})
+            assert left.bounding_box()["y"] < right.bounding_box()["y"]
             assert page.evaluate("document.body.scrollWidth <= innerWidth")
             assert not errors
             browser.close()

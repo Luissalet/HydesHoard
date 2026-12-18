@@ -31,7 +31,7 @@ On Windows, `HYDE_AVATAR_CPU_LIMIT` restricts the GPU avatar worker to the speci
 
 ### Test dictation with Boltagon
 
-Under **My takes**, play a spoken recording. **Dictation test** preserves the original recognition. Readings start with the script as a provisional reference. Enter what you actually said and click **Confirm transcript**. Proposing a checked answer to Dorian also supplies a reference when the take has none.
+Under **My takes**, play a spoken recording. In **Correct dictation**, **Boltagon original** preserves the recognition. **Your correction** starts with an editable copy of the same words. Enter what you actually said and click **Save correction**. If the original is accurate, save it unchanged. **Restore original** copies the initial recognition back into the editor. For readings, you can also view and copy the script. Proposing a checked answer to Dorian supplies a reference when the take has none.
 
 Word error rate divides the minimum number of substitutions, omissions and insertions by the reference word count. Scoring ignores case and punctuation and keeps accents. Arrows show recognition and correction, with ∅ for a missing word. Language totals count reviewed takes only. **Retest same audio** compares the first and most recent recognition on the same WAV. Paired totals count only repeated takes.
 

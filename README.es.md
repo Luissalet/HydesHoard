@@ -31,7 +31,7 @@ En Windows, `HYDE_AVATAR_CPU_LIMIT` limita el proceso auxiliar del avatar con GP
 
 ### Medir el dictado con Boltagon
 
-En **Mis tomas**, escucha una grabación con voz. **Prueba de dictado** conserva lo que entendió Boltagon. Si era una lectura, parte del guion como referencia provisional. Escribe exactamente lo que dijiste y pulsa **Confirmar transcripción**. Al proponer una respuesta revisada a Dorian, su texto también sirve de referencia si todavía no has confirmado una para esa toma.
+En **Mis tomas**, escucha una grabación con voz. En **Corregir dictado**, **Original de Boltagon** conserva lo que reconoció el motor. **Tu corrección** empieza con una copia editable del mismo texto. Escribe lo que dijiste y pulsa **Guardar corrección**. Si ya era exacto, puedes guardarlo sin cambios. **Recuperar original** vuelve a copiar el reconocimiento inicial al editor. En las lecturas también puedes consultar y copiar el guion. Al proponer una respuesta revisada a Dorian, su texto sirve de referencia si todavía no has guardado una para esa toma.
 
 La tasa de error por palabra es el número mínimo de sustituciones, omisiones y palabras añadidas dividido entre las palabras de referencia. Se ignoran signos y mayúsculas y se conservan las tildes. Las flechas muestran el reconocimiento y la corrección. El símbolo ∅ representa una ausencia. Los porcentajes por idioma cuentan solo tomas revisadas. **Repetir con el mismo audio** compara el primer reconocimiento con el último intento sobre el mismo WAV. El resumen de repeticiones solo cuenta las tomas probadas de nuevo.
 
