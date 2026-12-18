@@ -481,6 +481,13 @@ def test_camera_call_in_browser(tmp_path):
             page.wait_for_selector("#st-propose", state="hidden")
             assert "Propuesta enviada" in page.inner_text("#st-note")
             assert "2 tomas revisadas" in page.inner_text("#st-accuracy")
+            # A Dorian approval alone is not consent to train on that answer.
+            assert page.locator("#st-include").is_hidden()
+            assert page.inner_text("#st-check") == "Confirmar texto literal"
+            assert page.locator("#st-check").is_enabled()
+            page.click("#st-check")
+            page.wait_for_selector("#st-include:checked")
+            assert page.locator("#st-check").is_disabled()
             right.fill("A draft")
             page.locator("#st-list button").nth(1).click()
             assert right.input_value() == "The telescope moves." and left.input_value() == "The telescope."

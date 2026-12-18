@@ -393,7 +393,10 @@ export function mountStudio(root, lang, api, sync) {
     else drafts.delete(row.id);
     $("editState").textContent = dirty ? t("Sin guardar","Unsaved") : check ? t("Guardada","Saved") : t("Editable","Editable");
     $("resetText").disabled = !$("heard").value || value === $("heard").value;
-    $("check").disabled = !value.trim() || (!!check && !dirty);
+    const needsConfirmation = check && !dirty && library.learning?.configured && row.training === undefined;
+    $("check").disabled = !value.trim() || (!!check && !dirty && !needsConfirmation);
+    $("check").textContent = needsConfirmation ? t("Confirmar texto literal","Confirm verbatim text") :
+      t("Guardar corrección","Save correction");
     $("retest").disabled = !check || dirty;
     $("score").textContent = dirty ? t("Guarda la corrección para calcular los errores.","Save the correction to calculate errors.") :
       check ? score(check.original) : t("Escucha la toma y corrige la copia. Si ya es exacta, guárdala tal cual.",
