@@ -72,6 +72,7 @@ class AvatarEngine:
         return cls(data_dir, python, os.environ.get("HYDE_AVATAR_ENGINE", "numbered").strip() or "numbered",
                    reference=os.environ.get("HYDE_AVATAR_REFERENCE") or None,
                    gpu=os.environ.get("HYDE_AVATAR_GPU") or None,
+                   startup_timeout=360 if os.environ.get("HYDE_AVATAR_CPU_LIMIT") else 180,
                    engine_root=os.environ.get("HYDE_AVATAR_ENGINE_ROOT") or None,
                    tuning={name: os.environ[f"HYDE_AVATAR_{name}"].strip() for name in TUNING_NAMES
                            if os.environ.get(f"HYDE_AVATAR_{name}", "").strip()})
@@ -123,6 +124,8 @@ class AvatarEngine:
             if self.gpu:
                 env.update({"CUDA_VISIBLE_DEVICES": self.gpu, "CUDA_DEVICE_ORDER": "PCI_BUS_ID",
                             "AVATAR_REQUIRE_GPU": "1"})
+                if limit := os.environ.get("HYDE_AVATAR_CPU_LIMIT"):
+                    env["AVATAR_CPU_LIMIT"] = limit
             if self.engine_root:
                 env["AVATAR_ENGINE_ROOT"] = str(self.engine_root)
             env.update({f"AVATAR_{name}": value for name, value in self.tuning.items()})

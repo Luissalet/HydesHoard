@@ -95,6 +95,7 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
     conversation = Conversation(dorian or DorianTools(None), model, Audit(data_dir / "audit.sqlite3"))
     voice = voice if voice is not None else Voice(data_dir / "voice-settings.json")
     studio = Studio(data_dir, voice, avatar_engine, model)
+    app.state.studio = studio
     demo_setup = demo_setup if demo_setup is not None else DemoSetup(data_dir, None)
     trials = Trials()
     family.configure("hyde", str(data_dir), token_file=str(app_token_file))

@@ -25,6 +25,10 @@ Con **Seguir grabando por turnos**, la guía espera una pausa de 1,8 segundos de
 
 En **Mis tomas**, revisa el vídeo y el texto. Para probar una voz propia, confirma que es tu grabación y escucha la misma frase con ambas voces. Solo se activa la que elijas. Puedes restaurar la voz inicial. La adaptación opcional del ritmo usa la mediana de palabras por minuto de las tomas válidas del idioma de la respuesta. Tiene prioridad la cadencia importada. El motor local de avatar admite un fotograma o dos segundos de un gesto como referencia. Después de cambiarla, enciende el avatar en Conversación. Para combinar gestos en reposo, añade las tomas que prefieras. De cada emoción se usa una según la luz y el contraste. Estos ajustes adaptan las referencias y la reproducción sin entrenar los pesos del modelo. Las tomas no pasan al archivo de recuerdos.
 
+En **Entrevista con Dorian** habla con naturalidad. La guía combina la cobertura de temas del archivo personal local con las tomas recientes. Si Dorian está apagado, propone preguntas locales. En **Mis tomas**, revisa el texto de la ficha y el tema, confirma que son tus palabras y pulsa **Proponer a Dorian**. Abre Dorian desde el Hub si está apagado. Solo la respuesta revisada, el tema y una referencia de procedencia se guardan como ficha privada pendiente de revisión en el archivo personal. La pregunta, el vídeo y el audio quedan fuera. Borrar la toma en Hyde conserva la ficha de Dorian. Conversación sigue usando la ficha de demostración.
+
+En Windows, `HYDE_AVATAR_CPU_LIMIT` limita el proceso auxiliar del avatar con GPU al número indicado de procesadores lógicos disponibles y reduce su prioridad. Con este ajuste el arranque admite hasta seis minutos.
+
 ### Sincronizar los labios
 
 En una conversación propia, activa la voz y marca **Sincronizar labios**. Si no está funcionando el motor de avatar, Hyde dibuja un retrato animado en el navegador. No requiere una foto ni otra GPU. Para ajustar también el ritmo, importa el perfil de cadencia exportado desde Dorian.

@@ -25,6 +25,10 @@ Continuous mode advances on 1.8 seconds of silence after speech or a manual fini
 
 Review the recording and transcript under **My takes**. Confirm that you recorded your own voice to audition it against the current voice. Choose a tested reference or restore the original. Optional adaptive pacing uses the median words per minute of usable takes in the reply language. Imported cadence takes precedence. The managed avatar accepts a still or two seconds of silent motion. Start it again in Chat after changing the reference. Add gestures to the idle loop to combine one approved sample per emotion based on lighting and contrast. This adapts playback and references without training model weights. Recordings stay separate from the memory archive.
 
+Use **Dorian interview** to answer in your own words. Prompts combine coverage from the local personal archive with recent takes. Offline prompts are available when Dorian is closed. Under **My takes**, review the card text and topic, confirm these are your words and click **Propose to Dorian**. Start Dorian from the Hub if needed. The personal archive receives a private card for review containing your checked answer, topic and source reference. The question, video and audio stay in Hyde. Deleting a take leaves its card in Dorian. Chat still uses the demo persona.
+
+On Windows, `HYDE_AVATAR_CPU_LIMIT` restricts the GPU avatar worker to the specified number of available logical processors and lowers its priority. With this setting, startup allows up to six minutes.
+
 ### Sync lips
 
 In an owner conversation, enable voice and select **Sync lips**. When the avatar engine is idle, Hyde draws a moving portrait in the browser without a photo or an additional GPU. Import a cadence profile from Dorian to adjust speech rhythm as well.

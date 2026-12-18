@@ -3,6 +3,7 @@
 import base64
 from array import array
 from collections import Counter
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from io import BytesIO
 import json
@@ -11,8 +12,9 @@ import re
 import shutil
 from statistics import median
 import subprocess
-from threading import RLock
+from threading import RLock, Semaphore
 from typing import Literal
+from urllib.parse import unquote
 from uuid import uuid4
 import wave
 
@@ -25,11 +27,13 @@ from .avatar_engine import AvatarEngine
 from .errors import DomainError
 from .hoard_link.atomic import read_json, write_bytes_atomic
 from .models import StrictModel, Language
+from .personal_interview import PersonalInterview, Topic
 from .rehearsal import FollowUp, Guide, MOODS, Mood, Mode, suggest
 from .voice import Voice, VoiceGrant, VoiceSettings
 
 ID = re.compile("[a-f0-9]{32}")
 MAX_CAPTURE = 20 * 1024 * 1024
+MEDIA_SLOT = Semaphore(1)
 TEST_TEXT = {"es": "Hola, hoy tenemos tiempo para hablar. ¿Qué te apetece hacer?",
              "en": "Hi, we have time to talk today. What would you like to do?"}
 
@@ -62,19 +66,46 @@ class VoiceTest(Take):
     transcript: str = Field(min_length=1, max_length=1000)
 
 
+class Proposal(Take):
+    verbatim: Literal[True]
+    topic: Topic
+    text: str = Field(min_length=1, max_length=1000)
+
+
 def private(path: Path, value) -> None:
     data = value if isinstance(value, bytes) else json.dumps(value, ensure_ascii=False).encode()
     write_bytes_atomic(path, data, mode=0o600)
 
 
+@contextmanager
+def restore_on_error(*paths):
+    previous = {}
+    try:
+        for path in paths:
+            previous[path] = path.read_bytes() if path.is_file() else None
+        yield
+    except Exception as exc:
+        for path, saved in previous.items():
+            if saved is None:
+                path.unlink(missing_ok=True)
+            elif not path.exists() or path.read_bytes() != saved:
+                write_bytes_atomic(path, saved, mode=0o600)
+        if isinstance(exc, OSError):
+            raise DomainError("studio_storage", 503) from None
+        raise
+
+
 def convert(blob: bytes, *options: str) -> bytes:
     """Read only the browser's WebM stream, with no files, playlists or network inputs."""
     try:
-        process = subprocess.run(
-            ["ffmpeg", "-nostdin", "-v", "error", "-threads", "2", "-filter_threads", "1",
-             "-protocol_whitelist", "pipe", "-f", "webm", "-i", "pipe:0", *options, "pipe:1"],
-            input=blob, capture_output=True, timeout=40, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        with MEDIA_SLOT:
+            process = subprocess.run(
+                ["ffmpeg", "-nostdin", "-v", "error", "-threads", "2", "-filter_threads", "1",
+                 "-protocol_whitelist", "pipe", "-f", "webm", "-i", "pipe:0", *options, "-threads", "2", "pipe:1"],
+                input=blob, capture_output=True, timeout=40,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+                | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0),
+            )
     except FileNotFoundError:
         raise DomainError("studio_ffmpeg", 503) from None
     except (OSError, subprocess.TimeoutExpired):
@@ -120,7 +151,7 @@ def visual(blob: bytes, second: float, motion: bool) -> bytes:
     crop = "crop=min(iw\\,ih):min(iw\\,ih),scale=640:640,setsar=1"
     if motion:
         return convert(blob, "-an", "-ss", str(second), "-t", "2", "-vf", crop + ",fps=25",
-                       "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                       "-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p",
                        "-movflags", "frag_keyframe+empty_moov", "-f", "mp4")
     return convert(blob, "-an", "-ss", str(second), "-vf", crop, "-frames:v", "1",
                    "-q:v", "2", "-f", "mjpeg")
@@ -153,6 +184,7 @@ class Studio:
     def __init__(self, data_dir: Path, voice: Voice, engine, model):
         self.root = data_dir / "studio"
         self.voice, self.model = voice, model
+        self.interview = PersonalInterview()
         self.engine = engine if isinstance(engine, AvatarEngine) and engine.primary != "numbered" else None
         self.original = self.engine.reference if self.engine else None
         self.lock = RLock()
@@ -179,8 +211,9 @@ class Studio:
 
     def adapt(self, enabled):
         with self.lock:
-            self.selection["adapt"] = enabled
-            private(self.root / "selection.json", self.selection)
+            selection = {**self.selection, "adapt": enabled}
+            private(self.root / "selection.json", selection)
+            self.selection = selection
             self.update_pace()
             return self.status(owner=True)
 
@@ -258,8 +291,45 @@ class Studio:
 
     def guide(self, request: Guide):
         previous = getattr(request, "previous", None)
-        last = self.get(previous) if previous and request.mode == "call" else None
-        return suggest(request, self.rows(), self.model, last if last and last["mode"] == "call" else None)
+        last = self.get(previous) if previous and request.mode in ("call", "profile") else None
+        if last and (last["mode"] != request.mode or last["lang"] != request.lang):
+            last = None
+        if request.mode == "profile" and last and last.get("follow_up"):
+            last = None  # One follow-up before moving on to a different topic.
+        rows = self.rows()
+        result = suggest(request, rows, self.model, last)
+        if request.mode == "profile" and isinstance(request, FollowUp) and not result["follow_up"]:
+            result.update(self.interview.question(request.lang, rows, request.skip))
+        if request.mode == "profile":
+            result["mood"] = "neutral"
+        return result
+
+    def propose(self, data: Proposal):
+        with self.lock:
+            row = self.get(data.id)
+            if row["mode"] != "profile" or not data.text.strip():
+                raise DomainError("studio_interview_only", 422)
+            if row.get("proposal"):
+                return self.status(owner=True)
+            if row.get("sending"):
+                raise DomainError("studio_dorian_check", 409)
+            path = self.path(data.id, ".take.json")
+            row["sending"] = True
+            private(path, row)
+            try:
+                receipt = self.interview.propose(data.id, data.topic, data.text.strip(), row["lang"])
+            except DomainError as exc:
+                if exc.code != "studio_dorian_check":
+                    row.pop("sending")
+                    private(path, row)
+                raise
+            row.pop("sending")
+            row["proposal"] = {"id": receipt, "topic": data.topic, "text": data.text.strip()}
+            try:
+                private(path, row)
+            except OSError:
+                raise DomainError("studio_dorian_check", 503) from None
+            return self.status(owner=True)
 
     def upstream(self, path, body):
         response = self.voice._request("POST", "/api/voice/" + path, json=body, timeout=65)
@@ -270,13 +340,21 @@ class Studio:
         except ValueError:
             raise DomainError("voice_unavailable", 503) from None
 
-    def capture(self, blob, mode, mood, lang):
+    def capture(self, blob, mode, mood, lang, topic=None, question="", follow_up=False):
+        if mode == "profile" and (not topic or not 1 <= len(question.strip()) <= 260):
+            raise DomainError("invalid_fields", 422)
         if not blob.startswith(b"\x1aE\xdf\xa3"):
             raise DomainError("studio_media", 422)
+        if mode == "face":
+            # The gesture library is silent even if a different client supplied audio.
+            blob = convert(blob, "-map", "0:v:0", "-map_metadata", "-1", "-an", "-t", "25",
+                           "-c:v", "copy", "-f", "webm")
         score, second, light = picture_stats(blob)
         key = uuid4().hex
         row = dict(id=key, mode=mode, mood=mood, lang=lang, created=datetime.now(timezone.utc).isoformat(),
                    image_score=score, light=light, at=second, transcript="", voice_score=None, tested=False)
+        if mode == "profile":
+            row.update(topic=topic, question=question, follow_up=follow_up)
         if mode == "face":
             raw = convert(blob, "-an", "-t", "25", "-vf", "fps=10,scale=1:1", "-pix_fmt", "gray", "-f", "rawvideo")
             row["seconds"] = len(raw)/10
@@ -349,9 +427,16 @@ class Studio:
                                 "purpose": "private voice rehearsal and playback in Hyde"},
                 })
                 grant = next(g for g in saved["grants"] if g["app_id"] == "hyde")
-                private(secret, {"grant": grant, "undo_token": saved["undo_token"]})
-                row["prepared"] = True
-                private(self.path(key, ".take.json"), row)
+                try:
+                    private(secret, {"grant": grant, "undo_token": saved["undo_token"]})
+                    row["prepared"] = True
+                    private(self.path(key, ".take.json"), row)
+                except OSError:
+                    deleted = self.upstream("profiles/delete", {
+                        "profile_id": grant["profile_id"], "undo_token": saved["undo_token"]})
+                    if deleted.get("deleted"):
+                        secret.unlink(missing_ok=True)
+                    raise DomainError("studio_storage", 503) from None
                 self.update_pace()
             audio = self.speech(TEST_TEXT[row["lang"]], row["lang"], self.profile(key))
             row["tested"] = True
@@ -362,8 +447,9 @@ class Studio:
         with self.lock:
             row = self.get(data.id) if data.id else None
             selection = self.active()
+            settings = self.root / "selection.json"
             if data.channel == "voice":
-                with self.voice._lock:
+                with self.voice._lock, restore_on_error(self.voice.studio_file, self.voice.settings_file, settings):
                     old = self.voice.settings()
                     if row:
                         if not row["tested"]:
@@ -377,6 +463,7 @@ class Studio:
                     elif selection.pop("voice", None):
                         self.voice.studio_file.unlink(missing_ok=True)
                         self.voice.save(VoiceSettings(**selection.pop("previous")))
+                    private(settings, selection)
             else:
                 if not self.engine:
                     raise DomainError("studio_engine", 409)
@@ -390,13 +477,16 @@ class Studio:
                     choice = {"id": data.id, "channel": data.channel, "at": at}
                     target = self.visual_path(choice)
                     blob = self.path(data.id, ".webm").read_bytes()
-                    private(target, visual(blob, at, motion))
+                    reference = visual(blob, at, motion)
                     selection["image"] = choice
                 else:
                     selection.pop("image", None)
-                self.engine.stop()
-                self.engine.reference = str(target) if target else None
-            private(self.root / "selection.json", selection)
+                with restore_on_error(settings, *([target] if row else [])):
+                    if row:
+                        private(target, reference)
+                    private(settings, selection)
+                    self.engine.stop()
+                    self.engine.reference = str(target) if target else None
             self.selection = selection
             return self.status(owner=True)
 
@@ -437,13 +527,19 @@ def register_studio(app, owner, studio: Studio):
         return Response(studio.speech(data.text, data.lang), media_type="audio/wav")
 
     @routes.post("/takes")
-    async def record(request: Request, mode: Mode, mood: Mood, lang: Language):
+    async def record(request: Request, mode: Mode, mood: Mood, lang: Language, topic: Topic | None = None,
+                     follow_up: bool = False):
         buf = bytearray()
         async for part in request.stream():
             if len(buf) + len(part) > MAX_CAPTURE:
                 raise DomainError("recording_too_large", 413)
             buf.extend(part)
-        return await run_in_threadpool(studio.capture, bytes(buf), mode, mood, lang)
+        question = unquote(request.headers.get("X-Interview-Prompt", ""))
+        return await run_in_threadpool(studio.capture, bytes(buf), mode, mood, lang, topic, question, follow_up)
+
+    @routes.post("/dorian")
+    def propose(data: Proposal):
+        return studio.propose(data)
 
     @routes.get("/takes/{key}")
     def replay(key: str):

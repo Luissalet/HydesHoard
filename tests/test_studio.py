@@ -16,6 +16,8 @@ from hyde_hoard.api import create_app
 from hyde_hoard.avatar_engine import AvatarEngine
 from hyde_hoard.voice import Voice
 from hyde_hoard.studio import Studio
+from hyde_hoard.personal_interview import PersonalInterview
+from hyde_hoard import studio as studio_module
 
 PORT = 18291
 BASE = f"http://127.0.0.1:{PORT}"
@@ -55,13 +57,43 @@ def transport(request):
 def make_app(tmp_path):
     voice = Voice(tmp_path / "voice-settings.json", "http://127.0.0.1:1", transport=httpx.MockTransport(transport))
     engine = AvatarEngine(tmp_path, sys.executable, __file__, reference="original.jpg")
-    return create_app(tmp_path, port=PORT, token="studio-test", voice=voice, avatar_engine=engine, model=Interview())
+    app = create_app(tmp_path, port=PORT, token="studio-test", voice=voice, avatar_engine=engine, model=Interview())
+    app.state.studio.interview = PersonalInterview(httpx.MockTransport(archive))
+    return app
+
+
+def archive(request):
+    assert request.headers["X-Hoard-Space"] == "personal" and "Authorization" not in request.headers
+    if request.url.path == "/api/session":
+        return httpx.Response(200, json={"service": "dorian", "mode": "local"},
+                              headers={"Set-Cookie": "hoard_session=synthetic; Path=/"})
+    assert "hoard_session=synthetic" in request.headers["Cookie"]
+    if request.url.path == "/api/reflection/interview":
+        if request.method == "POST":
+            return httpx.Response(200, json={"ok": True})
+        return httpx.Response(200, json={"kind": "criterion", "question": "What changed your mind?", "coverage": {}})
+    assert request.url.path == "/api/reflection/cards"
+    return httpx.Response(200, json={"state": "proposed", "id": "test-card"})
 
 
 def connect(app):
     client = TestClient(app, base_url=BASE, client=("127.0.0.1", 5001))
     client.get("/api/session").raise_for_status()
     return client
+
+
+def test_cpu_limit_for_gpu_worker(tmp_path, monkeypatch):
+    monkeypatch.setenv("HYDE_AVATAR_PYTHON", sys.executable)
+    monkeypatch.setenv("HYDE_AVATAR_ENGINE", __file__)
+    monkeypatch.setenv("HYDE_AVATAR_GPU", "GPU-test")
+    monkeypatch.setenv("HYDE_AVATAR_CPU_LIMIT", "2")
+    engine = AvatarEngine.from_env(tmp_path)
+    assert engine._environment()["AVATAR_CPU_LIMIT"] == "2"
+    assert engine._environment()["CUDA_VISIBLE_DEVICES"] == "GPU-test"
+    assert engine._environment()["AVATAR_REQUIRE_GPU"] == "1"
+    assert engine.startup_timeout == 360
+    engine.engine = "numbered"
+    assert "AVATAR_CPU_LIMIT" not in engine._environment()
 
 
 def test_studio_scope_and_guide(tmp_path):
@@ -125,10 +157,113 @@ def test_rehearsal_private_voice_rollback_and_persistence(tmp_path, clip):
     assert not list((tmp_path / "studio").glob(key+"*"))
 
 
+def test_dorian_owner_interview(tmp_path, clip):
+    pending = []
+
+    def track(request):
+        if request.url.path.endswith("/cards"):
+            pending.append(json.loads(request.content))
+        return archive(request)
+
+    app = make_app(tmp_path)
+    app.state.studio.interview = PersonalInterview(httpx.MockTransport(track))
+    client = connect(app)
+    start = {"mode": "profile", "lang": "en"}
+    guide = client.post("/api/studio/guide", headers=OWNER, json=start).raise_for_status().json()
+    assert guide["connected"] and guide["topic"] == "criterion"
+    agent = client.post("/api/agent/call", headers=AGENT, json={"name": "hyde_studio_guide", "arguments": start})
+    assert agent.status_code == 200 and "connected" not in agent.json()
+    path = "/api/studio/takes?mode=profile&mood=neutral&lang=en&topic=criterion"
+    row = client.post(path, headers={**OWNER, "X-Interview-Prompt": guide["text"]}, content=clip).raise_for_status().json()
+    follow = client.post("/api/studio/guide", headers=OWNER, json={**start, "previous": row["id"]}).json()
+    assert follow["follow_up"] and follow["topic"] == "criterion"
+    second = client.post(path+"&follow_up=true", headers={**OWNER, "X-Interview-Prompt": follow["text"]},
+                         content=clip).raise_for_status().json()
+    next_q = client.post("/api/studio/guide", headers=OWNER, json={**start, "previous": second["id"]}).json()
+    assert next_q["topic"] != "criterion" and not next_q["follow_up"]
+    body = {"id": row["id"], "topic": "memory", "text": "My words only."}
+    endpoint = "/api/studio/dorian"
+    assert client.post(endpoint, headers=OWNER, json=body).status_code == 422
+    body["verbatim"] = True
+    assert client.post(endpoint, headers=AGENT, json=body).status_code == 401
+    other = save(client, clip, "read")
+    assert client.post(endpoint, headers=OWNER, json={**body, "id": other["id"]}).status_code == 422
+    assert not pending
+    for _ in range(2):
+        client.post(endpoint, headers=OWNER, json=body).raise_for_status()
+    assert len(pending) == 1 and pending[0]["text"] == body["text"] and pending[0]["audiences"] == []
+    assert pending[0]["kind"] == "memory" and guide["text"] not in str(pending)
+    assert "transcript" not in pending[0] and "audio" not in pending[0]
+    assert app.state.studio.get(row["id"])["transcript"] == "The telescope."
+    assert app.state.studio.get(row["id"])["proposal"]["id"] == "test-card"
+
+
+def test_reference_failure_rollback(tmp_path, clip, monkeypatch):
+    client = connect(make_app(tmp_path))
+    keys = [save(client, clip, "call")["id"] for _ in range(2)]
+    for key in keys:
+        client.post("/api/studio/audition", headers=OWNER, json={
+            "id": key, "transcript": "The telescope.", "own_voice": True}).raise_for_status()
+    original = studio_module.private
+
+    def full(path, value):
+        if path.name == "selection.json":
+            raise OSError("disk full")
+        original(path, value)
+
+    monkeypatch.setattr(studio_module, "private", full)
+    assert choose(client, "voice", keys[0]).status_code == 503
+    assert choose(client, "portrait", keys[0]).status_code == 503
+    assert not (tmp_path / "studio" / (keys[0]+".jpg")).exists()
+    client = connect(make_app(tmp_path))
+    assert client.get("/api/session").json()["voice"]["profiles"] == ["default"]
+    monkeypatch.setattr(studio_module, "private", original)
+    choose(client, "voice", keys[0]).raise_for_status()
+    choose(client, "portrait", keys[0]).raise_for_status()
+    monkeypatch.setattr(studio_module, "private", full)
+    for channel in ("voice", "portrait"):
+        for key in (keys[1], None):
+            assert choose(client, channel, key).status_code == 503
+            client = connect(make_app(tmp_path))
+            active = client.get("/api/studio").json()["active"]
+            assert active["voice"] == active["image"]["id"] == keys[0]
+            assert client.get("/api/session").json()["voice"]["voice_profile"] == "own_voice"
+            assert client.delete("/api/studio/takes/"+keys[0], headers=OWNER).status_code == 409
+
+
+def test_lost_grant_is_revoked(tmp_path, clip, monkeypatch):
+    calls = []
+    original = studio_module.private
+    upstream = transport
+
+    def track(request):
+        calls.append(request.url.path)
+        return upstream(request)
+
+    def full(path, value):
+        if path.name.endswith(".grant.json"):
+            raise OSError("disk full")
+        original(path, value)
+
+    monkeypatch.setattr(sys.modules[__name__], "transport", track)
+    client = connect(make_app(tmp_path))
+    row = save(client, clip, "call")
+    monkeypatch.setattr(studio_module, "private", full)
+    assert client.post("/api/studio/audition", headers=OWNER, json={
+        "id": row["id"], "transcript": row["transcript"], "own_voice": True}).status_code == 503
+    assert calls[-1].endswith("/profiles/delete")
+
+
 def test_motion_reference_restore(tmp_path, clip):
     app = make_app(tmp_path)
     client = connect(app)
     key = save(client, clip, "face")["id"]
+    # The input has a tone. The saved original itself must also be silent.
+    replay = client.get("/api/studio/takes/"+key).raise_for_status().content
+    probe = subprocess.run(
+        ["ffmpeg", "-v", "error", "-f", "webm", "-i", "pipe:0", "-map", "0:a", "-f", "null", "-"],
+        input=replay, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    assert probe.returncode != 0 and b"matches no streams" in probe.stderr
     assert client.put("/api/studio/idle", headers=OWNER, json={"id": key, "enabled": True}).json()["idle"] == 1
     loop = Studio(tmp_path, Voice(tmp_path / "voice.json"), None, None).idle()
     assert 8 <= len(loop["frames"]) <= 150 and loop["frames"][0].startswith("/9j/")
@@ -197,6 +332,24 @@ def test_camera_call_in_browser(tmp_path):
             page.click("#nav-studio")
             page.wait_for_selector("#st-list button")
             assert page.locator("#st-list button").count() == 1
+            page.select_option("#st-mode", "profile")
+            page.wait_for_function("document.querySelector('#st-text').textContent === 'What changed your mind?'")
+            page.uncheck("#st-auto")
+            page.click("#st-start")
+            page.wait_for_function("document.querySelector('#st-start').textContent === 'Empezar a grabar'")
+            page.click("#st-start")
+            page.wait_for_selector("#st-badge.st-live")
+            page.wait_for_timeout(1600)
+            page.click("#st-finish")
+            page.wait_for_selector("#st-dorian:visible")
+            assert page.locator("#st-propose").is_disabled()
+            page.check("#st-verified")
+            page.fill("#st-answer", "A different example.")
+            assert page.locator("#st-propose").is_disabled()
+            page.check("#st-verified")
+            page.click("#st-propose")
+            page.wait_for_selector("#st-propose", state="hidden")
+            assert "Propuesta enviada" in page.inner_text("#st-note")
             page.set_viewport_size({"width":390, "height":820})
             assert page.evaluate("document.body.scrollWidth <= innerWidth")
             assert not errors

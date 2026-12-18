@@ -612,6 +612,23 @@ def _watch_parent(pid: int) -> None:
     os._exit(0)
 
 
+def limit_cpu() -> None:
+    """Keep the Windows interpreter launched by the venv redirector within the selected CPU budget."""
+    limit = os.environ.get("AVATAR_CPU_LIMIT", "")
+    if os.name != "nt" or not limit.isdecimal() or not 1 <= int(limit) <= 64:
+        return
+    import ctypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    process = ctypes.c_void_p(-1)
+    mask, system = ctypes.c_size_t(), ctypes.c_size_t()
+    kernel.SetPriorityClass(process, 0x4000)  # BELOW_NORMAL_PRIORITY_CLASS
+    if kernel.GetProcessAffinityMask(process, ctypes.byref(mask), ctypes.byref(system)):
+        bits = [1 << i for i in range(mask.value.bit_length()) if mask.value & (1 << i)]
+        if len(bits) > int(limit):
+            kernel.SetProcessAffinityMask(process, ctypes.c_size_t(sum(bits[-int(limit):])))
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Local avatar frame worker for Hyde.")
     parser.add_argument("--port", type=int, required=True)
@@ -620,6 +637,7 @@ def main(argv=None) -> int:
     parser.add_argument("--reference", default=None)
     parser.add_argument("--parent-pid", type=int, default=None)
     args = parser.parse_args(argv)
+    limit_cpu()
     token = args.token_file.read_text(encoding="utf-8-sig").strip()
     engine_class = load_engine(args.engine)
     if args.parent_pid:
