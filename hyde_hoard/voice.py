@@ -105,6 +105,8 @@ class Voice:
                  grant_file: Path | None = None, transport: httpx.MockTransport | None = None):
         self.settings_file = settings_file
         self.imported_grant_file = settings_file.with_name("voice-profile-grant.json")
+        self.studio_file: Path | None = None
+        self.studio_speed: dict[str, float] = {}
         self.grant_file = grant_file
         self.transport = transport
         self._lock = RLock()
@@ -121,7 +123,7 @@ class Voice:
                    grant_file=Path(grant) if grant else None)
 
     def _grant(self) -> VoiceGrant | None:
-        for file in (self.imported_grant_file, self.grant_file):
+        for file in (self.studio_file, self.imported_grant_file, self.grant_file):
             if file is None:
                 continue
             try:
@@ -157,6 +159,8 @@ class Voice:
         with self._lock:
             try:
                 write_bytes_atomic(self.imported_grant_file, grant.model_dump_json().encode("utf-8") + b"\n", mode=0o600)
+                if self.studio_file:
+                    self.studio_file.unlink(missing_ok=True)
             except OSError:
                 raise DomainError("voice_settings_failed", 503) from None
             return self.settings()
@@ -235,6 +239,8 @@ class Voice:
             disclosure = COPY[turn.lang]["double"] + "\n\n"
             prefix = disclosure if turn.audience == "third_party" and text.startswith(disclosure) else ""
             body["text"] = prefix + cadence.spoken_text(text[len(prefix):])
+        elif grant and not lead and turn.audience == "owner" and turn.lang in self.studio_speed:
+            body["speed"] = self.studio_speed[turn.lang]
         try:
             if grant:
                 response = self._request("POST", "/api/voice/speak",

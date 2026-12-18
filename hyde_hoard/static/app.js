@@ -4,6 +4,7 @@ import { finishOnPause, playSpeech, readEvents } from "./voice.js";
 const $ = (id) => document.getElementById(id);
 const COPY = {
   es: {
+    studio: "Estudio", studioError: "No se ha podido abrir el estudio.",
     avatarTitle: "Avatar", avatarWaiting: "Esperando vídeo",
     avatarStart: "Encender avatar", avatarStop: "Apagar avatar", avatar_stopped: "Motor apagado",
     avatar_starting: "Arrancando motor…", avatar_running: "Motor listo", avatar_failed: "El motor no arrancó",
@@ -98,6 +99,7 @@ const COPY = {
     voice_disabled: "La lectura en voz alta está apagada.",
   },
   en: {
+    studio: "Studio", studioError: "Could not open the studio.",
     avatarTitle: "Avatar", avatarWaiting: "Waiting for video",
     avatarStart: "Start avatar", avatarStop: "Stop avatar", avatar_stopped: "Engine off",
     avatar_starting: "Starting engine…", avatar_running: "Engine ready", avatar_failed: "The engine did not start",
@@ -299,6 +301,7 @@ function replyNode(reply, prompt) {
 }
 
 function refreshSwitch() {
+  $("nav-studio").disabled = !state.sessionReady || state.dictating || state.sending || state.avatarBusy;
   $("state-label").textContent = tr(state.enabled ? "enabled" : "disabled");
   $("state-label").dataset.active = state.enabled;
   $("enable").textContent = tr(state.enabled ? "disable" : "enable");
@@ -948,16 +951,51 @@ function localize() {
   }
 }
 
+let studio;
+let studioRequest = 0;
+async function showStudio() {
+  const request = ++studioRequest;
+  studio?.close();
+  stopVoice();
+  try {
+    const { mountStudio } = await import("./studio.js");
+    if (request !== studioRequest || state.panel !== "studio") return;
+    studio = mountStudio($("studio"), state.lang, api, async () => {
+      const session = await api("/api/session");
+      state.voice = session.voice;
+      clearTimeout(idleRequest?.timer);
+      idleRequest = null;
+      avatarPanel.setIdle(null);
+      engineRequest++;
+      applyAvatarSession(session.avatar);
+      renderVoiceSettings();
+    });
+  } catch {
+    $("studio").textContent = tr("studioError");
+  }
+}
+
 $("lang").value = state.lang;
-$("lang").addEventListener("change", () => { state.lang = $("lang").value; localize(); });
+$("lang").addEventListener("change", () => {
+  state.lang = $("lang").value;
+  localize();
+  if (state.panel === "studio") void showStudio();
+});
 document.querySelectorAll("[data-panel]").forEach((item) => {
   item.addEventListener("click", () => {
+    if (item.dataset.panel === "studio" && (state.dictating || state.sending || state.panel === "studio")) return;
+    if (state.panel === "studio") {
+      studioRequest++;
+      studio?.close();
+      studio = null;
+    }
     state.panel = item.dataset.panel;
-    for (const panel of ["chat", "trial", "audit"]) {
+    for (const panel of ["chat", "trial", "audit", "studio"]) {
       $(panel).hidden = panel !== state.panel;
       $("nav-" + panel).setAttribute("aria-pressed", String(panel === state.panel));
     }
     if (state.panel === "audit") readAudit();
+    if (state.panel === "studio") void showStudio();
   });
 });
 $("nav-chat").setAttribute("aria-pressed", "true");
@@ -1076,6 +1114,7 @@ $("enable").addEventListener("click", async () => {
     state.enabled = (await api("/api/enable", "PUT", { enabled: !state.enabled })).enabled;
     if (!state.enabled) {
       stopVoice();
+      studio?.stop();
       if (state.microphone?.state === "recording") state.microphone.stop();
     }
     notice("chat-status");
@@ -1183,6 +1222,10 @@ try {
   applyAvatarSession(session.avatar);
   $("demo-credential-warning").hidden = !session.demo_credential_override_missing;
   state.sessionReady = true;
+  if (location.hash === "#studio") {
+    refreshSwitch();
+    $("nav-studio").click();
+  }
   renderVoiceSettings();
   renderChat();
 } catch (error) { notice("chat-status", error.message, true); }

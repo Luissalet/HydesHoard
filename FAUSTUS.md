@@ -34,6 +34,12 @@ The table lists Hyde's own tools. If skills are installed on the app's shelf, th
 
 The audit of a delivered reply is append-only. Trial data and reveal keys live in separate in-memory state. Scores summarize each dimension's human judgments and exclude abstentions from the denominator. Older audit entries have no policy field. Synthetic style trials report ratings and abstentions.
 
+## Guided rehearsal
+
+- `hyde_studio_status` returns counts by expression, duration, available pace estimates, idle selections and media support. `hyde_studio_guide` takes optional `lang`, `mode` (call, read, dialogue, face), `mood` (neutral, joy, surprise, concern, anger, calm) and `skip`. Both are read-only. Neither exposes take IDs, transcripts, grants or media.
+- The owner opens `/#studio` and starts capture in the browser. The owner's `/api/studio` routes cover the library, guide and spoken cue, WebM upload and replay, deletion, voice audition, current voice comparison, pace, idle gestures and reference choice. Finished takes are private files in `<data_dir>/studio`. The shared model receives just the last answer text for an interview follow-up. The conversation archive, audit and persona stay separate.
+- FFmpeg reads WebM locally. The guide rotates the least covered emotions. Optional owner voice pacing uses the median measured rate per language after two eligible takes. An imported cadence takes priority. The managed avatar can use a still or a short silent clip and a composite idle loop. The owner can restore the original references and delete unused takes and their derived voice profiles. These features adapt inference without fine-tuning.
+
 ## Demo setup
 
 - Owner-only `POST /api/demo-setup` and `DELETE /api/demo-setup` prepare and undo demo access. Both require the owner cookie and `X-Hoard-Request: 1`. Hyde works with Dorian's `demo` space over loopback, forbids port 8741 and verifies that the archive is empty or contains the exact built-in synthetic examples before it changes owner settings.

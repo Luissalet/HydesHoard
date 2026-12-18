@@ -17,6 +17,14 @@ Hyde is a local browser app for trying a digital double in writing and by voice.
 - **Blind style review.** Open **Style trial** and choose **Start demo trial** to compare synthetic A/B pairs. Rate catchphrases, turns of phrase, rhythm, humour and register. You can abstain on any dimension or on a whole pair if you recognise its authorship. The reference and double slots are revealed after submission, with separate rating and abstention counts for each dimension.
 - **Style judgments for Dorian's Hoard.** From a reflection card, Dorian sends `compare_style_pair`: the owner's literal excerpts and two replies by reference. Hyde reads the two replies (Dorian's own items and the request's Atlas files through Dorian's family route), asks the common model which reply is closer to the excerpts (`left`, `right` or `tie`, with a short reason), files the judgment as a JSON file in the request's Atlas project and returns a receipt with that exact file revision, the choice, the reason and the file's digest. It answers `pending` at once and works in the background; `family_delivery_get` returns the same receipt for the same request id, also after a restart.
 
+### Voice and expression studio
+
+Open **Studio** or `/#studio` with FFmpeg on the server and a WebM recording browser. **Set up camera** opens a preview. **Start recording** starts a spoken prompt and a countdown. A red indicator marks each recording. Video call is a local rehearsal with a voice guide. It sends the last transcript to the shared model for one follow-up, falling back to local questions. Other modes offer readings, emotional dialogues and silent facial exercises.
+
+Continuous mode advances on 1.8 seconds of silence after speech or a manual finish. Turns last up to 24 seconds, gestures six seconds. **Save and leave** keeps the last turn. Leaving during recording or hiding the tab discards that unfinished take and releases the devices. Completed takes stay in local app data.
+
+Review the recording and transcript under **My takes**. Confirm that you recorded your own voice to audition it against the current voice. Choose a tested reference or restore the original. Optional adaptive pacing uses the median words per minute of usable takes in the reply language. Imported cadence takes precedence. The managed avatar accepts a still or two seconds of silent motion. Start it again in Chat after changing the reference. Add gestures to the idle loop to combine one approved sample per emotion based on lighting and contrast. This adapts playback and references without training model weights. Recordings stay separate from the memory archive.
+
 ### Sync lips
 
 In an owner conversation, enable voice and select **Sync lips**. When the avatar engine is idle, Hyde draws a moving portrait in the browser without a photo or an additional GPU. Import a cadence profile from Dorian to adjust speech rhythm as well.
@@ -62,6 +70,7 @@ The manifest registers the app as `hyde`. Its stdio MCP bridge, `mcp_server.py`,
 | MCP tool | Use |
 | --- | --- |
 | `hyde_status` | Read the owner switch, demo setup and voice availability. |
+| `hyde_studio_status` / `hyde_studio_guide` | Check aggregate rehearsal coverage and suggest a prompt without opening devices or reading recordings. |
 | `hyde_reply` | Request a written reply with references and optional live speech. The delivered text is recorded locally. |
 | `hyde_voice_cancel` | Cancel live speech with the returned undo token. |
 | `hyde_trial_demo` / `hyde_trial_create` | Open a blind packet from built-in or supplied synthetic pairs and receive its undo token. |

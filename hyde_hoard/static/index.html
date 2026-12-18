@@ -7,6 +7,7 @@
   <link rel="icon" href="/app-icon.png" type="image/png">
   <link rel="stylesheet" href="/hoard-theme.css">
   <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/studio.css">
 </head>
 <body>
   <header class="top">
@@ -25,6 +26,7 @@
   </header>
   <nav class="nav" aria-label="Secciones">
     <button id="nav-chat" type="button" data-panel="chat" data-copy="chat"></button>
+      <button id="nav-studio" type="button" data-panel="studio" data-copy="studio" aria-pressed="false" disabled></button>
     <button id="nav-trial" type="button" data-panel="trial" data-copy="trial"></button>
     <button id="nav-audit" type="button" data-panel="audit" data-copy="audit"></button>
   </nav>
@@ -140,6 +142,7 @@
       <p id="chat-status" class="notice" role="status"></p>
       <p id="voice-status" class="notice" role="status"></p>
     </section>
+    <section id="studio" aria-labelledby="studio-title" hidden></section>
     <section id="trial" aria-labelledby="trial-title" hidden>
       <div class="section-head">
         <h1 id="trial-title" data-copy="trial"></h1>

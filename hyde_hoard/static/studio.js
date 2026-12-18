@@ -1,0 +1,475 @@
+import { finishOnPause } from "./voice.js";
+
+const pause = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+const url = "/api/studio";
+const camera = '<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="5" width="13" height="14" rx="3"/><path d="M15 10l6-4v12l-6-4z"/></svg>';
+
+export function mountStudio(root, lang, api, sync) {
+  const t = (es, en) => lang === "es" ? es : en;
+  const moods = { neutral: t("Natural","Natural"), joy: t("Alegría","Joy"), surprise: t("Sorpresa","Surprise"),
+    concern: t("Preocupación","Concern"), anger: t("Enfado","Anger"), calm: t("Calma","Calm") };
+  const modes = { call: t("Videollamada","Video call"), read: t("Lectura","Reading"),
+    dialogue: t("Diálogo","Dialogue"), face: t("Gestos","Expressions") };
+  const role = { call: t("Responde a la pregunta","Answer the question"), read: t("Lee en voz alta","Read aloud"),
+    dialogue: t("Te dicen esto. ¿Qué contestas?","Your partner says this. How do you respond?"),
+    face: t("Gesto sin voz · 6 s","Silent expression · 6 s") };
+  const errors = {
+    studio_ffmpeg: t("Falta FFmpeg en el servidor de Hyde.","FFmpeg is missing on the Hyde server."),
+    studio_short: t("La toma dura menos de un segundo. Repítela.","The take is under a second. Try again."),
+    studio_media: t("No se pudo leer el vídeo WebM.","Could not read the WebM video."),
+    studio_in_use: t("Restaura la referencia anterior antes de borrar.","Restore the previous reference before deleting."),
+    studio_engine: t("Esta opción requiere el motor de avatar local.","This requires the local avatar engine."),
+    studio_check: t("Revisa el texto, el ruido y el nivel de la voz. Puedes repetir la toma.","Check the transcript, noise and voice level. You can try another take."),
+    studio_incomplete: t("La prueba de voz se cortó. Prueba otra toma.","The voice test was cut short. Try another take."),
+    voice_unavailable: t("Boltagon no ha podido generar la voz.","Boltagon could not generate speech."),
+    device: t("Comprueba los permisos de cámara y micrófono y que tu navegador admita WebM.","Check camera and microphone access and WebM support."),
+  };
+  const $ = id => root.querySelector("#st-" + id);
+  const options = obj => Object.entries(obj).map(([v, s]) => `<option value="${v}">${s}</option>`).join("");
+  root.innerHTML = `
+    <div class="section-head"><h1 id="studio-title">${t("Estudio de voz y gestos","Voice and expression studio")}</h1>
+      <span class="muted" id="st-total"></span></div>
+    <div class="st-layout">
+      <div class="st-camera">
+        <video id="st-video" muted autoplay playsinline hidden></video>
+        <div id="st-off">${camera}<p>${t("Cámara apagada","Camera off")}</p></div>
+        <span id="st-badge" hidden></span><strong id="st-clock"></strong>
+        <meter id="st-level" min="0" max="1" value="0" aria-label="${t("Micrófono","Microphone")}" hidden></meter>
+      </div>
+      <div class="st-script">
+        <div class="st-controls">
+          <label>${t("Sesión","Session")}<select id="st-mode">${options(modes)}</select></label>
+          <label>${t("Emoción","Emotion")}<select id="st-mood"><option value="">${t("Alternar","Rotate")}</option>${options(moods)}</select></label>
+        </div>
+        <div aria-live="polite">
+          <strong id="st-role"></strong><p id="st-text"></p>
+        </div>
+        <div class="st-options">
+          <label><input id="st-auto" type="checkbox" checked> ${t("Seguir grabando por turnos","Keep recording in turns")}</label>
+          <label><input id="st-say" type="checkbox" checked> ${t("Escuchar al guía","Listen to the guide")}</label>
+        </div>
+        <div class="st-buttons">
+          <button type="button" class="primary" id="st-start" disabled>${t("Preparar cámara","Set up camera")}</button>
+          <button type="button" id="st-skip">${t("Otra propuesta","Another prompt")}</button>
+          <button type="button" id="st-finish" hidden>${t("Guardar y salir","Save and leave")}</button>
+          <button type="button" id="st-stop" hidden>${t("Salir","Leave")}</button>
+        </div>
+        <p id="st-phase" role="status"></p>
+      </div>
+    </div>
+    <p id="st-privacy" class="muted"></p>
+    <p class="notice" role="alert" id="st-alert"></p>
+    <div class="st-progress" id="st-progress"></div>
+    <div class="section-head"><h2>${t("Mis tomas","My takes")}</h2><div class="st-buttons">
+      <button id="st-resetVoice" hidden>${t("Restaurar voz inicial","Restore initial voice")}</button>
+      <button id="st-resetImage" hidden>${t("Restaurar imagen inicial","Restore initial image")}</button>
+    </div></div>
+    <p class="muted">${t("Compara las tomas antes de cambiar de voz o imagen. La selección usa el nivel de la voz sobre el ruido, la luz y el contraste. No mide el parecido.","Compare takes before changing your voice or image. Suggestions use voice level above noise, lighting and contrast. They do not measure likeness.")}</p>
+    <div class="st-learning">
+      <label><input id="st-pace" type="checkbox"> ${t("Adaptar el ritmo de «Mi voz» con las próximas tomas y las guardadas","Adapt My voice speed using new and saved takes")}</label>
+      <p class="muted" id="st-rates"></p>
+    </div>
+    <div class="st-library">
+      <div id="st-list"></div>
+      <div id="st-review" hidden>
+        <video id="st-replay" playsinline controls preload="metadata"></video>
+        <p id="st-detail"></p>
+        <div id="st-voice">
+          <label>${t("Lo que has dicho","What you said")}<textarea id="st-transcript" rows="2" maxlength="1000"></textarea></label>
+          <p class="muted" id="st-testline"></p>
+          <label id="st-consent"><input type="checkbox" id="st-own"> ${t("Es mi voz y autorizo crear un perfil privado en este equipo para Hyde.","I recorded my own voice and agree to create a private profile on this device for Hyde.")}</label>
+          <div class="st-buttons">
+            <button id="st-current">${t("Escuchar voz actual","Hear current voice")}</button>
+            <button id="st-audition">${t("Probar esta voz","Test this voice")}</button>
+            <button class="primary" id="st-useVoice">${t("Usar esta voz","Use this voice")}</button>
+          </div>
+          <audio id="st-listen" controls hidden></audio>
+        </div>
+        <div id="st-visual">
+          <p>${t("Pausa el vídeo en el gesto que quieras usar. Se recorta el centro. El cambio apaga el avatar hasta que lo enciendas de nuevo en Conversación.","Pause on the expression you want to use. The centre is cropped. Switch the avatar back on in Chat after changing it.")}</p>
+          <div class="st-buttons"><button id="st-still">${t("Usar este fotograma","Use this frame")}</button>
+          <button id="st-motion">${t("Usar 2 s de gesto","Use 2 s of motion")}</button></div>
+        </div>
+        <div id="st-gestures"><button id="st-idle"></button>
+          <p class="muted">${t("Mientras escucha, el avatar alterna los gestos que elijas. De cada emoción usa la toma con mejor luz y contraste.","While listening, the avatar cycles through your picks. It uses the best lighting and contrast per emotion.")}</p></div>
+        <button id="st-delete">${t("Borrar toma y perfil","Delete take and profile")}</button>
+        <p id="st-feedback" role="status"></p>
+      </div>
+    </div>`;
+  let current, library, selected, recorder, stream, context, speech, meter, timer, audioURL;
+  let closed = false, epoch = 0, skip = 0, turn = 0, phase = "off", busy = false;
+  const active = token => !closed && token === epoch;
+  const message = err => errors[err.message] || t("No se pudo completar la operación. Vuelve a intentarlo.","Could not complete the operation. Please try again.");
+  const inform = (text="", error=false) => {
+    $("alert").textContent = text;
+    $("alert").dataset.error = String(error);
+  };
+  function renderPhase(next, text="") {
+    phase = next;
+    const off = next === "off", ready = next === "ready", recording = next === "record";
+    $("video").hidden = off;
+    $("off").hidden = !off;
+    $("badge").hidden = off;
+    $("badge").classList.toggle("st-live", recording);
+    $("badge").textContent = recording ? t("● GRABANDO","● RECORDING") : t("Sin grabar","Not recording");
+    $("clock").textContent = "";
+    $("phase").textContent = text;
+    $("start").disabled = !current || busy || !(off || ready || recording) || !library?.ffmpeg;
+    $("start").textContent = off ? t("Preparar cámara","Set up camera") : ready
+      ? t("Empezar a grabar","Start recording") : t("Terminar turno","Finish turn");
+    $("stop").hidden = off;
+    $("finish").hidden = !recording;
+    $("stop").textContent = recording ? t("Descartar y salir","Discard and leave") : t("Salir","Leave");
+    $("skip").hidden = !(off || ready);
+    $("mode").disabled = !off;
+    $("mood").disabled = $("skip").disabled = !(off || ready);
+    $("review").inert = $("list").inert = !off || busy;
+    $("pace").disabled = !off || busy;
+    $("resetVoice").disabled = $("resetImage").disabled = !off || busy;
+  }
+  function stop() {
+    epoch++;
+    clearInterval(timer);
+    cancelAnimationFrame(meter);
+    if (recorder?.state === "recording") recorder.stop();
+    recorder = null;
+    speech?.stop();
+    speech = null;
+    stream?.getTracks().forEach(track => track.stop());
+    stream = null;
+    context?.close();
+    context = null;
+    $("video").srcObject = null;
+    $("level").hidden = true;
+    renderPhase("off");
+  }
+  function privacy() {
+    const mode = $("mode").value;
+    $("privacy").textContent = t("Las tomas se guardan en este PC. Salir o cambiar de pestaña descarta el turno en curso. ",
+      "Takes are saved on this computer. Leaving or hiding this tab discards an unfinished turn. ") +
+      (mode === "face" ? t("Solo vídeo, sin micrófono.","Video only, no microphone.") :
+      t("Vídeo y voz hasta una pausa o 24 s. ","Video and voice until a pause or 24 seconds. ") +
+      (mode === "call" ? t("El modelo del Hub recibe el texto de tu última respuesta para repreguntar.",
+        "The Hub model receives your last answer as text for a follow-up.") : ""));
+  }
+  async function guide(token, previous=null) {
+    const mode = $("mode").value;
+    privacy();
+    $("start").disabled = true;
+    const prompt = await api(url+"/guide","POST",{mode, mood:$("mood").value || null, skip, lang, previous});
+    if (!active(token)) return;
+    current = prompt;
+    $("role").textContent = moods[current.mood] + " · " + role[mode];
+    $("text").textContent = current.text;
+    if (phase === "off" || phase === "ready") renderPhase(phase);
+  }
+  function resetGuide(changeMode) {
+    if (changeMode) $("auto").checked = $("mode").value === "call";
+    const token = ++epoch;
+    current = null;
+    guide(token).catch(err => { if (active(token)) inform(message(err),true); });
+  }
+  async function preview() {
+    const token = ++epoch;
+    inform();
+    $("replay").pause();
+    $("listen").pause();
+    renderPhase("opening",t("Esperando permiso…","Waiting for access…"));
+    try {
+      if (!window.MediaRecorder?.isTypeSupported("video/webm")) throw Error("device");
+      context = new AudioContext();
+      await context.resume();
+      if (!active(token)) return;
+      const tracks = await navigator.mediaDevices.getUserMedia({
+        video: {width:{ideal:1280},height:{ideal:720},frameRate:{ideal:25}},
+        audio: current.mode !== "face" && {echoCancellation:true,noiseSuppression:true},
+      });
+      if (!active(token)) { tracks.getTracks().forEach(track => track.stop()); return; }
+      stream = tracks;
+      tracks.getTracks().forEach(track => track.addEventListener("ended", () => { if (tracks === stream) stop(); }));
+      $("video").srcObject = tracks;
+      await $("video").play();
+      if (!active(token)) return;
+      if (tracks.getAudioTracks().length) {
+        const analyser = context.createAnalyser();
+        context.createMediaStreamSource(tracks).connect(analyser);
+        const samples = new Float32Array(analyser.fftSize);
+        $("level").hidden = false;
+        function level() {
+          analyser.getFloatTimeDomainData(samples);
+          $("level").value = Math.max(...samples) * 3;
+          meter = requestAnimationFrame(level);
+        }
+        level();
+      }
+      renderPhase("ready",t("Centra la cara y evita reflejos en las gafas.","Centre your face and avoid reflections on glasses."));
+    } catch {
+      if (active(token)) { stop(); inform(errors.device,true); }
+    }
+  }
+  async function sound(path, body) {
+    const response = await fetch(url+path,{method:"POST",headers:{"X-Hoard-Request":"1","Content-Type":"application/json"},
+      body:JSON.stringify(body)});
+    if (!response.ok) throw Error((await response.json()).code);
+    return response.blob();
+  }
+  async function ask(token) {
+    if (!$("say").checked) return;
+    try {
+      const file = await sound("/say",{lang,text:current.text});
+      if (!active(token)) return;
+      const audio = await context.decodeAudioData(await file.arrayBuffer());
+      if (!active(token)) return;
+      speech = context.createBufferSource();
+      speech.buffer = audio;
+      speech.connect(context.destination);
+      await new Promise(resolve => { speech.onended = resolve; speech.start(); });
+      speech = null;
+    } catch {
+      if (active(token)) inform(t("Guía sin audio. Sigue el texto en pantalla.","Guide audio unavailable. Follow the text on screen."));
+    }
+  }
+  function record(token) {
+    return new Promise((resolve,reject) => {
+      const silent = current.mode === "face", parts = [];
+      const rec = new MediaRecorder(stream,{mimeType:"video/webm",videoBitsPerSecond:2400000});
+      recorder = rec;
+      rec.ondataavailable = e => { if (e.data.size) parts.push(e.data); };
+      rec.onerror = () => reject(Error("device"));
+      rec.onstop = () => {
+        if (active(token)) clearInterval(timer);
+        resolve(new Blob(parts,{type:"video/webm"}));
+      };
+      rec.start();
+      const start = performance.now(), limit = silent ? 6 : 24;
+      renderPhase("record",t("Turno ","Turn ") + (++turn));
+      function clock() {
+        const elapsed = (performance.now()-start)/1000;
+        $("clock").textContent = Math.floor(elapsed) + " / " + limit + " s";
+        if (elapsed >= limit && rec.state === "recording") rec.stop();
+      }
+      clock();
+      timer = setInterval(clock,100);
+      if (!silent) finishOnPause(context,rec,1800);
+    });
+  }
+  async function run() {
+    const token = ++epoch;
+    turn = 0;
+    inform();
+    try {
+      while (active(token)) {
+        renderPhase("guide",t("Guía · escucha antes de responder","Guide · listen before replying"));
+        await ask(token);
+        if (!active(token)) return;
+        for (let n=2; n>0; n--) {
+          renderPhase("count",t("La grabación empieza en ","Recording starts in ") + n);
+          await pause(1000);
+          if (!active(token)) return;
+        }
+        const blob = await record(token);
+        if (!active(token)) return;
+        renderPhase("saving",t("Guardando y comprobando la toma…","Saving and checking take…"));
+        const args = new URLSearchParams({mode:current.mode,mood:current.mood,lang});
+        const r = await fetch(url+"/takes?"+args,{method:"POST",headers:{"X-Hoard-Request":"1"},body:blob});
+        const row = await r.json();
+        if (!r.ok) throw Error(row.code);
+        if (closed) return;
+        await refresh(row.id);
+        if (!active(token)) return;
+        skip = 0;
+        if (!$("auto").checked || (row.mode !== "face" && !row.transcript)) {
+          stop();
+          inform(row.transcript || row.mode === "face" ? t("Toma guardada.","Take saved.") :
+            t("Vídeo guardado sin transcripción. Puedes escribirla al revisar.","Video saved without transcript. You can enter it during review."));
+          resetGuide(false);
+          return;
+        }
+        renderPhase("guide",t("Toma guardada. Preparando el siguiente turno…","Take saved. Preparing the next turn…"));
+        await guide(token,row.mode === "call" ? row.id : null);
+      }
+    } catch (err) {
+      if (active(token)) { stop(); inform(message(err),true); }
+    }
+  }
+
+  function clearAudio() {
+    $("listen").pause();
+    $("listen").removeAttribute("src");
+    $("listen").hidden = true;
+    if (audioURL) URL.revokeObjectURL(audioURL);
+    audioURL = null;
+  }
+  function show(row) {
+    selected = row;
+    clearAudio();
+    $("feedback").textContent = "";
+    $("review").hidden = !row;
+    $("replay").pause();
+    $("replay").removeAttribute("src");
+    if (!row) return;
+    for (const b of $("list").children) b.setAttribute("aria-pressed",String(b.dataset.id === row.id));
+    $("replay").src = url+"/takes/"+row.id;
+    $("transcript").value = row.transcript;
+    $("transcript").disabled = !!row.prepared;
+    $("testline").textContent = t("Frase de prueba · ","Test phrase · ") + library.test_text[row.lang];
+    $("consent").hidden = !!row.prepared;
+    $("own").checked = false;
+    $("voice").hidden = row.mode === "face";
+    $("visual").hidden = !library.managed;
+    $("motion").hidden = row.mode !== "face" || row.seconds < 2;
+    $("gestures").hidden = row.mode !== "face";
+    $("idle").textContent = row.idle ? t("Quitar del reposo","Remove from idle") : t("Añadir al reposo","Add to idle");
+    $("useVoice").disabled = !row.tested || library.active.voice === row.id;
+    $("audition").disabled = !row.prepared;
+    $("detail").textContent = moods[row.mood] + " · " + row.seconds.toFixed(1) + " s · " +
+      t("Luz y contraste ","Light and contrast ") + row.image_score + "/100" +
+      (row.voice_score !== null ? t(" · Voz sobre fondo "," · Voice over background ") + row.voice_score + " dB" :
+        row.mode !== "face" ? t(" · Revisa el audio y el texto"," · Check audio and transcript") : "");
+  }
+  function renderLibrary(data, focus) {
+    library = data;
+    $("pace").checked = data.adapt;
+    $("rates").textContent = (data.rates[lang] ? data.rates[lang] + t(" palabras por minuto."," words per minute.") :
+      t("Necesitas dos tomas claras con al menos cuatro palabras cada una.","Record two clear takes with at least four words each.")) +
+      t(" La cadencia importada de Dorian tiene prioridad.","An imported Dorian cadence takes priority.");
+    $("total").textContent = data.total + t(" tomas · "," takes · ") + Math.round(data.seconds) + " s";
+    $("progress").replaceChildren(...Object.entries(moods).map(([m,name])=>{
+      const cell=document.createElement("span");
+      cell.textContent=name+" · "+data.counts[m];
+      cell.classList.toggle("st-covered",data.counts[m]>0);
+      return cell;
+    }));
+    $("resetVoice").hidden = !data.active.voice;
+    $("resetImage").hidden = !data.active.image;
+    const items = data.takes;
+    const best = new Map();
+    for (const r of items) {
+      for (const field of ["voice_score","image_score"]) {
+        const key = r.mood + field;
+        if (r[field] !== null && (!best.has(key) || best.get(key)[field] < r[field])) best.set(key,r);
+      }
+    }
+    $("list").replaceChildren(...items.map(row => {
+      const b = document.createElement("button"), note = document.createElement("small");
+      b.dataset.id = row.id;
+      b.textContent = modes[row.mode]+" · "+moods[row.mood];
+      const tags = [new Date(row.created).toLocaleString(lang === "es" ? "es-ES":"en-GB",{dateStyle:"short",timeStyle:"short"})];
+      if (data.active.voice === row.id) tags.push(t("Voz activa","Active voice"));
+      if (data.active.image?.id === row.id) tags.push(t("Imagen activa","Active image"));
+      if (row.idle) tags.push(t("Reposo","Idle"));
+      if (best.get(row.mood+"voice_score") === row) tags.push(t("Mayor claridad","Clearest voice"));
+      if (best.get(row.mood+"image_score") === row) tags.push(t("Mejor luz y contraste","Best light and contrast"));
+      note.textContent = tags.join(" · ");
+      b.append(note);
+      b.onclick = () => show(row);
+      return b;
+    }));
+    if (!items.length) $("list").textContent = t("Tus tomas aparecerán aquí.","Your takes will appear here.");
+    show(items.find(r=>r.id===focus) || items[0]);
+    renderPhase(phase);
+    if (!data.ffmpeg) inform(errors.studio_ffmpeg,true);
+  }
+  async function refresh(focus) {
+    const data = await api(url);
+    if (!closed) renderLibrary(data,focus);
+  }
+  async function operation(fn) {
+    if (busy || phase !== "off") return;
+    busy = true;
+    inform();
+    $("feedback").textContent = t("Procesando…","Working…");
+    $("review").inert = $("list").inert = $("pace").disabled = true;
+    $("start").disabled = $("resetImage").disabled = $("resetVoice").disabled = true;
+    try {
+      await fn();
+      if (!closed) $("feedback").textContent = "";
+    } catch (err) {
+      if (!closed) {
+        $("feedback").textContent = message(err);
+        inform(message(err),true);
+      }
+    } finally {
+      busy=false;
+      if (!closed) renderPhase(phase);
+    }
+  }
+  async function play(candidate) {
+    const row = selected;
+    $("replay").pause();
+    clearAudio();
+    const file = await sound(candidate ? "/audition" : "/current",candidate ?
+      {id:row.id,transcript:$("transcript").value,own_voice:$("own").checked || !!row.prepared} : {id:row.id});
+    if (closed) return;
+    if (candidate) await refresh(row.id);
+    if (closed) return;
+    const player=$("listen");
+    player.hidden=false;
+    player.src=audioURL=URL.createObjectURL(file);
+    await player.play().catch(()=>{});
+  }
+  async function select(channel, reset=false) {
+    $("replay").pause();
+    const id = reset ? null : selected.id;
+    const at = id && channel !== "voice" ? $("replay").currentTime : null;
+    const data = await api(url+"/reference","PUT",{id,channel,at});
+    await sync();
+    if (closed) return;
+    renderLibrary(data,id);
+    inform(channel === "voice" ? t("Voz actualizada.","Voice updated.") :
+      t("Referencia guardada. En Conversación pulsa «Encender avatar».","Reference saved. Choose Start avatar in Chat."));
+  }
+  $("start").onclick = () => {
+    if (phase==="off") void preview();
+    else if (phase==="ready") void run();
+    else if (recorder?.state==="recording") recorder.stop();
+  };
+  $("mode").onchange = () => { skip=0; resetGuide(true); };
+  $("mood").onchange = () => { skip=0; resetGuide(false); };
+  $("stop").onclick = stop;
+  $("finish").onclick = () => {
+    $("auto").checked=false;
+    if (recorder?.state==="recording") recorder.stop();
+  };
+  $("skip").onclick = () => { skip++; resetGuide(false); };
+  $("own").onchange = () => { $("audition").disabled = !$("own").checked; };
+  $("current").onclick = () => operation(()=>play(false));
+  $("audition").onclick = () => operation(()=>play(true));
+  $("useVoice").onclick = () => operation(()=>select("voice"));
+  $("still").onclick = () => operation(()=>select("portrait"));
+  $("motion").onclick = () => operation(()=>select("motion"));
+  $("resetVoice").onclick = () => operation(()=>select("voice",true));
+  $("resetImage").onclick = () => operation(()=>select("portrait",true));
+  $("pace").onchange = () => operation(async()=>{
+    const data = await api(url+"/pace","PUT",{enabled:$("pace").checked});
+    if (!closed) renderLibrary(data,selected?.id);
+  });
+  $("idle").onclick = () => operation(async()=>{
+    const data = await api(url+"/idle","PUT",{id:selected.id,enabled:!selected.idle});
+    await sync();
+    if (!closed) renderLibrary(data,selected.id);
+  });
+  $("delete").onclick = () => {
+    if (confirm(t("¿Borrar la toma y el perfil creado con ella?","Delete this take and its derived profile?"))) {
+      operation(async()=>{
+        const data = await api(url+"/takes/"+selected.id,"DELETE");
+        if (selected.idle) await sync();
+        if (!closed) { renderLibrary(data); resetGuide(false); }
+      });
+    }
+  };
+  function hide() { if (document.hidden) stop(); }
+  document.addEventListener("visibilitychange",hide);
+  window.addEventListener("pagehide",stop);
+  privacy();
+  refresh().then(()=>{ if (!closed) resetGuide(false); }).catch(err=>{ if (!closed) inform(message(err),true); });
+  return {stop,close() {
+    closed=true;
+    stop();
+    clearAudio();
+    $("replay").pause();
+    document.removeEventListener("visibilitychange",hide);
+    window.removeEventListener("pagehide",stop);
+    root.replaceChildren();
+  }};
+}

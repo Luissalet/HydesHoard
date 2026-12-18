@@ -24,6 +24,8 @@ from .conversation import Audit, Conversation, TurnTiming
 from .demo import style_demo
 from .demo_setup import DemoSetup
 from .errors import DomainError
+from .rehearsal import Guide
+from .studio import Studio, register_studio
 from .hoard_link.guard import install_guard
 from .hoard_link.tokens import read_or_create_token
 from .hoard_link import family
@@ -92,6 +94,7 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
 
     conversation = Conversation(dorian or DorianTools(None), model, Audit(data_dir / "audit.sqlite3"))
     voice = voice if voice is not None else Voice(data_dir / "voice-settings.json")
+    studio = Studio(data_dir, voice, avatar_engine, model)
     demo_setup = demo_setup if demo_setup is not None else DemoSetup(data_dir, None)
     trials = Trials()
     family.configure("hyde", str(data_dir), token_file=str(app_token_file))
@@ -125,6 +128,8 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
             raise DomainError("owner_session_required", 401)
         if request.method != "GET" and request.headers.get("X-Hoard-Request") != "1":
             raise DomainError("request_header_required", 403)
+
+    register_studio(app, owner, studio)
 
     def agent(request: Request) -> None:
         given = request.headers.get("Authorization", "")
@@ -195,7 +200,9 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
     @app.get("/api/avatar/idle", dependencies=[Depends(owner)])
     async def avatar_idle():
         link = await run_in_threadpool(current_avatar)
-        loop = await link.idle() if link is not None else None
+        loop = await run_in_threadpool(studio.idle) if link is not None else None
+        if loop is None and link is not None:
+            loop = await link.idle()
         if loop is None:
             raise DomainError("avatar_idle_missing", 404)
         return loop
@@ -371,6 +378,10 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
         return trials.undo(data.undo_token)
 
     tools = {
+        "hyde_studio_status": (NoArguments, lambda _: studio.status(), True,
+                               "Read rehearsal coverage and local support, without recordings or transcripts."),
+        "hyde_studio_guide": (Guide, studio.guide, True,
+                              "Suggest a reading, dialogue, expression or interview prompt. Never starts capture."),
         "hyde_status": (NoArguments, lambda _: status(), True,
                         "Read the owner switch, demo setup and voice availability. "
                         "voice.dictation_pause_ms is the browser's end-of-turn pause (0 means manual). "

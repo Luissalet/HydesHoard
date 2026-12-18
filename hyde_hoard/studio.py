@@ -1,0 +1,479 @@
+"""Owner-only recordings and reversible references. No capture is initiated by the server."""
+
+import base64
+from array import array
+from collections import Counter
+from datetime import datetime, timezone
+from io import BytesIO
+import json
+from pathlib import Path
+import re
+import shutil
+from statistics import median
+import subprocess
+from threading import RLock
+from typing import Literal
+from uuid import uuid4
+import wave
+
+from fastapi import Depends, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse, Response
+from pydantic import Field, ValidationError
+
+from .avatar_engine import AvatarEngine
+from .errors import DomainError
+from .hoard_link.atomic import read_json, write_bytes_atomic
+from .models import StrictModel, Language
+from .rehearsal import FollowUp, Guide, MOODS, Mood, Mode, suggest
+from .voice import Voice, VoiceGrant, VoiceSettings
+
+ID = re.compile("[a-f0-9]{32}")
+MAX_CAPTURE = 20 * 1024 * 1024
+TEST_TEXT = {"es": "Hola, hoy tenemos tiempo para hablar. ¿Qué te apetece hacer?",
+             "en": "Hi, we have time to talk today. What would you like to do?"}
+
+
+class Take(StrictModel):
+    id: str = Field(pattern="^[a-f0-9]{32}$")
+
+
+class Choose(StrictModel):
+    channel: Literal["voice", "portrait", "motion"]
+    id: str | None = Field(default=None, pattern="^[a-f0-9]{32}$")
+    at: float | None = Field(default=None, ge=0, le=25)
+
+
+class Adapt(StrictModel):
+    enabled: bool
+
+
+class Gesture(Take):
+    enabled: bool
+
+
+class Cue(StrictModel):
+    text: str = Field(min_length=1, max_length=260)
+    lang: Language = "es"
+
+
+class VoiceTest(Take):
+    own_voice: Literal[True]
+    transcript: str = Field(min_length=1, max_length=1000)
+
+
+def private(path: Path, value) -> None:
+    data = value if isinstance(value, bytes) else json.dumps(value, ensure_ascii=False).encode()
+    write_bytes_atomic(path, data, mode=0o600)
+
+
+def convert(blob: bytes, *options: str) -> bytes:
+    """Read only the browser's WebM stream, with no files, playlists or network inputs."""
+    try:
+        process = subprocess.run(
+            ["ffmpeg", "-nostdin", "-v", "error", "-threads", "2", "-filter_threads", "1",
+             "-protocol_whitelist", "pipe", "-f", "webm", "-i", "pipe:0", *options, "pipe:1"],
+            input=blob, capture_output=True, timeout=40, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except FileNotFoundError:
+        raise DomainError("studio_ffmpeg", 503) from None
+    except (OSError, subprocess.TimeoutExpired):
+        raise DomainError("studio_media", 422) from None
+    if process.returncode or not process.stdout:
+        raise DomainError("studio_media", 422)
+    return process.stdout
+
+
+def audio_clip(blob: bytes) -> tuple[bytes, float]:
+    pcm = convert(blob, "-vn", "-ac", "1", "-ar", "24000", "-t", "25", "-f", "s16le")
+    seconds = len(pcm) / 48000
+    if seconds < 1:
+        raise DomainError("studio_short", 422)
+    # Do not train the voice prompt on the pause that ended a hands-free turn.
+    start, end = speech_span(array("h", pcm))
+    if end > start:
+        pcm = pcm[max(0, start - 10)*960:(end + 10)*960]
+    wav = BytesIO()
+    with wave.open(wav, "wb") as out:
+        out.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+        out.writeframes(pcm)
+    return wav.getvalue(), round(seconds, 3)
+
+
+def picture_stats(blob: bytes) -> tuple[int, float, float]:
+    """Compare exposure and local contrast, without claiming to measure facial similarity."""
+    raw = convert(blob, "-an", "-t", "25", "-vf", "fps=4,crop=min(iw\\,ih):min(iw\\,ih),scale=64:64",
+                  "-pix_fmt", "gray", "-f", "rawvideo")
+    results = []
+    for pos in range(0, len(raw) - 4095, 4096):
+        frame = raw[pos:pos + 4096]
+        centre = [frame[y*64+16:y*64+48] for y in range(12, 52)]
+        light = sum(map(sum, centre)) / 1280
+        detail = sum(abs(a - b) for row in centre for a, b in zip(row, row[1:])) / 1240
+        results.append((round(min(100, detail * 7) * max(0, 1 - abs(light-128)/128)), pos / 16384, round(light)))
+    if not results:
+        raise DomainError("studio_media", 422)
+    return max(results, key=lambda x: x[0])
+
+
+def visual(blob: bytes, second: float, motion: bool) -> bytes:
+    crop = "crop=min(iw\\,ih):min(iw\\,ih),scale=640:640,setsar=1"
+    if motion:
+        return convert(blob, "-an", "-ss", str(second), "-t", "2", "-vf", crop + ",fps=25",
+                       "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-pix_fmt", "yuv420p",
+                       "-movflags", "frag_keyframe+empty_moov", "-f", "mp4")
+    return convert(blob, "-an", "-ss", str(second), "-vf", crop, "-frames:v", "1",
+                   "-q:v", "2", "-f", "mjpeg")
+
+
+def clip_body(wav: bytes, text: str) -> dict:
+    return {"audio": {"mime_type": "audio/wav", "data_base64": base64.b64encode(wav).decode()},
+            "transcript": text}
+
+
+def speech_span(samples):
+    energy = [sum(x*x for x in samples[i:i+480])/480 for i in range(0, len(samples), 480)]
+    threshold = max(120**2, max(energy, default=0) * .004)
+    active = [i for i, value in enumerate(energy) if value > threshold]
+    return (active[0], active[-1]+1) if active else (0, 0)
+
+
+def rate(wav, text):
+    """Approximate words/minute between the first and last audible 20 ms windows."""
+    with wave.open(BytesIO(wav), "rb") as audio:
+        start, end = speech_span(array("h", audio.readframes(audio.getnframes())))
+    if end <= start or len(text.split()) < 4:
+        return None
+    seconds = (end - start) * .02
+    wpm = round(60 * len(text.split()) / seconds)
+    return wpm if 55 <= wpm <= 280 else None
+
+
+class Studio:
+    def __init__(self, data_dir: Path, voice: Voice, engine, model):
+        self.root = data_dir / "studio"
+        self.voice, self.model = voice, model
+        self.engine = engine if isinstance(engine, AvatarEngine) and engine.primary != "numbered" else None
+        self.original = self.engine.reference if self.engine else None
+        self.lock = RLock()
+        self.selection = read_json(self.root / "selection.json", {})
+        ref = self.selection.get("image")
+        if ref and self.engine and ID.fullmatch(ref["id"]):
+            target = self.visual_path(ref)
+            if target.is_file():
+                self.engine.reference = str(target)
+        self.voice.studio_file = self.root / "active-voice.json"
+        self.update_pace()
+
+    def update_pace(self):
+        rows = self.rows()
+        estimates = {}
+        for language in ("es", "en"):
+            rates = [row["wpm"] for row in rows if row["lang"] == language and row.get("wpm")]
+            if len(rates) >= 2:
+                estimates[language] = round(median(rates))
+        self.rates = estimates
+        self.voice.studio_speed = {
+            lang: round(max(.75, min(1.35, wpm / 150)), 3) for lang, wpm in estimates.items()
+        } if self.selection.get("adapt") else {}
+
+    def adapt(self, enabled):
+        with self.lock:
+            self.selection["adapt"] = enabled
+            private(self.root / "selection.json", self.selection)
+            self.update_pace()
+            return self.status(owner=True)
+
+    def gesture(self, key, enabled):
+        with self.lock:
+            row = self.get(key)
+            if row["mode"] != "face":
+                raise DomainError("studio_gesture", 422)
+            path = self.path(key, ".idle.json")
+            if enabled:
+                blob = self.path(key, ".webm").read_bytes()
+                video = convert(blob, "-an", "-t", "6", "-vf",
+                                "fps=10,crop=min(iw\\,ih):min(iw\\,ih),scale=384:384",
+                                "-q:v", "6", "-f", "mjpeg")
+                frames = [base64.b64encode(frame).decode() for frame in
+                          re.findall(b"\\xff\\xd8.*?\\xff\\xd9", video, re.S) if len(frame) <= 24576]
+                if len(frames) < 8:
+                    raise DomainError("studio_media", 422)
+                private(path, frames)
+            else:
+                path.unlink(missing_ok=True)
+            row["idle"] = enabled
+            private(self.path(key, ".take.json"), row)
+            return self.status(owner=True)
+
+    def idle(self):
+        # Pick the clearest approved example per expression, keeping the existing 150-frame budget.
+        best = {}
+        for row in self.rows():
+            if row.get("idle") and row["image_score"] > best.get(row["mood"], {}).get("image_score", -1):
+                best[row["mood"]] = row
+        frames = []
+        for row in best.values():
+            clip = read_json(self.path(row["id"], ".idle.json"), [])
+            length = min(len(clip), 150 // len(best))
+            start = max(0, (len(clip) - length) // 2)
+            frames.extend(clip[start:start+length])
+        if frames:
+            return {"format": "jpeg", "frame_ms": 100, "frames": frames}
+
+    def path(self, key: str, suffix: str) -> Path:
+        if not ID.fullmatch(key):
+            raise DomainError("studio_missing", 404)
+        return self.root / (key + suffix)
+
+    def visual_path(self, ref):
+        return self.path(ref["id"], ".mp4" if ref["channel"] == "motion" else ".jpg")
+
+    def get(self, key):
+        data = read_json(self.path(key, ".take.json"))
+        if not data:
+            raise DomainError("studio_missing", 404)
+        return data
+
+    def rows(self):
+        rows = [read_json(p) for p in self.root.glob("*.take.json")]
+        return sorted(filter(None, rows), key=lambda r: r["created"], reverse=True)
+
+    def status(self, *, owner=False):
+        rows = self.rows()
+        counts = Counter(row["mood"] for row in rows)
+        result = {"total": len(rows), "seconds": round(sum(row["seconds"] for row in rows), 1),
+                  "counts": {key: counts[key] for key in MOODS}, "ffmpeg": bool(shutil.which("ffmpeg")),
+                  "managed": self.engine is not None, "rates": self.rates,
+                  "adapt": bool(self.selection.get("adapt")), "idle": sum(bool(r.get("idle")) for r in rows)}
+        if owner:
+            result.update(takes=rows, active=self.active(), test_text=TEST_TEXT)
+        return result
+
+    def active(self):
+        selection = self.selection.copy()
+        if not self.voice.studio_file.is_file():
+            selection.pop("voice", None)
+        return selection
+
+    def guide(self, request: Guide):
+        previous = getattr(request, "previous", None)
+        last = self.get(previous) if previous and request.mode == "call" else None
+        return suggest(request, self.rows(), self.model, last if last and last["mode"] == "call" else None)
+
+    def upstream(self, path, body):
+        response = self.voice._request("POST", "/api/voice/" + path, json=body, timeout=65)
+        if not response.is_success:
+            raise DomainError("studio_check" if response.status_code == 422 else "voice_unavailable", 422)
+        try:
+            return response.json()
+        except ValueError:
+            raise DomainError("voice_unavailable", 503) from None
+
+    def capture(self, blob, mode, mood, lang):
+        if not blob.startswith(b"\x1aE\xdf\xa3"):
+            raise DomainError("studio_media", 422)
+        score, second, light = picture_stats(blob)
+        key = uuid4().hex
+        row = dict(id=key, mode=mode, mood=mood, lang=lang, created=datetime.now(timezone.utc).isoformat(),
+                   image_score=score, light=light, at=second, transcript="", voice_score=None, tested=False)
+        if mode == "face":
+            raw = convert(blob, "-an", "-t", "25", "-vf", "fps=10,scale=1:1", "-pix_fmt", "gray", "-f", "rawvideo")
+            row["seconds"] = len(raw)/10
+            if row["seconds"] < 1:
+                raise DomainError("studio_short", 422)
+        else:
+            wav, row["seconds"] = audio_clip(blob)
+            try:
+                row["transcript"] = self.voice.transcribe(wav, "audio/wav", lang)[:1000]
+                self.assess(row, wav, row["transcript"])
+            except DomainError as exc:
+                row["issue"] = exc.code
+        self.root.mkdir(parents=True, mode=0o700, exist_ok=True)
+        try:
+            private(self.path(key, ".webm"), blob)
+            if mode != "face":
+                private(self.path(key, ".wav"), wav)
+            private(self.path(key, ".take.json"), row)
+            self.update_pace()
+        except OSError:
+            for ext in (".webm", ".wav"):
+                self.path(key, ext).unlink(missing_ok=True)
+            raise DomainError("studio_storage", 503) from None
+        return row
+
+    def assess(self, row, wav, text):
+        result = self.upstream("profiles/takes/check", {
+            "language": "es-ES" if row["lang"] == "es" else "en", "clip": clip_body(wav, text)})
+        quality = result["quality"]
+        row.update(voice_score=round(quality["level_above_floor_db"], 1), transcript=text, wpm=rate(wav, text))
+        row.pop("issue", None)
+
+    def speech(self, text: str, lang: str, grant: VoiceGrant | None = None):
+        body = {"text": text, "lang": "es-ES" if lang == "es" else "en", "wait": True}
+        if grant:
+            body.update(profile=grant.model_dump(), conversation_id=uuid4().hex)
+        job = self.upstream("speak", body)
+        if job.get("truncated") or job.get("state") != "succeeded" or not ID.fullmatch(job.get("job_id", "")):
+            raise DomainError("studio_incomplete", 422)
+        response = self.voice._request("GET", f"/api/voice/jobs/{job['job_id']}/audio",
+                                       headers=grant.headers() if grant else {}, timeout=12)
+        if not response.is_success or not response.content.startswith(b"RIFF"):
+            raise DomainError("voice_unavailable", 503)
+        return response.content
+
+    def profile(self, key: str) -> VoiceGrant:
+        saved = read_json(self.path(key, ".grant.json"), {})
+        try:
+            return VoiceGrant.model_validate(saved["grant"])
+        except (KeyError, ValidationError):
+            raise DomainError("studio_test_first", 409) from None
+
+    def audition(self, data: VoiceTest):
+        with self.lock:
+            row = self.get(data.id)
+            if row["mode"] == "face" or not data.transcript.strip():
+                raise DomainError("studio_check", 422)
+            key, text = data.id, data.transcript.strip()
+            secret = self.path(key, ".grant.json")
+            if secret.exists() and text != row["transcript"]:
+                raise DomainError("studio_already_tested", 409)
+            if not secret.exists():
+                wav = self.path(key, ".wav").read_bytes()
+                self.assess(row, wav, text)
+                saved = self.upstream("profiles/create", {
+                    "language": "es-ES" if row["lang"] == "es" else "en",
+                    "name": "Hyde " + row["mood"] + " " + key[:8],
+                    "clips": [clip_body(wav, text)], "guided": True, "allowed_apps": ["hyde"],
+                    "consent": {"source": "own_voice", "who": "Voice owner", "confirmed": True,
+                                "purpose": "private voice rehearsal and playback in Hyde"},
+                })
+                grant = next(g for g in saved["grants"] if g["app_id"] == "hyde")
+                private(secret, {"grant": grant, "undo_token": saved["undo_token"]})
+                row["prepared"] = True
+                private(self.path(key, ".take.json"), row)
+                self.update_pace()
+            audio = self.speech(TEST_TEXT[row["lang"]], row["lang"], self.profile(key))
+            row["tested"] = True
+            private(self.path(key, ".take.json"), row)
+            return audio
+
+    def choose(self, data: Choose):
+        with self.lock:
+            row = self.get(data.id) if data.id else None
+            selection = self.active()
+            if data.channel == "voice":
+                with self.voice._lock:
+                    old = self.voice.settings()
+                    if row:
+                        if not row["tested"]:
+                            raise DomainError("studio_test_first", 409)
+                        grant = self.profile(data.id)
+                        if "voice" not in selection:
+                            selection["previous"] = {k: old[k] for k in ("enabled", "voice_profile")}
+                        selection["voice"] = data.id
+                        private(self.voice.studio_file, grant.model_dump())
+                        self.voice.save(VoiceSettings(enabled=True, voice_profile="own_voice"))
+                    elif selection.pop("voice", None):
+                        self.voice.studio_file.unlink(missing_ok=True)
+                        self.voice.save(VoiceSettings(**selection.pop("previous")))
+            else:
+                if not self.engine:
+                    raise DomainError("studio_engine", 409)
+                target = self.original
+                if row:
+                    motion = data.channel == "motion"
+                    if motion and row["mode"] != "face":
+                        raise DomainError("studio_gesture", 422)
+                    at = data.at if data.at is not None else row["at"]
+                    at = min(at, max(0, row["seconds"] - (2 if motion else .2)))
+                    choice = {"id": data.id, "channel": data.channel, "at": at}
+                    target = self.visual_path(choice)
+                    blob = self.path(data.id, ".webm").read_bytes()
+                    private(target, visual(blob, at, motion))
+                    selection["image"] = choice
+                else:
+                    selection.pop("image", None)
+                self.engine.stop()
+                self.engine.reference = str(target) if target else None
+            private(self.root / "selection.json", selection)
+            self.selection = selection
+            return self.status(owner=True)
+
+    def remove(self, key):
+        with self.lock:
+            self.get(key)
+            active = self.active()
+            if active.get("voice") == key or active.get("image", {}).get("id") == key:
+                raise DomainError("studio_in_use", 409)
+            saved = read_json(self.path(key, ".grant.json"))
+            if saved:
+                deleted = self.upstream("profiles/delete", {
+                    "profile_id": saved["grant"]["profile_id"], "undo_token": saved["undo_token"]})
+                if not deleted.get("deleted"):
+                    raise DomainError("studio_delete", 503)
+                self.path(key, ".grant.json").unlink()
+            for suffix in (".webm", ".wav", ".jpg", ".mp4", ".idle.json", ".take.json"):
+                self.path(key, suffix).unlink(missing_ok=True)
+            self.update_pace()
+            return self.status(owner=True)
+
+
+def register_studio(app, owner, studio: Studio):
+    from fastapi import APIRouter
+
+    routes = APIRouter(prefix="/api/studio", dependencies=[Depends(owner)])
+
+    @routes.get("")
+    def library():
+        return studio.status(owner=True)
+
+    @routes.post("/guide")
+    def guide(data: FollowUp):
+        return studio.guide(data)
+
+    @routes.post("/say")
+    def say(data: Cue):
+        return Response(studio.speech(data.text, data.lang), media_type="audio/wav")
+
+    @routes.post("/takes")
+    async def record(request: Request, mode: Mode, mood: Mood, lang: Language):
+        buf = bytearray()
+        async for part in request.stream():
+            if len(buf) + len(part) > MAX_CAPTURE:
+                raise DomainError("recording_too_large", 413)
+            buf.extend(part)
+        return await run_in_threadpool(studio.capture, bytes(buf), mode, mood, lang)
+
+    @routes.get("/takes/{key}")
+    def replay(key: str):
+        studio.get(key)
+        return FileResponse(studio.path(key, ".webm"), media_type="video/webm")
+
+    @routes.delete("/takes/{key}")
+    def remove(key: str):
+        return studio.remove(key)
+
+    @routes.post("/audition")
+    def audition(data: VoiceTest):
+        return Response(studio.audition(data), media_type="audio/wav")
+
+    @routes.post("/current")
+    def current(data: Take):
+        lang = studio.get(data.id)["lang"]
+        grant = studio.voice._grant() if studio.voice.settings()["voice_profile"] != "default" else None
+        return Response(studio.speech(TEST_TEXT[lang], lang, grant), media_type="audio/wav")
+
+    @routes.put("/reference")
+    def reference(data: Choose):
+        return studio.choose(data)
+
+    @routes.put("/pace")
+    def pace(data: Adapt):
+        return studio.adapt(data.enabled)
+
+    @routes.put("/idle")
+    def idle(data: Gesture):
+        return studio.gesture(data.id, data.enabled)
+
+    app.include_router(routes)

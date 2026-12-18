@@ -17,6 +17,14 @@ Hyde es una aplicación local de navegador para probar un doble digital por escr
 - **Evaluación de estilo a ciegas.** Abre **Ensayo de estilo** y pulsa **Iniciar ensayo demo** para comparar parejas sintéticas A/B. Puntúa muletillas, giros, ritmo, humor y registro. Puedes abstenerte en cada criterio o en toda la pareja si reconoces la autoría. Al enviar la evaluación se revela qué texto era la referencia y cuál el del doble, con el recuento de puntuaciones y abstenciones de cada criterio.
 - **Juicios de estilo para Dorian's Hoard.** Desde una ficha del reflejo, Dorian envía `compare_style_pair`: los extractos literales de la persona titular y dos respuestas por referencia. Hyde lee las dos respuestas (los elementos de Dorian y los archivos de Atlas del envío a través de la ruta de familia de Dorian), pregunta al modelo común cuál se acerca más a los extractos (`left`, `right` o `tie`, con un motivo breve), guarda el juicio como archivo JSON en el proyecto de Atlas del envío y devuelve un recibo con esa revisión exacta del archivo, la elección, el motivo y la huella del archivo. Responde `pending` al momento y trabaja en segundo plano; `family_delivery_get` devuelve el mismo recibo para la misma clave de envío, también tras un reinicio.
 
+### Estudio de voz y gestos
+
+Abre **Estudio** o `/#studio`. Necesitas FFmpeg en el servidor y un navegador que grabe WebM. **Preparar cámara** abre una vista previa. **Empezar a grabar** inicia la guía y la cuenta atrás. El indicador rojo identifica cada grabación. La videollamada es un ensayo local con un guía de voz. Usa el texto de tu última respuesta para pedir una repregunta al modelo común. Si no responde, la guía continúa con preguntas locales. También puedes leer, contestar diálogos con distintas emociones y grabar gestos sin micrófono.
+
+Con **Seguir grabando por turnos**, la guía espera una pausa de 1,8 segundos después de detectar la voz o el fin manual. Cada turno dura hasta 24 segundos y los gestos duran 6. **Guardar y salir** conserva el último turno. Salir durante la grabación o dejar la pestaña en segundo plano descarta el fragmento en curso y cierra los dispositivos. Las tomas terminadas se guardan en la carpeta local de datos.
+
+En **Mis tomas**, revisa el vídeo y el texto. Para probar una voz propia, confirma que es tu grabación y escucha la misma frase con ambas voces. Solo se activa la que elijas. Puedes restaurar la voz inicial. La adaptación opcional del ritmo usa la mediana de palabras por minuto de las tomas válidas del idioma de la respuesta. Tiene prioridad la cadencia importada. El motor local de avatar admite un fotograma o dos segundos de un gesto como referencia. Después de cambiarla, enciende el avatar en Conversación. Para combinar gestos en reposo, añade las tomas que prefieras. De cada emoción se usa una según la luz y el contraste. Estos ajustes adaptan las referencias y la reproducción sin entrenar los pesos del modelo. Las tomas no pasan al archivo de recuerdos.
+
 ### Sincronizar los labios
 
 En una conversación propia, activa la voz y marca **Sincronizar labios**. Si no está funcionando el motor de avatar, Hyde dibuja un retrato animado en el navegador. No requiere una foto ni otra GPU. Para ajustar también el ritmo, importa el perfil de cadencia exportado desde Dorian.
@@ -62,6 +70,7 @@ El manifiesto registra la aplicación como `hyde`. Su puente MCP por stdio, `mcp
 | Herramienta MCP | Uso |
 | --- | --- |
 | `hyde_status` | Consulta el interruptor, el estado de la preparación y la disponibilidad de voz. |
+| `hyde_studio_status` / `hyde_studio_guide` | Consulta la cobertura agregada y propone un ejercicio sin activar dispositivos ni leer grabaciones. |
 | `hyde_reply` | Solicita una respuesta escrita con referencias y voz en directo opcional. El texto entregado queda en el registro local. |
 | `hyde_voice_cancel` | Cancela una locución con el token para deshacerla. |
 | `hyde_trial_demo` / `hyde_trial_create` | Abre una evaluación a ciegas con pares sintéticos incluidos en la aplicación o aportados por el agente y devuelve el token para deshacerla. |
