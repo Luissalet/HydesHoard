@@ -37,6 +37,8 @@ La tasa de error por palabra es el número mínimo de sustituciones, omisiones y
 
 Selecciona las palabras que quieras guardar y pulsa **Añadir a Boltagon y usar en Hyde**. Esto añade términos a los ajustes generales de dictado de Boltagon y activa sus pistas en las próximas transcripciones de Hyde. El reconocedor recibe hasta 1000 caracteres de vocabulario, empezando por los últimos términos añadidos. Puedes desactivar las pistas en Hyde y eliminar términos en los ajustes de Boltagon. Borrar una toma elimina sus mediciones y conserva el vocabulario. Las pistas orientan al reconocedor sin reentrenar el modelo.
 
+Si Boltagon no detectó voz, **Probar el audio completo con más volumen** usa una copia temporal sin recortar con hasta 9 dB de ganancia. Escucha el original y revisa la sugerencia antes de confirmarla. Esta prueba conserva el audio y el resultado inicial. No modifica la tasa de error por sí sola.
+
 ### Sincronizar los labios
 
 En una conversación propia, activa la voz y marca **Sincronizar labios**. Si no está funcionando el motor de avatar, Hyde dibuja un retrato animado en el navegador. No requiere una foto ni otra GPU. Para ajustar también el ritmo, importa el perfil de cadencia exportado desde Dorian.

@@ -124,6 +124,21 @@ def convert(blob: bytes, *options: str) -> bytes:
     return process.stdout
 
 
+def boost_quiet_audio(blob: bytes) -> bytes:
+    """Decode the entire take, preserving quiet edges. Limit the gain to 9 dB and avoid clipping."""
+    pcm = convert(blob, "-vn", "-ac", "1", "-ar", "24000", "-t", "25", "-f", "s16le")
+    samples = array("h", pcm)
+    peak = max(map(abs, samples), default=0)
+    if not peak:
+        raise DomainError("no_speech", 422)
+    gain = min(10 ** (9/20), 32767 / peak)
+    result = BytesIO()
+    with wave.open(result, "wb") as stream:
+        stream.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+        stream.writeframes(array("h", (round(s*gain) for s in samples)).tobytes())
+    return result.getvalue()
+
+
 def audio_clip(blob: bytes) -> tuple[bytes, float]:
     pcm = convert(blob, "-vn", "-ac", "1", "-ar", "24000", "-t", "25", "-f", "s16le")
     seconds = len(pcm) / 48000
@@ -402,6 +417,15 @@ class Studio:
             raise DomainError("studio_storage", 503) from None
         return row
 
+    def quiet_candidate(self, data: Take):
+        with self.lock:
+            row = self.get(data.id)
+            if row["mode"] == "face" or (row.get("issue") != "no_speech" and row.get("heard") != ""):
+                raise DomainError("studio_no_reference", 422)
+            blob = self.path(data.id, ".webm").read_bytes()
+        wav = boost_quiet_audio(blob)
+        return {"text": self.voice.transcribe(wav, "audio/wav", row["lang"], prompt="")[:1000]}
+
     def review_dictation(self, data: Correction):
         with self.lock:
             row = self.get(data.id)
@@ -411,7 +435,9 @@ class Studio:
             wav = self.path(data.id, ".wav").read_bytes()
             if "heard" not in row:
                 # Older voice auditions could already have overwritten the recognizer output.
-                if row.get("prepared") or not row["transcript"]:
+                if row.get("issue") == "no_speech":
+                    row["heard"] = ""
+                elif row.get("prepared") or not row["transcript"]:
                     row["heard"] = self.voice.transcribe(wav, "audio/wav", row["lang"])[:1000]
                 else:
                     row["heard"] = row["transcript"]
@@ -485,7 +511,9 @@ class Studio:
                 raise DomainError("studio_already_tested", 409)
             if not secret.exists():
                 wav = self.path(key, ".wav").read_bytes()
-                if row["transcript"]:
+                if row.get("issue") == "no_speech":
+                    row.setdefault("heard", "")
+                elif row["transcript"]:
                     row.setdefault("heard", row["transcript"])
                 self.assess(row, wav, text)
                 saved = self.upstream("profiles/create", {
@@ -617,6 +645,10 @@ def register_studio(app, owner, studio: Studio):
     @routes.post("/dictation/retest")
     def retest(data: Take):
         return studio.dictation_action(data, retry=True)
+
+    @routes.post("/dictation/quiet")
+    def quiet(data: Take):
+        return studio.quiet_candidate(data)
 
     @routes.post("/dictation/terms")
     def add_terms(data: Vocabulary):

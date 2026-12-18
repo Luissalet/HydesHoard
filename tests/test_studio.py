@@ -144,6 +144,38 @@ def test_review_retest_and_vocabulary(tmp_path, clip, monkeypatch):
     assert client.delete("/api/studio/takes/"+row["id"], headers=OWNER).json()["dictation"]["en"]["reviewed"] == 0
 
 
+def test_quiet_recording_suggestion_is_transient_and_preserves_legacy_miss(tmp_path, clip, monkeypatch):
+    upstream = transport
+    heard = iter(["", "Quiet phrase.", ""])
+
+    def quiet(request):
+        if request.url.path == "/v1/audio/transcriptions":
+            return httpx.Response(200, json={"text": next(heard)})
+        return upstream(request)
+
+    monkeypatch.setattr(sys.modules[__name__], "transport", quiet)
+    app = make_app(tmp_path)
+    client = connect(app)
+    row = save(client, clip, "call")
+    assert row["issue"] == "no_speech" and row.pop("heard") == ""
+    key = row["id"]
+    studio = app.state.studio
+    studio_module.private(studio.path(key, ".take.json"), row)
+    original = studio.path(key, ".wav").read_bytes()
+    url = "/api/studio/dictation"
+    assert client.post(url+"/quiet", headers=AGENT, json={"id": key}).status_code == 401
+    result = client.post(url+"/quiet", headers=OWNER, json={"id": key}).raise_for_status().json()
+    assert result == {"text": "Quiet phrase."} and studio.get(key) == row
+    assert studio.path(key, ".wav").read_bytes() == original
+    client.post("/api/studio/audition", headers=OWNER, json={
+        "id": key, "transcript": result["text"], "own_voice": True}).raise_for_status()
+    assert studio.get(key)["heard"] == ""
+    check = client.put(url, headers=OWNER, json={"id": key, "reference": result["text"]}).raise_for_status()
+    assert check.json()["dictation"]["en"]["wer"] == 100
+    after = client.post(url+"/retest", headers=OWNER, json={"id": key}).raise_for_status().json()
+    assert after["dictation"]["en"]["after"] == 100
+
+
 def test_cpu_limit_for_gpu_worker(tmp_path, monkeypatch):
     monkeypatch.setenv("HYDE_AVATAR_PYTHON", sys.executable)
     monkeypatch.setenv("HYDE_AVATAR_ENGINE", __file__)

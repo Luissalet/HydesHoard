@@ -17,6 +17,7 @@ export function mountStudio(root, lang, api, sync) {
     face: t("Gesto sin voz · 6 s","Silent expression · 6 s") };
   const errors = {
     studio_no_reference: t("Confirma el texto literal antes de repetir la prueba.","Confirm the exact words before retesting."),
+    no_speech: t("No se distinguió la voz. Puedes escribir las palabras al escuchar la toma.","Speech was not detected. Play the recording and enter the words manually."),
     studio_vocabulary: t("No se pudo actualizar el vocabulario de Boltagon. Comprueba los ajustes.","Could not update Boltagon vocabulary. Check settings."),
     studio_vocabulary_full: t("No hay sitio para más términos. Revisa el vocabulario en Boltagon.","No room for more terms. Check vocabulary in Boltagon."),
     studio_storage: t("No se pudo guardar el cambio. Comprueba el espacio disponible.","Could not save your change. Check available disk space."),
@@ -88,6 +89,11 @@ export function mountStudio(root, lang, api, sync) {
           <h3>${t("Prueba de dictado","Dictation test")}</h3>
           <strong>${t("Boltagon entendió","Boltagon heard")}</strong>
           <p id="st-heard"></p>
+          <div id="st-quiet" hidden>
+            <button type="button" id="st-boost">${t("Probar el audio completo con más volumen","Try the full recording with more volume")}</button>
+            <p class="muted" id="st-candidate"></p>
+            <button type="button" id="st-copyCandidate" hidden>${t("Copiar al campo para revisar","Copy to field for review")}</button>
+          </div>
           <label>${t("Lo que dijiste exactamente","Your exact words")}<textarea id="st-transcript" rows="2" maxlength="1000"></textarea></label>
           <p id="st-score" class="muted"></p>
           <p id="st-diff"></p>
@@ -359,9 +365,12 @@ export function mountStudio(root, lang, api, sync) {
   const diff = data => data.changes.map(c => (c.heard || "∅")+" → "+(c.expected || "∅")).join("  ·  ");
   function showDictation(row) {
     $("dictation").hidden = row.mode === "face";
+    $("quiet").hidden = row.issue !== "no_speech" && row.heard !== "";
+    $("candidate").textContent = "";
+    $("copyCandidate").hidden = true;
     const check = row.dictation, first = check?.original || row.preview, last = check?.repeat;
     $("heard").textContent = row.heard ?? (row.prepared ? "" : row.transcript);
-    if (!$("heard").textContent) $("heard").textContent = row.heard === "" ? t("Sin voz reconocida","No speech detected") :
+    if (!$("heard").textContent) $("heard").textContent = row.heard === "" || row.issue === "no_speech" ? t("Sin voz reconocida","No speech detected") :
       t("Se transcribirá de nuevo al confirmar.","Audio will be transcribed again on confirmation.");
     $("transcript").value = check?.reference || row.script || row.transcript;
     $("score").textContent = check ? score(first) : row.script ?
@@ -536,6 +545,17 @@ export function mountStudio(root, lang, api, sync) {
   };
   $("skip").onclick = () => { skip++; resetGuide(false); };
   $("own").onchange = () => { $("audition").disabled = !$("own").checked; };
+  $("boost").onclick = () => operation(async()=>{
+    const result = await api(url+"/dictation/quiet","POST",{id:selected.id});
+    if (closed) return;
+    $("candidate").textContent = t("Propuesta sin verificar · ","Unverified suggestion · ")+result.text;
+    $("copyCandidate").hidden = false;
+    $("copyCandidate").onclick = () => {
+      $("transcript").value = result.text;
+      $("transcript").oninput();
+      $("transcript").focus();
+    };
+  });
   $("transcript").oninput = () => {
     $("check").disabled = !$("transcript").value.trim();
     $("retest").disabled = $("suggestions").hidden = true;

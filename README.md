@@ -37,6 +37,8 @@ Word error rate divides the minimum number of substitutions, omissions and inser
 
 Select desired terms and click **Add to Boltagon and use in Hyde** to add them to Boltagon's shared dictation preferences and enable hints for subsequent transcriptions in Hyde. The recognizer receives up to 1000 characters of vocabulary, newest terms first. Turn off hints in Hyde and remove terms in Boltagon's dictation settings. Deleting a recording removes its scores and leaves the vocabulary intact. Hints guide recognition without retraining the model.
 
+When Boltagon detected no speech, **Try the full recording with more volume** uses a temporary untrimmed copy with up to 9 dB of gain. Listen to the original and check the suggested words before confirming. This preserves the audio and first recognition and leaves scores unchanged until review.
+
 ### Sync lips
 
 In an owner conversation, enable voice and select **Sync lips**. When the avatar engine is idle, Hyde draws a moving portrait in the browser without a photo or an additional GPU. Import a cadence profile from Dorian to adjust speech rhythm as well.
