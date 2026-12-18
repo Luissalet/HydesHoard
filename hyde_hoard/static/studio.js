@@ -87,6 +87,9 @@ export function mountStudio(root, lang, api, sync) {
       <div id="st-review" hidden>
         <video id="st-replay" playsinline controls preload="metadata"></video>
         <p id="st-detail"></p>
+        <label id="st-videoOpt" hidden><input id="st-includeVideo" type="checkbox">
+          ${t("Usar este vídeo para aprender mis gestos","Learn my gestures from this video")}</label>
+        <p id="st-videoNote" class="muted" hidden></p>
         <div id="st-dictation">
           <h3>${t("Corregir dictado","Correct dictation")}</h3>
           <div class="st-compare">
@@ -215,6 +218,8 @@ export function mountStudio(root, lang, api, sync) {
     const mode = $("mode").value;
     $("privacy").textContent = t("Las tomas se guardan en este PC. Salir o cambiar de pestaña descarta el turno en curso. ",
       "Takes are saved on this computer. Leaving or hiding this tab discards an unfinished turn. ") +
+      (library?.learning?.motion ? t("Los vídeos nuevos se incluyen en el aprendizaje local de gestos. Puedes excluirlos en Mis tomas. ",
+        "New videos are included in local gesture training. You can exclude them in My takes. ") : "") +
       (mode === "face" ? t("Solo vídeo, sin micrófono.","Video only, no microphone.") :
       t("Vídeo y voz hasta una pausa o 24 s. ","Video and voice until a pause or 24 seconds. ") +
       (["call","profile"].includes(mode) ? t("El modelo del Hub recibe el texto de tu última respuesta para repreguntar. ",
@@ -479,6 +484,7 @@ export function mountStudio(root, lang, api, sync) {
   }
   function renderLibrary(data, focus) {
     library = data;
+    privacy();
     learning.render(data.learning);
     $("vocab").checked = data.vocabulary;
     const summary = Object.entries(data.dictation).filter(([,v])=>v.reviewed).map(([key,v])=>

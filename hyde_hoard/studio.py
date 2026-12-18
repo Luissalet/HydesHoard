@@ -6,6 +6,7 @@ from collections import Counter
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from io import BytesIO
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -312,6 +313,10 @@ class Studio:
                   "managed": self.engine is not None, "rates": self.rates,
                   "adapt": bool(self.selection.get("adapt")), "idle": sum(bool(r.get("idle")) for r in rows)}
         if owner:
+            if self.learning.motion:
+                rejected = set(self.learning.history.get("motion", {}).get("rejected", []))
+                for row in rows:
+                    row["motion_rejected"] = row.get("motion_source") in rejected
             result.update(takes=rows, active=self.active(), test_text=TEST_TEXT)
         result.update(dictation=dictation.summary(rows), vocabulary=self.voice.use_vocabulary,
                       learning=self.learning.status(rows))
@@ -413,11 +418,15 @@ class Studio:
                     row.setdefault("heard", "")
         self.root.mkdir(parents=True, mode=0o700, exist_ok=True)
         try:
+            if self.learning.motion:
+                row["motion_source"] = hashlib.sha256(blob).hexdigest()
             private(self.path(key, ".webm"), blob)
             if mode != "face":
                 private(self.path(key, ".wav"), wav)
             private(self.path(key, ".take.json"), row)
             self.update_pace()
+            if self.learning.motion:
+                self.learning.changed.set()
         except OSError:
             for ext in (".webm", ".wav"):
                 self.path(key, ext).unlink(missing_ok=True)
@@ -456,6 +465,19 @@ class Studio:
             row["training"] = describe(wav, reference)
             private(self.path(data.id, ".take.json"), row)
             self.update_pace()
+            self.learning.invalidate(self.rows())
+            return self.status(owner=True)
+
+    def include_motion(self, data: Include):
+        with self.lock:
+            row = self.get(data.id)
+            if not self.learning.motion or row["seconds"] < 1.5:
+                raise DomainError("studio_training", 409)
+            if data.enabled and not row.get("motion_source"):
+                video = self.path(data.id, ".webm").read_bytes()
+                row["motion_source"] = hashlib.sha256(video).hexdigest()
+            row["motion_excluded"] = not data.enabled
+            private(self.path(data.id, ".take.json"), row)
             self.learning.invalidate(self.rows())
             return self.status(owner=True)
 
@@ -652,6 +674,10 @@ def register_studio(app, owner, studio: Studio):
     @routes.put("/learning/include")
     def include(data: Include):
         return studio.include(data)
+
+    @routes.put("/learning/motion")
+    def motion(data: Include):
+        return studio.include_motion(data)
 
     @routes.post("/guide")
     def guide(data: FollowUp):

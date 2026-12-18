@@ -47,6 +47,16 @@ While running, Studio waits for 30 minutes of dictation and 60 minutes of voice 
 
 To enable on Windows, set up a private `learning.json` in the data directory. Supply absolute paths for `root` (shared with `BOLTAGON_LEARNING_DIR`), `hub_token_file`, `python`, `worker` (training_worker.py), `whisper` (Transformers), `baseline` (CTranslate2), `qwen` and `profiles`, plus `devices` (RTX 5060 Ti UUID list). Training requires 90 seconds of availability, reserves 13,824 MiB via the Hub and uses two low-priority logical processors. GPU 0 is excluded. System pressure, queued requests and lost reservations interrupt training. Other engines keep running. If both cards are reserved, the avatar can be stopped in Conversation. Aggregate status is available through `hyde_studio_status`. Only the owner controls `/api/studio/learning` and `/api/studio/learning/include`.
 
+### Learning speaking gestures
+
+In **Studio → My takes**, **Speaking gestures** tracks minutes of speech video and counts silent gestures separately. New clips of at least 1.5 seconds are enrolled when saved. **Learn my gestures from this video** can include earlier recordings or exclude a take. This is separate from transcripts, archive proposals and idle playback. Removing an enrolled example retires the affected model and deletes the video's measurements.
+
+The first round requires five minutes of speech video. Further rounds require two more minutes each. Keep one face in view under even lighting and vary the phrases. Silent gestures help estimate which movements occur together. A temporal model relates vocal energy, periodicity and spectral content to head pose and expression changes. Both tracks come from the original recording. Local measurements are stored under `tracks`. Clips with ambiguous detections, insufficient movement or insufficient audio for a speaking example are discarded.
+
+At least eight speaking examples are required for fitting and three for evaluation. Identical reading prompts stay in the same split. Activation requires at least a 1% reduction in normalized movement error against both neutral movement and the active fit on held-out examples. This does not measure visual likeness. On the next reply Ditto applies bounded head and expression offsets outside the mouth. The portrait and base renderer weights are preserved.
+
+In `learning.json` add `motion_python` (the video engine interpreter) and `ditto` (the folder containing `code` and `checkpoints`). The same speech training resource limits and reservations apply. The owner can change enrollment with `PUT /api/studio/learning/motion` using `id` and `enabled`. The `hyde_studio_status` tool returns aggregate `learning.motion` figures.
+
 ### Sync lips
 
 In an owner conversation, enable voice and select **Sync lips**. When the avatar engine is idle, Hyde draws a moving portrait in the browser without a photo or an additional GPU. Import a cadence profile from Dorian to adjust speech rhythm as well.

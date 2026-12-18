@@ -11,7 +11,7 @@ import time
 import httpx
 
 from .avatar import AvatarLink
-from .hoard_link.atomic import write_bytes_atomic
+from .hoard_link.atomic import read_json, write_bytes_atomic
 
 WORKER = Path(__file__).with_name("avatar_worker.py")
 TUNING_NAMES = ("STEPS", "SIZE", "EVERY", "ADAPT")
@@ -128,6 +128,9 @@ class AvatarEngine:
                     env["AVATAR_CPU_LIMIT"] = limit
             if self.engine_root:
                 env["AVATAR_ENGINE_ROOT"] = str(self.engine_root)
+                learning = read_json(self.data_dir / "learning.json", {})
+                if learning.get("motion_python") and learning.get("ditto") and learning.get("root"):
+                    env["AVATAR_MOTION_DIR"] = learning["root"]
             env.update({f"AVATAR_{name}": value for name, value in self.tuning.items()})
         return env
 

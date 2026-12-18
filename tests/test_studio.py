@@ -393,7 +393,8 @@ def test_pace_recomputed_on_add_delete_and_reload(tmp_path, clip):
 def test_camera_call_in_browser(tmp_path):
     pw = pytest.importorskip("playwright.sync_api")
     (tmp_path / "learning.json").write_text(json.dumps({
-        "root":str(tmp_path / "adjustments"), "devices":[], "hub_token_file":"none"}))
+        "root":str(tmp_path / "adjustments"), "devices":[], "hub_token_file":"none",
+        "ditto":"fake", "motion_python":"fake"}))
     server = uvicorn.Server(uvicorn.Config(make_app(tmp_path), host="127.0.0.1", port=PORT, log_level="error"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -434,6 +435,13 @@ def test_camera_call_in_browser(tmp_path):
             page.click("#nav-studio")
             page.wait_for_selector("#st-list button")
             assert page.locator("#st-list button").count() == 1
+            page.wait_for_selector("#st-includeVideo:checked")
+            assert page.locator("#st-meter-motion").evaluate("el => el.max === 300 && el.value > 0")
+            assert page.locator("#st-meter-asr").evaluate("el => el.value === 0")
+            page.uncheck("#st-includeVideo")
+            page.wait_for_function("document.querySelector('#st-meter-motion').value === 0")
+            page.check("#st-includeVideo")
+            page.wait_for_function("document.querySelector('#st-meter-motion').value > 0")
             left, right = page.locator("#st-heard"), page.locator("#st-transcript")
             assert not left.is_editable() and right.is_editable()
             assert left.input_value() == right.input_value() == "The telescope."

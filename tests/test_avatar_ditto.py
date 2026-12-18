@@ -89,6 +89,14 @@ def create(client, job_id, rate):
 
 def test_adapter_streams_jpeg_frames_timed_by_source_sample(tmp_path):
     root, reference = build_root(tmp_path)
+    revision = "f"*32
+    (tmp_path/"worker").mkdir()
+    (tmp_path/"worker"/"learning.json").write_text(json.dumps({
+        "root":str(tmp_path), "motion_python":ENGINE_PYTHON, "ditto":str(root)}))
+    (tmp_path/revision).mkdir()
+    (tmp_path/revision/"motion.json").write_text(json.dumps({"version":1, "weights":[[.05]*48]*40}))
+    index = tmp_path/"active.json"
+    index.write_text(json.dumps({"motion":{"id":revision}}))
     engine, first, state = start(tmp_path, root, reference)
     try:
         assert first["state"] in ("warming", "running"), engine.log_file.read_text(errors="replace")
@@ -110,6 +118,8 @@ def test_adapter_streams_jpeg_frames_timed_by_source_sample(tmp_path):
                 image = base64.b64decode(pictures[7]["data_base64"])
                 assert image.startswith(b"\xff\xd8\xff") and len(image) <= 24 * 1024
                 assert jpeg_size(image) == (320, 240)
+                assert probe(root)["motion_frames"] == (50 if job_id.startswith("a") else 0)
+                index.write_text("{}")  # restore stock motion on the next reply, keeping the worker warm
         done = probe(root)
         # 12 silent chunks of context come first, then the audio.
         assert done["chunks"] == 23 and done["frames"] == 55 and done["online"] is True and done["n_d"] == -1

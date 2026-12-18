@@ -47,6 +47,16 @@ La aplicación abierta espera 30 minutos de audio para dictado y 60 para el perf
 
 Para habilitarlo en Windows configura fuera del repositorio `learning.json` en la carpeta de datos. Incluye `root` (directorio privado compartido con `BOLTAGON_LEARNING_DIR`), `devices` (lista de UUID de RTX 5060 Ti), `hub_token_file`, `python`, `worker` (training_worker.py), `whisper` (pesos Transformers), `baseline` (directorio CTranslate2), `qwen` y `profiles`. Usa rutas absolutas. La cola espera 90 segundos de disponibilidad, reserva 13 824 MiB por el Hub y limita el proceso a dos procesadores lógicos de baja prioridad. Excluye la GPU 0 y se interrumpe por presión del sistema, otra petición en cola o pérdida de reserva. No detiene otros motores. Si ambas tarjetas están reservadas, puedes apagar el avatar en Conversación. El estado agregado se consulta mediante `hyde_studio_status`. Solo el propietario controla `/api/studio/learning` y `/api/studio/learning/include`.
 
+### Aprendizaje de gestos al hablar
+
+En **Estudio → Mis tomas**, **Gestos al hablar** muestra los minutos de vídeo con voz y el número de gestos silenciosos. Las grabaciones nuevas de al menos 1,5 segundos se inscriben al guardarse. La casilla **Usar este vídeo para aprender mis gestos** incorpora también grabaciones anteriores o excluye una toma. Esta selección es independiente de la corrección del dictado, el envío a Dorian y la reproducción en reposo. Al retirar una toma utilizada, Hyde retira su ajuste y descarta las mediciones de ese vídeo.
+
+El primer ajuste pide cinco minutos de vídeo hablado y los siguientes dos minutos adicionales. Graba con una sola cara visible, luz uniforme y variedad de frases. Los gestos silenciosos ayudan a estimar qué movimientos aparecen juntos. El modelo temporal aprende a relacionar la intensidad, periodicidad y distribución de frecuencias de la voz con la orientación de la cabeza y los cambios de expresión. El análisis usa las dos pistas del vídeo original y guarda mediciones locales en `tracks`. La cola descarta vídeos sin movimiento útil, con detecciones ambiguas o con audio insuficiente para una toma hablada.
+
+Se separan al menos ocho ejemplos hablados para entrenar y tres para evaluar. Las lecturas del mismo guion permanecen en el mismo grupo. La activación exige una reducción del error normalizado de movimiento de al menos un 1 % respecto al movimiento neutro y al ajuste activo en los vídeos reservados. Esta métrica no mide el parecido visual. En la siguiente respuesta Ditto aplica los desplazamientos limitados a la cabeza y los puntos de expresión ajenos a la boca. Se conservan el retrato y los pesos originales de Ditto.
+
+En `learning.json` añade `motion_python` (intérprete del motor de vídeo) y `ditto` (carpeta con `code` y `checkpoints`). Se aplican las mismas reservas y límites del aprendizaje de voz. El propietario cambia la participación mediante `PUT /api/studio/learning/motion` con `id` y `enabled`. La herramienta `hyde_studio_status` expone las cifras agregadas de `learning.motion`.
+
 ### Sincronizar los labios
 
 En una conversación propia, activa la voz y marca **Sincronizar labios**. Si no está funcionando el motor de avatar, Hyde dibuja un retrato animado en el navegador. No requiere una foto ni otra GPU. Para ajustar también el ritmo, importa el perfil de cadencia exportado desde Dorian.

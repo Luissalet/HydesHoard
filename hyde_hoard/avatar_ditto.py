@@ -12,6 +12,7 @@ Safety rules kept here, whatever the engine code does:
 - frames never touch the disk: the video writer is replaced by an in-memory sink.
 """
 
+import importlib.util
 import os
 from pathlib import Path
 import pickle
@@ -458,6 +459,18 @@ class Runtime:
 RUNTIME = Runtime()
 
 
+def motion_controls():
+    root = os.environ.get("AVATAR_MOTION_DIR")
+    if not root:
+        return {}
+    # The worker loads this engine as an isolated file, outside the web application's package.
+    path = Path(__file__).with_name("motion_style.py")
+    spec = importlib.util.spec_from_file_location("hyde_motion_style", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.active(root)
+
+
 class Engine:
     """One job on the shared pipeline. Its life, and the only ways through it:
 
@@ -536,7 +549,8 @@ class Engine:
             self.cadence = Cadence(queue, self.every, lambda: (self.first_at, self.per_frame, self.margin_ms / 1000),
                                    adapt=bool(settings["adapt"]), skipped=self._skipped)
             queue.put = self.cadence.put
-            self.sdk.setup_Nd(N_d=-1, fade_in=-1, fade_out=-1, ctrl_info={})
+            self.personal = motion_controls()
+            self.sdk.setup_Nd(N_d=-1, fade_in=-1, fade_out=-1, ctrl_info=self.personal)
             self.resampler = Resampler(self.rate)
             # In online mode the first window only gives context: its frames are never drawn. Feeding that much
             # silence first makes frame 0 match audio sample 0 (measured: without it, lips ran 2.4 s ahead).
@@ -719,11 +733,15 @@ class Engine:
             if failed is not None:  # speech the feeder could not turn into features: the job cannot complete
                 raise RuntimeError("The engine pipeline failed") from failed
             if more is not None:
+                if hasattr(getattr(self, "personal", None), "feed"):
+                    self.personal.feed(more)
                 self.audio = self.np.concatenate([self.audio, more])
             self._run_locked(final)
 
     def _run_locked(self, final: bool) -> None:
         np = self.np
+        if final and hasattr(getattr(self, "personal", None), "feed"):
+            self.personal.feed([], final=True)
         position = 0
         while len(self.audio) - position >= WINDOW or (final and position < len(self.audio)):
             if not final and self.processed + position + WINDOW > self._limit():

@@ -1,4 +1,4 @@
-"""A local queue derived entirely from explicitly reviewed takes. No recording or remote training."""
+"""Private learning queue for reviewed dictation and enrolled studio videos."""
 
 from array import array
 import hashlib
@@ -21,7 +21,7 @@ from .errors import DomainError
 from .hoard_link.atomic import read_json, write_bytes_atomic
 
 # First fit and amount of additional reviewed audio between subsequent fits.
-GOALS = {"asr": (1800, 900), "voice": (3600, 1800)}
+GOALS = {"asr": (1800, 900), "voice": (3600, 1800), "motion": (300, 120)}
 
 
 def digest(value):
@@ -48,6 +48,17 @@ def describe(wav, text):
 def samples(studio, rows, kind):
     result, seen = [], set()
     for row in reversed(rows):
+        if kind == "motion":
+            sha = row.get("motion_source")
+            if not sha or sha in seen or row.get("motion_excluded") or row["seconds"] < 1.5:
+                continue
+            seen.add(sha)
+            silent = row["mode"] == "face"
+            phrase = digest(" ".join(words(row["script"].casefold()))) if row.get("script") else sha
+            result.append(dict(video=str(studio.path(row["id"], ".webm")), sha=sha, key=sha,
+                               seconds=row["seconds"], silent=silent, phrase=phrase,
+                               holdout=not silent and int(phrase[:8], 16) % 5 == 0))
+            continue
         take = row.get("training")
         if not take or row.get("excluded") or row["mode"] == "face":
             continue
@@ -68,15 +79,22 @@ def samples(studio, rows, kind):
 def plan(items, kind, last):
     first, increment = GOALS[kind]
     keys = {s["key"] for s in items}
+    extra_info = {}
+    if kind == "motion":
+        rejected = set(last.get("rejected", []))
+        items = [s for s in items if s["key"] not in rejected]
+        extra_info.update(gestures=sum(s["silent"] for s in items), rejected=len(rejected))
+        items = [s for s in items if not s["silent"]]
     seconds = round(sum(s["seconds"] for s in items), 3)
     held = {s["phrase"] for s in items if s["holdout"]}
     trained = {s["phrase"] for s in items if not s["holdout"]}
-    previous = set(last.get("keys", []))
+    previous = set(last.get("keys", [])) if not last.get("insufficient") else set()
     extra = sum(s["seconds"] for s in items if s["key"] not in previous)
     missing = max(0, first - seconds, (increment - extra) if previous and previous <= keys else 0)
+    needed = (3, 8) if kind == "motion" else (5, 10)
+    diverse = len(held) >= needed[0] and len(trained) >= needed[1]
     return dict(count=len(items), seconds=seconds, goal=math.ceil(seconds + missing), held=len(held),
-                ready=not missing and len(held) >= 5 and len(trained) >= 10,
-                diverse=len(held) >= 5 and len(trained) >= 10)
+                ready=not missing and diverse, diverse=diverse, **extra_info)
 
 
 def environment(uuid):
@@ -91,6 +109,7 @@ class Learning:
         self.studio = studio
         self.config = read_json(studio.root.parent / "learning.json", {})
         self.root = Path(self.config["root"]) if self.config else None
+        self.motion = bool(self.root and self.config.get("ditto") and self.config.get("motion_python"))
         self.control = studio.root / "learning.json"
         self.paused = read_json(self.control, {}).get("paused", False)
         self.stop, self.changed = Event(), Event()
@@ -113,6 +132,10 @@ class Learning:
             return
         for kind in GOALS:
             keys = {s["key"] for s in samples(self.studio, rows, kind)}
+            if kind == "motion":
+                for track in (self.root / "tracks").glob("*.npz"):
+                    if re.fullmatch("[0-9a-f]{64}", track.stem) and track.stem not in keys:
+                        track.unlink(missing_ok=True)
             record = self.active.get(kind)
             if record and (not set(record["keys"]) <= keys or
                            (kind == "voice" and record["profile"] != self.profile())):
@@ -130,6 +153,8 @@ class Learning:
         result = dict(configured=True, paused=self.paused, running=self.running,
                       state="paused" if self.paused else self.reason or "collecting")
         for kind in GOALS:
+            if kind == "motion" and not self.motion:
+                continue
             last = self.history.get(kind, {})
             data = plan(samples(self.studio, rows, kind), kind, last)
             data["active"] = kind in self.active
@@ -194,6 +219,8 @@ class Learning:
                 return wait
             rows = self.studio.rows()
             for kind in GOALS:
+                if kind == "motion" and not self.motion:
+                    continue
                 batch = samples(self.studio, rows, kind)
                 if plan(batch, kind, self.history.get(kind, {}))["ready"]:
                     if kind != "voice" or self.profile():
@@ -223,14 +250,19 @@ class Learning:
         folder = self.root / ("job-" + revision)
         folder.mkdir(mode=0o700)
         try:
-            job = {key: self.config[key] for key in ("whisper", "baseline", "qwen")}
+            keys = ("ditto",) if kind == "motion" else ("whisper", "baseline", "qwen")
+            job = {key: self.config[key] for key in keys}
             job.update(kind=kind, uuid=current[0], samples=batch)
             if kind == "voice":
                 job["profile"] = self.profile()
                 job["reference"] = str(Path(self.config["profiles"]) / job["profile"] / "reference.wav")
             if old := self.active.get(kind):
                 path = self.root / old["id"]
-                job["previous"] = str(path if kind == "asr" else path / "speaker.json")
+                if kind == "motion":
+                    path = path / "motion.json"
+                elif kind == "voice":
+                    path = path / "speaker.json"
+                job["previous"] = str(path)
             save(folder / "job.json", job)
             if not self.execute(folder, current):
                 return
@@ -249,7 +281,11 @@ class Learning:
     def execute(self, folder, current):
         alive = folder / "alive"
         alive.touch()
-        args = [self.config["python"], "-I", "-B", self.config["worker"], str(folder)]
+        if read_json(folder / "job.json", {}).get("kind") == "motion":
+            python, worker = self.config["motion_python"], str(Path(__file__).with_name("motion_worker.py"))
+        else:
+            python, worker = self.config["python"], self.config["worker"]
+        args = [python, "-I", "-B", worker, str(folder)]
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "IDLE_PRIORITY_CLASS", 0)
         start = renewed = time.monotonic()
         child = subprocess.Popen(args, cwd=folder, env=environment(current[0]), creationflags=flags,
@@ -276,13 +312,27 @@ class Learning:
 
     def finish(self, job, folder, revision):
         result = read_json(folder / "result.json")
+        kind = job["kind"]
+        record = dict(keys=[s["key"] for s in job["samples"]], profile=job.get("profile"))
+        if kind == "motion":
+            tracks = self.root / "tracks"
+            tracks.mkdir(mode=0o700, exist_ok=True)
+            for path in (folder / "tracks").glob("*.npz"):
+                if path.stem in record["keys"] and re.fullmatch("[0-9a-f]{64}", path.stem):
+                    path.replace(tracks / path.name)
+            record.update(rejected=result["rejected"], insufficient=result.get("insufficient", False))
+            if record["insufficient"]:
+                self.history[kind] = record
+                save(self.root / "scores.json", self.history)
+                return
         before, after = float(result["before"]), float(result["after"])
         if not all(math.isfinite(x) and x >= 0 for x in (before, after)):
             raise ValueError("metric")
-        kind = job["kind"]
         score = dict(before=round(before, 6), after=round(after, 6), improved=after + 1e-5 < before,
                      tested=sum(s["holdout"] for s in job["samples"]))
-        record = dict(keys=[s["key"] for s in job["samples"]], profile=job.get("profile"))
+        if kind == "motion":
+            score.update(tested=result["tested"], trained=result["trained"],
+                         improved=after + 1e-5 < .99 * before)
         if score["improved"]:
             target = self.root / revision
             if kind == "asr":
@@ -293,7 +343,8 @@ class Learning:
                 model.rename(target)
             else:
                 target.mkdir(mode=0o700)
-                save(target / "speaker.json", read_json(folder / "speaker.json"))
+                name = "motion.json" if kind == "motion" else "speaker.json"
+                save(target / name, read_json(folder / name))
             self.publish(kind, dict(record, id=revision))
         self.history[kind] = dict(record, score=score)
         save(self.root / "scores.json", self.history)

@@ -130,6 +130,8 @@ class StreamSDK:
 
     def setup_Nd(self, N_d, fade_in=-1, fade_out=-1, ctrl_info=None):
         self.N_d = N_d
+        self.ctrl_info = ctrl_info
+        self.motion_frames = 0
 
     def run_chunk(self, audio_chunk, chunksize=(3, 5, 2)):
         if len(audio_chunk) != 6480 or audio_chunk.dtype != np.float32:
@@ -142,6 +144,8 @@ class StreamSDK:
             # valid_clip_len features only give context, so they never become frames.
             self.features += 1
             if self.features > self.audio2motion.valid_clip_len:
+                if self.ctrl_info is not None and self.ctrl_info.get(self.made, {}).get("delta_pitch"):
+                    self.motion_frames += 1
                 self.warp_f3d_queue.put(self.made)
                 self.made += 1
 
@@ -168,6 +172,7 @@ class StreamSDK:
         self.warp_f3d_queue.put(None)
         for thread in self.thread_list:
             thread.join()
-        probe(chunks=self.chunks, frames=self.made, online=self.online_mode, n_d=self.N_d, blend_ok=self.blend_ok)
+        probe(chunks=self.chunks, frames=self.made, online=self.online_mode, n_d=self.N_d,
+              blend_ok=self.blend_ok, motion_frames=self.motion_frames)
         if self.worker_exception is not None:
             raise self.worker_exception
