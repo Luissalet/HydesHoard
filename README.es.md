@@ -39,6 +39,14 @@ Selecciona las palabras que quieras guardar y pulsa **Añadir a Boltagon y usar 
 
 Si Boltagon no detectó voz, **Probar el audio completo con más volumen** usa una copia temporal sin recortar con hasta 9 dB de ganancia. Escucha el original y revisa la sugerencia antes de confirmarla. Esta prueba conserva el audio y el resultado inicial. No modifica la tasa de error por sí sola.
 
+### Aprendizaje local de Boltagon
+
+**Guardar corrección** añade al conjunto de ajuste el texto literal y el audio apto, incluso si ya era correcto. Enviar una ficha a Dorian por sí solo no autoriza el ajuste. Los gestos, el silencio, la saturación y los duplicados quedan fuera. Desmarca la casilla de una toma para excluirla. Corregir, excluir o borrar un ejemplo utilizado retira la revisión afectada. **Pausar** interrumpe el trabajo y conserva los ajustes activos. **Volver a los modelos base** retira ambos ajustes y pausa la cola sin borrar las tomas.
+
+La aplicación abierta espera 30 minutos de audio para dictado y 60 para el perfil vocal. Las siguientes rondas requieren 15 y 30 minutos adicionales respectivamente. Para voz se necesita una referencia autorizada y tomas con evaluación de voz de al menos tres segundos. Una partición reproducible por frase reserva en torno al 20 % para evaluación, con al menos cinco frases distintas de prueba y diez de aprendizaje. Solo se activa una revisión que mejore a la original y a la activa en las mismas muestras de prueba. El dictado cambia en la siguiente petición de Boltagon. El ajuste vocal conserva la referencia y personaliza el vector de hablante del perfil. Escucha el resultado para valorar el parecido.
+
+Para habilitarlo en Windows configura fuera del repositorio `learning.json` en la carpeta de datos. Incluye `root` (directorio privado compartido con `BOLTAGON_LEARNING_DIR`), `devices` (lista de UUID de RTX 5060 Ti), `hub_token_file`, `python`, `worker` (training_worker.py), `whisper` (pesos Transformers), `baseline` (directorio CTranslate2), `qwen` y `profiles`. Usa rutas absolutas. La cola espera 90 segundos de disponibilidad, reserva 13 824 MiB por el Hub y limita el proceso a dos procesadores lógicos de baja prioridad. Excluye la GPU 0 y se interrumpe por presión del sistema, otra petición en cola o pérdida de reserva. No detiene otros motores. Si ambas tarjetas están reservadas, puedes apagar el avatar en Conversación. El estado agregado se consulta mediante `hyde_studio_status`. Solo el propietario controla `/api/studio/learning` y `/api/studio/learning/include`.
+
 ### Sincronizar los labios
 
 En una conversación propia, activa la voz y marca **Sincronizar labios**. Si no está funcionando el motor de avatar, Hyde dibuja un retrato animado en el navegador. No requiere una foto ni otra GPU. Para ajustar también el ritmo, importa el perfil de cadencia exportado desde Dorian.

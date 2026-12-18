@@ -30,8 +30,10 @@ def main() -> int:
                          token_file=Path(configured_token) if configured_token else None,
                          voice=Voice.from_env(args.data_dir), demo_setup=demo_setup)
         try:
+            app.state.studio.learning.start()
             uvicorn.run(app, host="127.0.0.1", port=args.port)
         finally:
+            app.state.studio.learning.close()
             if app.state.avatar_engine is not None:
                 app.state.avatar_engine.stop()
     return 0

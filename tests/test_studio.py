@@ -392,6 +392,8 @@ def test_pace_recomputed_on_add_delete_and_reload(tmp_path, clip):
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="Needs FFmpeg")
 def test_camera_call_in_browser(tmp_path):
     pw = pytest.importorskip("playwright.sync_api")
+    (tmp_path / "learning.json").write_text(json.dumps({
+        "root":str(tmp_path / "adjustments"), "devices":[], "hub_token_file":"none"}))
     server = uvicorn.Server(uvicorn.Config(make_app(tmp_path), host="127.0.0.1", port=PORT, log_level="error"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -409,6 +411,11 @@ def test_camera_call_in_browser(tmp_path):
             page.on("pageerror", lambda exc: errors.append(str(exc)))
             page.goto(BASE)
             page.click("#nav-studio")
+            page.wait_for_selector("#st-training")
+            page.click("#st-pauseTraining")
+            page.wait_for_function("document.querySelector('#st-trainState').textContent === 'En pausa'")
+            page.click("#st-pauseTraining")
+            page.wait_for_function("document.querySelector('#st-trainState').textContent === 'Reuniendo tomas'")
             page.uncheck("#st-say")
             page.click("#st-start")
             page.wait_for_selector("#st-video:visible")
@@ -442,6 +449,12 @@ def test_camera_call_in_browser(tmp_path):
             page.fill("#st-transcript", "The telescope moves.")
             page.click("#st-check")
             page.wait_for_selector("#st-terms input")
+            page.wait_for_selector("#st-include:checked")
+            assert page.locator("#st-meter-asr").evaluate("el => el.value > 0")
+            page.uncheck("#st-include")
+            page.wait_for_function("document.querySelector('#st-meter-asr').value === 0")
+            page.check("#st-include")
+            page.wait_for_function("document.querySelector('#st-meter-asr').value > 0")
             assert "33,3%" in page.inner_text("#st-score")
             assert "1 error en 3 palabras" in page.inner_text("#st-score")
             assert right.input_value() == "The telescope moves." and left.input_value() == "The telescope."

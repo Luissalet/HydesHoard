@@ -26,6 +26,7 @@ from pydantic import Field, ValidationError
 from .avatar_engine import AvatarEngine
 from . import dictation
 from .errors import DomainError
+from .learning import Learning, describe
 from .hoard_link.atomic import read_json, write_bytes_atomic
 from .models import StrictModel, Language
 from .personal_interview import PersonalInterview, Topic
@@ -50,6 +51,10 @@ class Choose(StrictModel):
 
 
 class Adapt(StrictModel):
+    enabled: bool
+
+
+class Include(Take):
     enabled: bool
 
 
@@ -221,6 +226,7 @@ class Studio:
                 self.engine.reference = str(target)
         self.voice.studio_file = self.root / "active-voice.json"
         self.update_pace()
+        self.learning = Learning(self)
 
     def update_pace(self):
         rows = self.rows()
@@ -307,7 +313,8 @@ class Studio:
                   "adapt": bool(self.selection.get("adapt")), "idle": sum(bool(r.get("idle")) for r in rows)}
         if owner:
             result.update(takes=rows, active=self.active(), test_text=TEST_TEXT)
-        result.update(dictation=dictation.summary(rows), vocabulary=self.voice.use_vocabulary)
+        result.update(dictation=dictation.summary(rows), vocabulary=self.voice.use_vocabulary,
+                      learning=self.learning.status(rows))
         return result
 
     def active(self):
@@ -446,8 +453,20 @@ class Studio:
             if previous.get("repeat"):
                 review["repeat"] = {**previous["repeat"], **dictation.compare(reference, previous["repeat"]["text"])}
             row.update(dictation=review, wpm=rate(wav, reference))
+            row["training"] = describe(wav, reference)
             private(self.path(data.id, ".take.json"), row)
             self.update_pace()
+            self.learning.invalidate(self.rows())
+            return self.status(owner=True)
+
+    def include(self, data: Include):
+        with self.lock:
+            row = self.get(data.id)
+            if not row.get("training"):
+                raise DomainError("studio_no_reference", 422)
+            row["excluded"] = not data.enabled
+            private(self.path(data.id, ".take.json"), row)
+            self.learning.invalidate(self.rows())
             return self.status(owner=True)
 
     def dictation_action(self, data, *, retry=False):
@@ -585,6 +604,8 @@ class Studio:
                     self.engine.stop()
                     self.engine.reference = str(target) if target else None
             self.selection = selection
+            if data.channel == "voice":
+                self.learning.invalidate(self.rows())
             return self.status(owner=True)
 
     def remove(self, key):
@@ -603,6 +624,7 @@ class Studio:
             for suffix in (".webm", ".wav", ".jpg", ".mp4", ".idle.json", ".take.json"):
                 self.path(key, suffix).unlink(missing_ok=True)
             self.update_pace()
+            self.learning.invalidate(self.rows())
             return self.status(owner=True)
 
 
@@ -614,6 +636,22 @@ def register_studio(app, owner, studio: Studio):
     @routes.get("")
     def library():
         return studio.status(owner=True)
+
+    @routes.get("/learning")
+    def learning():
+        return studio.learning.status(studio.rows())
+
+    @routes.put("/learning")
+    def configure(data: Adapt):
+        return studio.learning.control_queue(not data.enabled)
+
+    @routes.delete("/learning")
+    def reset_learning():
+        return studio.learning.control_queue(True, reset=True)
+
+    @routes.put("/learning/include")
+    def include(data: Include):
+        return studio.include(data)
 
     @routes.post("/guide")
     def guide(data: FollowUp):

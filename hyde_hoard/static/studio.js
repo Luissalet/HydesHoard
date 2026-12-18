@@ -1,4 +1,5 @@
 import { finishOnPause } from "./voice.js";
+import { learningPanel } from "./learning.js";
 
 const pause = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 const url = "/api/studio";
@@ -79,6 +80,7 @@ export function mountStudio(root, lang, api, sync) {
       <p class="muted" id="st-rates"></p>
       <label><input id="st-vocab" type="checkbox"> ${t("Usar el vocabulario de Boltagon en el dictado de Hyde","Use Boltagon vocabulary when dictating in Hyde")}</label>
       <p class="muted" id="st-accuracy"></p>
+      <section id="st-training" hidden></section>
     </div>
     <div class="st-library">
       <div id="st-list"></div>
@@ -111,6 +113,9 @@ export function mountStudio(root, lang, api, sync) {
             <button type="button" id="st-copyCandidate" hidden>${t("Copiar al campo para revisar","Copy to field for review")}</button>
           </div>
           <p id="st-score" class="muted"></p>
+          <label id="st-participation" hidden><input type="checkbox" id="st-include">
+            ${t("Incluir esta toma en el aprendizaje de Boltagon","Include this take in Boltagon training")}</label>
+          <p id="st-eligibility" class="muted" hidden></p>
           <p id="st-diff"></p>
           <div class="st-buttons">
             <button type="button" class="primary" id="st-check">${t("Guardar corrección","Save correction")}</button>
@@ -398,6 +403,7 @@ export function mountStudio(root, lang, api, sync) {
     $("repeat").hidden = dirty;
   }
   function showDictation(row) {
+    learning.showTake(row);
     $("dictation").hidden = row.mode === "face";
     $("quiet").hidden = row.issue !== "no_speech" && row.heard !== "";
     $("candidate").textContent = "";
@@ -470,6 +476,7 @@ export function mountStudio(root, lang, api, sync) {
   }
   function renderLibrary(data, focus) {
     library = data;
+    learning.render(data.learning);
     $("vocab").checked = data.vocabulary;
     const summary = Object.entries(data.dictation).filter(([,v])=>v.reviewed).map(([key,v])=>
       key.toUpperCase()+" · "+v.reviewed+t(" tomas revisadas · "," reviewed takes · ")+score(v)+
@@ -649,6 +656,7 @@ export function mountStudio(root, lang, api, sync) {
       });
     }
   };
+  const learning = learningPanel($, t, api, () => selected, renderLibrary, inform, message);
   function hide() { if (document.hidden) stop(); }
   document.addEventListener("visibilitychange",hide);
   window.addEventListener("pagehide",stop);
@@ -656,6 +664,7 @@ export function mountStudio(root, lang, api, sync) {
   refresh().then(()=>{ if (!closed) resetGuide(false); }).catch(err=>{ if (!closed) inform(message(err),true); });
   return {stop,close() {
     closed=true;
+    learning.close();
     stop();
     clearAudio();
     $("replay").pause();

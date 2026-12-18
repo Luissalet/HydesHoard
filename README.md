@@ -39,6 +39,14 @@ Select desired terms and click **Add to Boltagon and use in Hyde** to add them t
 
 When Boltagon detected no speech, **Try the full recording with more volume** uses a temporary untrimmed copy with up to 9 dB of gain. Listen to the original and check the suggested words before confirming. This preserves the audio and first recognition and leaves scores unchanged until review.
 
+### Local Boltagon training
+
+**Save correction** includes eligible audio and a verbatim transcript, even if the original was accurate. Submitting a Dorian card alone never enrolls a take. Gestures, silence, clipping and duplicates are excluded. Uncheck an individual take to exclude it. Changing or removing a training example retires the affected revision. **Pause** interrupts work while preserving active revisions. **Restore base models** retires both adjustments and pauses the queue while keeping the recordings.
+
+While running, Studio waits for 30 minutes of dictation and 60 minutes of voice data. Later rounds require another 15 and 30 minutes respectively. Voice requires an authorized reference and quality-checked takes at least three seconds long. A stable phrase split holds out about 20 percent with at least five distinct evaluation and ten training phrases. A revision must beat the original and active revision on the same held-out data. Dictation changes on the next Boltagon request. Voice adaptation keeps the original reference and fits a speaker vector for that profile. Listen to judge likeness.
+
+To enable on Windows, set up a private `learning.json` in the data directory. Supply absolute paths for `root` (shared with `BOLTAGON_LEARNING_DIR`), `hub_token_file`, `python`, `worker` (training_worker.py), `whisper` (Transformers), `baseline` (CTranslate2), `qwen` and `profiles`, plus `devices` (RTX 5060 Ti UUID list). Training requires 90 seconds of availability, reserves 13,824 MiB via the Hub and uses two low-priority logical processors. GPU 0 is excluded. System pressure, queued requests and lost reservations interrupt training. Other engines keep running. If both cards are reserved, the avatar can be stopped in Conversation. Aggregate status is available through `hyde_studio_status`. Only the owner controls `/api/studio/learning` and `/api/studio/learning/include`.
+
 ### Sync lips
 
 In an owner conversation, enable voice and select **Sync lips**. When the avatar engine is idle, Hyde draws a moving portrait in the browser without a photo or an additional GPU. Import a cadence profile from Dorian to adjust speech rhythm as well.
