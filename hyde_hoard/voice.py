@@ -24,6 +24,7 @@ from .cadence import Cadence
 from .clients import local_url
 from .conversation import AUDIO_POLICY, COPY, TurnTiming
 from .errors import DomainError
+from .dictation import hint
 from .hoard_link.atomic import read_json, write_bytes_atomic, write_json_atomic
 from .models import Language, StrictModel, Turn, VoiceProfileId
 
@@ -107,6 +108,7 @@ class Voice:
         self.imported_grant_file = settings_file.with_name("voice-profile-grant.json")
         self.studio_file: Path | None = None
         self.studio_speed: dict[str, float] = {}
+        self.use_vocabulary = False
         self.grant_file = grant_file
         self.transport = transport
         self._lock = RLock()
@@ -404,12 +406,17 @@ class Voice:
             job.ended.set()
         yield _json_line({"type": "end", "state": "error", "reason": "voice_unavailable"})
 
-    def transcribe(self, recording: bytes, mime: str, lang: Language) -> str:
+    def transcribe(self, recording: bytes, mime: str, lang: Language, *, prompt: str | None = None) -> str:
+        if prompt is None and self.use_vocabulary:
+            try:
+                prompt = hint(self)
+            except DomainError:
+                prompt = ""  # The vocabulary service is optional for ordinary dictation.
         try:
             response = self._request(
                 "POST", "/v1/audio/transcriptions", timeout=52,
                 files={"file": ("recording" + RECORDING_SUFFIXES[mime], recording, mime)},
-                data={"model": "whisper-1", "language": lang},
+                data={"model": "whisper-1", "language": lang, **({"prompt": prompt} if prompt else {})},
             )
         except DomainError:
             raise DomainError("transcription_unavailable", 503) from None

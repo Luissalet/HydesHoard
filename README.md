@@ -29,6 +29,14 @@ Use **Dorian interview** to answer in your own words. Prompts combine coverage f
 
 On Windows, `HYDE_AVATAR_CPU_LIMIT` restricts the GPU avatar worker to the specified number of available logical processors and lowers its priority. With this setting, startup allows up to six minutes.
 
+### Test dictation with Boltagon
+
+Under **My takes**, play a spoken recording. **Dictation test** preserves the original recognition. Readings start with the script as a provisional reference. Enter what you actually said and click **Confirm transcript**. Proposing a checked answer to Dorian also supplies a reference when the take has none.
+
+Word error rate divides the minimum number of substitutions, omissions and insertions by the reference word count. Scoring ignores case and punctuation and keeps accents. Arrows show recognition and correction, with ∅ for a missing word. Language totals count reviewed takes only. **Retest same audio** compares the first and most recent recognition on the same WAV. Paired totals count only repeated takes.
+
+Select desired terms and click **Add to Boltagon and use in Hyde** to add them to Boltagon's shared dictation preferences and enable hints for subsequent transcriptions in Hyde. The recognizer receives up to 1000 characters of vocabulary, newest terms first. Turn off hints in Hyde and remove terms in Boltagon's dictation settings. Deleting a recording removes its scores and leaves the vocabulary intact. Hints guide recognition without retraining the model.
+
 ### Sync lips
 
 In an owner conversation, enable voice and select **Sync lips**. When the avatar engine is idle, Hyde draws a moving portrait in the browser without a photo or an additional GPU. Import a cadence profile from Dorian to adjust speech rhythm as well.

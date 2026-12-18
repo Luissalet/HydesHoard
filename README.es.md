@@ -29,6 +29,14 @@ En **Entrevista con Dorian** habla con naturalidad. La guía combina la cobertur
 
 En Windows, `HYDE_AVATAR_CPU_LIMIT` limita el proceso auxiliar del avatar con GPU al número indicado de procesadores lógicos disponibles y reduce su prioridad. Con este ajuste el arranque admite hasta seis minutos.
 
+### Medir el dictado con Boltagon
+
+En **Mis tomas**, escucha una grabación con voz. **Prueba de dictado** conserva lo que entendió Boltagon. Si era una lectura, parte del guion como referencia provisional. Escribe exactamente lo que dijiste y pulsa **Confirmar transcripción**. Al proponer una respuesta revisada a Dorian, su texto también sirve de referencia si todavía no has confirmado una para esa toma.
+
+La tasa de error por palabra es el número mínimo de sustituciones, omisiones y palabras añadidas dividido entre las palabras de referencia. Se ignoran signos y mayúsculas y se conservan las tildes. Las flechas muestran el reconocimiento y la corrección. El símbolo ∅ representa una ausencia. Los porcentajes por idioma cuentan solo tomas revisadas. **Repetir con el mismo audio** compara el primer reconocimiento con el último intento sobre el mismo WAV. El resumen de repeticiones solo cuenta las tomas probadas de nuevo.
+
+Selecciona las palabras que quieras guardar y pulsa **Añadir a Boltagon y usar en Hyde**. Esto añade términos a los ajustes generales de dictado de Boltagon y activa sus pistas en las próximas transcripciones de Hyde. El reconocedor recibe hasta 1000 caracteres de vocabulario, empezando por los últimos términos añadidos. Puedes desactivar las pistas en Hyde y eliminar términos en los ajustes de Boltagon. Borrar una toma elimina sus mediciones y conserva el vocabulario. Las pistas orientan al reconocedor sin reentrenar el modelo.
+
 ### Sincronizar los labios
 
 En una conversación propia, activa la voz y marca **Sincronizar labios**. Si no está funcionando el motor de avatar, Hyde dibuja un retrato animado en el navegador. No requiere una foto ni otra GPU. Para ajustar también el ritmo, importa el perfil de cadencia exportado desde Dorian.

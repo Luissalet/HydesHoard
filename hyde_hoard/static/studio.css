@@ -44,6 +44,11 @@
 .st-learning { margin-block: .85rem 1.25rem; }
 .st-learning p, #st-gestures p { margin: .35rem 0 0; }
 #st-review textarea { width: 100%; min-height: 5rem; resize: vertical; }
+#st-dictation { border-bottom: var(--rim); padding-bottom: .6rem; overflow-wrap: anywhere; }
+#st-dictation p { margin: .55rem 0; }
+#st-terms, #st-accuracy, #st-rates { margin-block: .6rem; }
+#st-diff, #st-repeat { color: var(--hoard-accent-strong); }
+#st-terms label { cursor: pointer; }
 #st-delete { margin-top: .85rem; }
 #st-feedback, #st-alert { overflow-wrap: anywhere; }
 @media (max-width: 760px) {

@@ -16,6 +16,9 @@ export function mountStudio(root, lang, api, sync) {
     dialogue: t("Te dicen esto. ¿Qué contestas?","Your partner says this. How do you respond?"),
     face: t("Gesto sin voz · 6 s","Silent expression · 6 s") };
   const errors = {
+    studio_no_reference: t("Confirma el texto literal antes de repetir la prueba.","Confirm the exact words before retesting."),
+    studio_vocabulary: t("No se pudo actualizar el vocabulario de Boltagon. Comprueba los ajustes.","Could not update Boltagon vocabulary. Check settings."),
+    studio_vocabulary_full: t("No hay sitio para más términos. Revisa el vocabulario en Boltagon.","No room for more terms. Check vocabulary in Boltagon."),
     studio_storage: t("No se pudo guardar el cambio. Comprueba el espacio disponible.","Could not save your change. Check available disk space."),
     studio_dorian: t("Abre Dorian personal desde el Hub y vuelve a intentarlo. Tu toma sigue en Hyde.","Open personal Dorian from the Hub and try again. Your take is still in Hyde."),
     studio_dorian_check: t("Comprueba en Dorian si llegó la propuesta. Se ha evitado repetir el envío.","Check Dorian for the proposal. A duplicate submission was prevented."),
@@ -73,12 +76,32 @@ export function mountStudio(root, lang, api, sync) {
     <div class="st-learning">
       <label><input id="st-pace" type="checkbox"> ${t("Adaptar el ritmo de «Mi voz» con las próximas tomas y las guardadas","Adapt My voice speed using new and saved takes")}</label>
       <p class="muted" id="st-rates"></p>
+      <label><input id="st-vocab" type="checkbox"> ${t("Usar el vocabulario de Boltagon en el dictado de Hyde","Use Boltagon vocabulary when dictating in Hyde")}</label>
+      <p class="muted" id="st-accuracy"></p>
     </div>
     <div class="st-library">
       <div id="st-list"></div>
       <div id="st-review" hidden>
         <video id="st-replay" playsinline controls preload="metadata"></video>
         <p id="st-detail"></p>
+        <div id="st-dictation">
+          <h3>${t("Prueba de dictado","Dictation test")}</h3>
+          <strong>${t("Boltagon entendió","Boltagon heard")}</strong>
+          <p id="st-heard"></p>
+          <label>${t("Lo que dijiste exactamente","Your exact words")}<textarea id="st-transcript" rows="2" maxlength="1000"></textarea></label>
+          <p id="st-score" class="muted"></p>
+          <p id="st-diff"></p>
+          <div class="st-buttons">
+            <button type="button" class="primary" id="st-check">${t("Confirmar transcripción","Confirm transcript")}</button>
+            <button type="button" id="st-retest">${t("Repetir con el mismo audio","Retest same audio")}</button>
+          </div>
+          <div id="st-suggestions" hidden>
+            <p class="muted">${t("Elige nombres o términos para el vocabulario general de Boltagon. Se conservarán si borras la toma. Puedes quitarlos en sus ajustes de dictado.","Choose names or terms for Boltagon’s shared vocabulary. They stay when you delete a take. Remove them in its dictation settings.")}</p>
+            <div class="st-options" id="st-terms"></div>
+            <button id="st-add" type="button" disabled>${t("Añadir a Boltagon y usar en Hyde","Add to Boltagon and use in Hyde")}</button>
+          </div>
+          <p id="st-repeat"></p>
+        </div>
         <div id="st-dorian" hidden>
           <h3>${t("Perfil personal de Dorian","Personal Dorian profile")}</h3>
           <p id="st-question"></p>
@@ -92,7 +115,7 @@ export function mountStudio(root, lang, api, sync) {
             <a href="http://127.0.0.1:8741/" target="_blank" rel="noopener noreferrer">${t("Abrir Dorian","Open Dorian")}</a></div>
         </div>
         <div id="st-voice">
-          <label>${t("Lo que has dicho","What you said")}<textarea id="st-transcript" rows="2" maxlength="1000"></textarea></label>
+          <h3>${t("Referencia de voz","Voice reference")}</h3>
           <p class="muted" id="st-testline"></p>
           <label id="st-consent"><input type="checkbox" id="st-own"> ${t("Es mi voz y autorizo crear un perfil privado en este equipo para Hyde.","I recorded my own voice and agree to create a private profile on this device for Hyde.")}</label>
           <div class="st-buttons">
@@ -142,7 +165,7 @@ export function mountStudio(root, lang, api, sync) {
     $("mode").disabled = !off;
     $("mood").disabled = $("skip").disabled = !(off || ready);
     $("review").inert = $("list").inert = !off || busy;
-    $("pace").disabled = !off || busy;
+    $("vocab").disabled = $("pace").disabled = !off || busy;
     $("resetVoice").disabled = $("resetImage").disabled = !off || busy;
   }
   function stop() {
@@ -296,6 +319,7 @@ export function mountStudio(root, lang, api, sync) {
         renderPhase("saving",t("Guardando y comprobando la toma…","Saving and checking take…"));
         const args = new URLSearchParams({mode:current.mode,mood:current.mood,lang});
         const headers = {"X-Hoard-Request":"1"};
+        if (current.mode === "read") headers["X-Interview-Prompt"] = encodeURIComponent(current.text);
         if (current.mode === "profile") {
           args.set("topic",current.topic);
           args.set("follow_up",String(current.follow_up));
@@ -330,6 +354,36 @@ export function mountStudio(root, lang, api, sync) {
     if (audioURL) URL.revokeObjectURL(audioURL);
     audioURL = null;
   }
+  const score = data => data.errors + t(" errores en "," errors in ") + data.words +
+    t(" palabras · Tasa de error "," words · Word error rate ") + data.wer.toLocaleString(lang) + "%";
+  const diff = data => data.changes.map(c => (c.heard || "∅")+" → "+(c.expected || "∅")).join("  ·  ");
+  function showDictation(row) {
+    $("dictation").hidden = row.mode === "face";
+    const check = row.dictation, first = check?.original || row.preview, last = check?.repeat;
+    $("heard").textContent = row.heard ?? (row.prepared ? "" : row.transcript);
+    if (!$("heard").textContent) $("heard").textContent = row.heard === "" ? t("Sin voz reconocida","No speech detected") :
+      t("Se transcribirá de nuevo al confirmar.","Audio will be transcribed again on confirmation.");
+    $("transcript").value = check?.reference || row.script || row.transcript;
+    $("score").textContent = check ? score(first) : row.script ?
+      t("Comprueba el guion con el audio. ","Compare the script to the recording. ")+(first ? score(first) : "") :
+      t("Escucha la toma y corrige el texto. Se ignoran signos y mayúsculas.","Listen and correct the text. Punctuation and case are ignored.");
+    $("diff").textContent = first ? diff(first) : "";
+    $("check").disabled = !$("transcript").value.trim();
+    $("retest").disabled = !check;
+    $("repeat").textContent = last ? (last.hints ? t("Con vocabulario","With vocabulary") : t("Sin vocabulario","Without vocabulary"))+
+      " · "+score(last)+" · "+(last.text || t("Sin voz reconocida","No speech detected"))+" "+diff(last) : "";
+    const terms = [...new Set((check?.original.changes || []).map(c=>c.expected).filter(s=>s && s.length<=128))];
+    $("suggestions").hidden = !terms.length;
+    $("add").disabled = true;
+    $("terms").replaceChildren(...terms.map(term=>{
+      const label=document.createElement("label"), box=document.createElement("input");
+      box.type="checkbox";
+      box.value=term;
+      box.onchange=()=>{ $("add").disabled = !$("terms").querySelector("input:checked"); };
+      label.append(box, " "+term);
+      return label;
+    }));
+  }
   function show(row) {
     selected = row;
     clearAudio();
@@ -340,8 +394,7 @@ export function mountStudio(root, lang, api, sync) {
     if (!row) return;
     for (const b of $("list").children) b.setAttribute("aria-pressed",String(b.dataset.id === row.id));
     $("replay").src = url+"/takes/"+row.id;
-    $("transcript").value = row.transcript;
-    $("transcript").disabled = !!row.prepared;
+    showDictation(row);
     $("testline").textContent = t("Frase de prueba · ","Test phrase · ") + library.test_text[row.lang];
     $("consent").hidden = !!row.prepared;
     $("own").checked = false;
@@ -351,7 +404,7 @@ export function mountStudio(root, lang, api, sync) {
       const done = !!row.proposal || !!row.sending;
       $("question").textContent = row.question;
       $("topic").value = row.proposal?.topic || row.topic;
-      $("answer").value = row.proposal?.text || row.transcript;
+      $("answer").value = row.proposal?.text || row.dictation?.reference || row.transcript;
       $("verified").checked = false;
       $("propose").disabled = true;
       $("topic").disabled = $("answer").disabled = $("verbatim").hidden = $("propose").hidden = done;
@@ -372,6 +425,11 @@ export function mountStudio(root, lang, api, sync) {
   }
   function renderLibrary(data, focus) {
     library = data;
+    $("vocab").checked = data.vocabulary;
+    const summary = Object.entries(data.dictation).filter(([,v])=>v.reviewed).map(([key,v])=>
+      key.toUpperCase()+" · "+v.reviewed+t(" tomas revisadas · "," reviewed takes · ")+score(v)+
+      (v.paired ? " · "+v.paired+t(" repetidas, error "," retested, error ")+v.before+"% → "+v.after+"%" : ""));
+    $("accuracy").textContent = summary.join("  /  ") || t("Confirma una transcripción para medir el dictado.","Confirm a transcript to measure dictation.");
     $("pace").checked = data.adapt;
     $("rates").textContent = (data.rates[lang] ? data.rates[lang] + t(" palabras por minuto."," words per minute.") :
       t("Necesitas dos tomas claras con al menos cuatro palabras cada una.","Record two clear takes with at least four words each.")) +
@@ -402,6 +460,7 @@ export function mountStudio(root, lang, api, sync) {
       if (data.active.image?.id === row.id) tags.push(t("Imagen activa","Active image"));
       if (row.idle) tags.push(t("Reposo","Idle"));
       if (row.proposal) tags.push(t("Propuesta enviada","Proposal sent"));
+      if (row.dictation) tags.push(t("Dictado revisado","Dictation checked"));
       if (best.get(row.mood+"voice_score") === row) tags.push(t("Mayor claridad","Clearest voice"));
       if (best.get(row.mood+"image_score") === row) tags.push(t("Mejor luz y contraste","Best light and contrast"));
       note.textContent = tags.join(" · ");
@@ -423,7 +482,7 @@ export function mountStudio(root, lang, api, sync) {
     busy = true;
     inform();
     $("feedback").textContent = t("Procesando…","Working…");
-    $("review").inert = $("list").inert = $("pace").disabled = true;
+    $("review").inert = $("list").inert = $("vocab").disabled = $("pace").disabled = true;
     $("start").disabled = $("resetImage").disabled = $("resetVoice").disabled = true;
     try {
       await fn();
@@ -443,7 +502,7 @@ export function mountStudio(root, lang, api, sync) {
     $("replay").pause();
     clearAudio();
     const file = await sound(candidate ? "/audition" : "/current",candidate ?
-      {id:row.id,transcript:$("transcript").value,own_voice:$("own").checked || !!row.prepared} : {id:row.id});
+      {id:row.id,transcript:row.prepared ? row.transcript : $("transcript").value,own_voice:$("own").checked || !!row.prepared} : {id:row.id});
     if (closed) return;
     if (candidate) await refresh(row.id);
     if (closed) return;
@@ -477,7 +536,28 @@ export function mountStudio(root, lang, api, sync) {
   };
   $("skip").onclick = () => { skip++; resetGuide(false); };
   $("own").onchange = () => { $("audition").disabled = !$("own").checked; };
-  $("answer").oninput = $("topic").onchange = () => {
+  $("transcript").oninput = () => {
+    $("check").disabled = !$("transcript").value.trim();
+    $("retest").disabled = $("suggestions").hidden = true;
+    $("score").textContent = t("Confirma el texto corregido para calcular los errores.","Confirm the edited text to calculate errors.");
+    $("diff").textContent = $("repeat").textContent = "";
+  };
+  function dictation(path,method,body,notice) {
+    return operation(async()=>{
+      const data = await api(url+"/dictation"+path,method,body);
+      if (!closed) {
+        renderLibrary(data,selected?.id);
+        inform(notice);
+      }
+    });
+  }
+  $("check").onclick = ()=>dictation("","PUT",{id:selected.id,reference:$("transcript").value},
+    t("Transcripción revisada. Se conserva el reconocimiento inicial.","Transcript checked. Initial recognition is preserved."));
+  $("retest").onclick = ()=>dictation("/retest","POST",{id:selected.id},t("Prueba repetida.","Retest completed."));
+  $("vocab").onchange = ()=>dictation("/vocabulary","PUT",{enabled:$("vocab").checked},t("Preferencia actualizada.","Preference updated."));
+  $("add").onclick = ()=>dictation("/terms","POST",{id:selected.id,terms:[...$("terms").querySelectorAll("input:checked")].map(b=>b.value)},
+    t("Vocabulario actualizado. Repite la prueba para comprobar el resultado.","Vocabulary updated. Retest to check the result."));
+    $("answer").oninput = $("topic").onchange = () => {
     $("verified").checked = false;
     $("propose").disabled = true;
   };

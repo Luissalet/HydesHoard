@@ -18,6 +18,7 @@ from hyde_hoard.voice import Voice
 from hyde_hoard.studio import Studio
 from hyde_hoard.personal_interview import PersonalInterview
 from hyde_hoard import studio as studio_module
+from hyde_hoard.dictation import compare
 
 PORT = 18291
 BASE = f"http://127.0.0.1:{PORT}"
@@ -80,6 +81,67 @@ def connect(app):
     client = TestClient(app, base_url=BASE, client=("127.0.0.1", 5001))
     client.get("/api/session").raise_for_status()
     return client
+
+
+def test_word_error_rate_and_alignment():
+    assert compare("Árbol, azul", "¡ÁRBOL AZUL!")["errors"] == 0
+    edits = compare("café con leche", "cafe leche")
+    assert edits["errors"] == 2 and edits["wer"] == 66.7 and edits["words"] == 3
+    assert {"heard": "cafe", "expected": "café"} in edits["changes"]
+    assert {"heard": "", "expected": "con"} in edits["changes"]
+    assert compare("rojo", "rojo uno dos")["wer"] == 200.0
+    assert compare("rojo", "")["wer"] == 100
+
+
+def test_review_retest_and_vocabulary(tmp_path, clip, monkeypatch):
+    settings = {"vocabulary": ["Existing"], "language": "en", "pause_ms": 650, "auto_copy": False}
+    uploads = []
+    upstream = transport
+
+    def recognize(request):
+        if request.url.path == "/api/dictation/preferences":
+            if request.method == "PUT":
+                settings.update(json.loads(request.content))
+            return httpx.Response(200, json=settings)
+        if request.url.path == "/v1/audio/transcriptions":
+            uploads.append(request.content)
+            if b'name="prompt"' in request.content and b"Asteria" in request.content:
+                return httpx.Response(200, json={"text": "The Asteria."})
+        return upstream(request)
+
+    monkeypatch.setattr(sys.modules[__name__], "transport", recognize)
+    client = connect(make_app(tmp_path))
+    key_path = "/api/studio/dictation"
+    row = client.post("/api/studio/takes?mode=read&mood=neutral&lang=en", content=clip,
+                      headers={**OWNER, "X-Interview-Prompt": "The%20Asteria."}).raise_for_status().json()
+    assert row["heard"] == "The telescope." and row["preview"]["errors"] == 1
+    assert b"Asteria" not in uploads[0]
+    assert client.get("/api/studio").json()["dictation"]["en"]["reviewed"] == 0
+    args = {"id": row["id"], "reference": "The Asteria."}
+    assert client.put(key_path, headers=AGENT, json=args).status_code == 401
+    assert client.put(key_path, headers=OWNER, json={**args, "reference": "..."}).status_code == 422
+    review = client.put(key_path, headers=OWNER, json=args).raise_for_status().json()
+    assert review["dictation"]["en"]["wer"] == 50 and not review["vocabulary"]
+    assert settings["vocabulary"] == ["Existing"]
+    pick = {"id": row["id"], "terms": ["Asteria"]}
+    assert client.post(key_path+"/terms", headers=OWNER, json={**pick, "terms": ["other"]}).status_code == 422
+    for _ in range(2):
+        assert client.post(key_path+"/terms", headers=OWNER, json=pick).raise_for_status().json()["vocabulary"]
+    assert settings == {"language":"en", "vocabulary":["Existing","Asteria"], "pause_ms":650, "auto_copy":False}
+    client = connect(make_app(tmp_path))
+    again = client.post(key_path+"/retest", headers=OWNER, json={"id": row["id"]}).raise_for_status().json()
+    assert again["dictation"]["en"]["before"] == 50 and again["dictation"]["en"]["after"] == 0
+    assert again["takes"][0]["heard"] == row["heard"]
+    assert again["takes"][0]["dictation"]["repeat"]["text"] == "The Asteria."
+    assert b"Asteria, Existing" in uploads[-1]
+    assert save(client, clip, "call")["heard"] == "The Asteria."
+    agent = client.post("/api/agent/call", headers=AGENT, json={"name":"hyde_studio_status"}).raise_for_status()
+    assert agent.json()["dictation"]["en"]["paired"] == 1
+    assert "telescope" not in agent.text and "Asteria" not in agent.text
+    client.put(key_path+"/vocabulary", headers=OWNER, json={"enabled": False}).raise_for_status()
+    assert save(client, clip, "read")["heard"] == "The telescope."
+    assert b'name="prompt"' not in uploads[-1]
+    assert client.delete("/api/studio/takes/"+row["id"], headers=OWNER).json()["dictation"]["en"]["reviewed"] == 0
 
 
 def test_cpu_limit_for_gpu_worker(tmp_path, monkeypatch):
@@ -195,6 +257,7 @@ def test_dorian_owner_interview(tmp_path, clip):
     assert pending[0]["kind"] == "memory" and guide["text"] not in str(pending)
     assert "transcript" not in pending[0] and "audio" not in pending[0]
     assert app.state.studio.get(row["id"])["transcript"] == "The telescope."
+    assert app.state.studio.get(row["id"])["dictation"]["reference"] == body["text"]
     assert app.state.studio.get(row["id"])["proposal"]["id"] == "test-card"
 
 
@@ -332,6 +395,14 @@ def test_camera_call_in_browser(tmp_path):
             page.click("#nav-studio")
             page.wait_for_selector("#st-list button")
             assert page.locator("#st-list button").count() == 1
+            page.fill("#st-transcript", "The telescope moves.")
+            page.click("#st-check")
+            page.wait_for_selector("#st-terms input")
+            assert "33,3%" in page.inner_text("#st-score")
+            assert not page.locator("#st-terms input").is_checked()
+            page.click("#st-retest")
+            page.wait_for_selector("#st-repeat:not(:empty)")
+            assert "The telescope." in page.inner_text("#st-repeat")
             page.select_option("#st-mode", "profile")
             page.wait_for_function("document.querySelector('#st-text').textContent === 'What changed your mind?'")
             page.uncheck("#st-auto")
@@ -350,6 +421,7 @@ def test_camera_call_in_browser(tmp_path):
             page.click("#st-propose")
             page.wait_for_selector("#st-propose", state="hidden")
             assert "Propuesta enviada" in page.inner_text("#st-note")
+            assert "2 tomas revisadas" in page.inner_text("#st-accuracy")
             page.set_viewport_size({"width":390, "height":820})
             assert page.evaluate("document.body.scrollWidth <= innerWidth")
             assert not errors

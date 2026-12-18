@@ -24,6 +24,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import Field, ValidationError
 
 from .avatar_engine import AvatarEngine
+from . import dictation
 from .errors import DomainError
 from .hoard_link.atomic import read_json, write_bytes_atomic
 from .models import StrictModel, Language
@@ -54,6 +55,14 @@ class Adapt(StrictModel):
 
 class Gesture(Take):
     enabled: bool
+
+
+class Correction(Take):
+    reference: str = Field(min_length=1, max_length=1000)
+
+
+class Vocabulary(Take):
+    terms: list[str] = Field(min_length=1, max_length=128)
 
 
 class Cue(StrictModel):
@@ -189,6 +198,7 @@ class Studio:
         self.original = self.engine.reference if self.engine else None
         self.lock = RLock()
         self.selection = read_json(self.root / "selection.json", {})
+        self.voice.use_vocabulary = bool(self.selection.get("vocabulary"))
         ref = self.selection.get("image")
         if ref and self.engine and ID.fullmatch(ref["id"]):
             target = self.visual_path(ref)
@@ -209,11 +219,12 @@ class Studio:
             lang: round(max(.75, min(1.35, wpm / 150)), 3) for lang, wpm in estimates.items()
         } if self.selection.get("adapt") else {}
 
-    def adapt(self, enabled):
+    def adapt(self, enabled, setting="adapt"):
         with self.lock:
-            selection = {**self.selection, "adapt": enabled}
+            selection = {**self.selection, setting: enabled}
             private(self.root / "selection.json", selection)
             self.selection = selection
+            self.voice.use_vocabulary = bool(selection.get("vocabulary"))
             self.update_pace()
             return self.status(owner=True)
 
@@ -281,6 +292,7 @@ class Studio:
                   "adapt": bool(self.selection.get("adapt")), "idle": sum(bool(r.get("idle")) for r in rows)}
         if owner:
             result.update(takes=rows, active=self.active(), test_text=TEST_TEXT)
+        result.update(dictation=dictation.summary(rows), vocabulary=self.voice.use_vocabulary)
         return result
 
     def active(self):
@@ -325,6 +337,9 @@ class Studio:
                 raise
             row.pop("sending")
             row["proposal"] = {"id": receipt, "topic": data.topic, "text": data.text.strip()}
+            if "dictation" not in row and "heard" in row and dictation.words(data.text):
+                row["dictation"] = {"reference": data.text.strip(),
+                                    "original": dictation.compare(data.text, row["heard"])}
             try:
                 private(path, row)
             except OSError:
@@ -355,6 +370,8 @@ class Studio:
                    image_score=score, light=light, at=second, transcript="", voice_score=None, tested=False)
         if mode == "profile":
             row.update(topic=topic, question=question, follow_up=follow_up)
+        elif mode == "read" and 0 < len(question) <= 260:
+            row["script"] = question
         if mode == "face":
             raw = convert(blob, "-an", "-t", "25", "-vf", "fps=10,scale=1:1", "-pix_fmt", "gray", "-f", "rawvideo")
             row["seconds"] = len(raw)/10
@@ -364,9 +381,14 @@ class Studio:
             wav, row["seconds"] = audio_clip(blob)
             try:
                 row["transcript"] = self.voice.transcribe(wav, "audio/wav", lang)[:1000]
+                row["heard"] = row["transcript"]
+                if row.get("script") and dictation.words(row["script"]):
+                    row["preview"] = dictation.compare(row["script"], row["heard"])
                 self.assess(row, wav, row["transcript"])
             except DomainError as exc:
                 row["issue"] = exc.code
+                if exc.code == "no_speech":
+                    row.setdefault("heard", "")
         self.root.mkdir(parents=True, mode=0o700, exist_ok=True)
         try:
             private(self.path(key, ".webm"), blob)
@@ -379,6 +401,51 @@ class Studio:
                 self.path(key, ext).unlink(missing_ok=True)
             raise DomainError("studio_storage", 503) from None
         return row
+
+    def review_dictation(self, data: Correction):
+        with self.lock:
+            row = self.get(data.id)
+            reference = data.reference.strip()
+            if row["mode"] == "face" or not dictation.words(reference):
+                raise DomainError("studio_no_reference", 422)
+            wav = self.path(data.id, ".wav").read_bytes()
+            if "heard" not in row:
+                # Older voice auditions could already have overwritten the recognizer output.
+                if row.get("prepared") or not row["transcript"]:
+                    row["heard"] = self.voice.transcribe(wav, "audio/wav", row["lang"])[:1000]
+                else:
+                    row["heard"] = row["transcript"]
+            previous = row.get("dictation", {})
+            review = {"reference": reference, "original": dictation.compare(reference, row["heard"])}
+            if previous.get("repeat"):
+                review["repeat"] = {**previous["repeat"], **dictation.compare(reference, previous["repeat"]["text"])}
+            row.update(dictation=review, wpm=rate(wav, reference))
+            private(self.path(data.id, ".take.json"), row)
+            self.update_pace()
+            return self.status(owner=True)
+
+    def dictation_action(self, data, *, retry=False):
+        with self.lock:
+            row = self.get(data.id)
+            review = row.get("dictation")
+            if not review or row["mode"] == "face":
+                raise DomainError("studio_no_reference", 422)
+            if retry:
+                prompt = dictation.hint(self.voice) if self.voice.use_vocabulary else ""
+                wav = self.path(data.id, ".wav").read_bytes()
+                try:
+                    result = self.voice.transcribe(wav, "audio/wav", row["lang"], prompt=prompt)[:1000]
+                except DomainError as exc:
+                    if exc.code != "no_speech":
+                        raise
+                    result = ""
+                review["repeat"] = {**dictation.compare(review["reference"], result), "text": result,
+                                    "hints": bool(prompt), "at": datetime.now(timezone.utc).isoformat()}
+                private(self.path(data.id, ".take.json"), row)
+            else:
+                dictation.add_terms(self.voice, review, data.terms)
+                return self.adapt(True, "vocabulary")
+            return self.status(owner=True)
 
     def assess(self, row, wav, text):
         result = self.upstream("profiles/takes/check", {
@@ -418,6 +485,8 @@ class Studio:
                 raise DomainError("studio_already_tested", 409)
             if not secret.exists():
                 wav = self.path(key, ".wav").read_bytes()
+                if row["transcript"]:
+                    row.setdefault("heard", row["transcript"])
                 self.assess(row, wav, text)
                 saved = self.upstream("profiles/create", {
                     "language": "es-ES" if row["lang"] == "es" else "en",
@@ -540,6 +609,22 @@ def register_studio(app, owner, studio: Studio):
     @routes.post("/dorian")
     def propose(data: Proposal):
         return studio.propose(data)
+
+    @routes.put("/dictation")
+    def review(data: Correction):
+        return studio.review_dictation(data)
+
+    @routes.post("/dictation/retest")
+    def retest(data: Take):
+        return studio.dictation_action(data, retry=True)
+
+    @routes.post("/dictation/terms")
+    def add_terms(data: Vocabulary):
+        return studio.dictation_action(data)
+
+    @routes.put("/dictation/vocabulary")
+    def vocabulary(data: Adapt):
+        return studio.adapt(data.enabled, "vocabulary")
 
     @routes.get("/takes/{key}")
     def replay(key: str):

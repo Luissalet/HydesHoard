@@ -380,7 +380,8 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
 
     tools = {
         "hyde_studio_status": (NoArguments, lambda _: studio.status(), True,
-                               "Read rehearsal coverage and local support, without recordings or transcripts."),
+                               "Read rehearsal coverage, aggregate dictation error rates and local support, "
+                               "without recordings, vocabulary or transcripts."),
         "hyde_studio_guide": (Guide, studio.guide, True,
                               "Suggest a reading, dialogue, expression or interview prompt. Never starts capture."),
         "hyde_status": (NoArguments, lambda _: status(), True,
