@@ -149,3 +149,46 @@ def test_wrong_mask_refused(tmp_path, monkeypatch):
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
     with pytest.raises(RuntimeError, match="unapproved device"):
         motion_worker.guard(tmp_path, "GPU-"+"f"*36)
+
+
+def test_rejected_clips_never_advance_the_goal_or_retire_a_valid_revision(tmp_path):
+    studio = enabled(tmp_path).state.studio
+    queue = studio.learning
+    rows = dataset(60)
+    batch = learning.samples(studio, rows, "motion")
+    trained = [s for s in batch if not s["holdout"]]
+    held = [s for s in batch if s["holdout"]]
+    usable = trained[:8] + held[:3]
+    rejected = [item["key"] for item in batch if item not in usable]
+
+    def finish(revision, items, dropped, incomplete=False):
+        job = tmp_path / revision
+        job.mkdir()
+        learning.save(job / "result.json", dict(rejected=dropped, insufficient=incomplete,
+                      before=.2, after=.17, tested=3, trained=12))
+        learning.save(job / "motion.json", dict(version=1, weights=[[0.]*48]*40))
+        queue.finish(dict(kind="motion", samples=items), job, revision*32)
+
+    finish("a", batch, rejected)
+    assert not queue.active and queue.status(rows)["motion"]["seconds"] == 220
+    assert not queue.status(rows)["motion"]["ready"]
+    # Four additional accepted clips reach 300 seconds, even with other rejected videos.
+    more = learning.samples(studio, dataset(70)[60:], "motion")
+    rows += dataset(70)[60:]
+    finish("b", usable + more, [s["key"] for s in more[4:]])
+    assert len(queue.active["motion"]["keys"]) == 15
+    assert queue.status(rows)["motion"]["goal"] == 420
+    old = queue.history["motion"].copy()
+    rows[:] = [row for row in rows if row["motion_source"] != rejected[0]]
+    queue.invalidate(rows)
+    assert queue.active["motion"]["id"] == "b"*32
+    assert queue.history["motion"]["score"] == old["score"]
+    assert queue.status(rows)["motion"]["rejected"] == len(old["rejected"]) - 1
+    # Insufficient new material preserves the prior 300 s and 120 s increment.
+    new = dataset(76)[70:]
+    rows.extend(new)
+    finish("c", usable + more[:4] + learning.samples(studio, new, "motion"),
+           [row["motion_source"] for row in new], True)
+    assert queue.history["motion"]["keys"] == old["keys"]
+    assert queue.status(rows)["motion"]["goal"] == 420
+    assert not queue.status(rows)["motion"]["ready"]

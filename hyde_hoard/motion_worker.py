@@ -139,6 +139,9 @@ def train(folder, job, observe, style, torch, device):
     import numpy as np
 
     spoken, held, gestures, rejected = [], [], [], []
+    previous = set(job["previous_keys"])
+    total = added = 0.
+    phrases = {True: set(), False: set()}
     cache = folder.parent / "tracks"
     staged = folder / "tracks"
     staged.mkdir()
@@ -161,8 +164,14 @@ def train(folder, job, observe, style, torch, device):
         else:
             split = held if sample["holdout"] else spoken
             split.append((style.context(pair[0]), pair[1]))
+            phrases[sample["holdout"]].add(sample["phrase"])
+            total += sample["seconds"]
+            if sample["key"] not in previous:
+                added += sample["seconds"]
     report = dict(tested=len(held), rejected=rejected, trained=len(spoken), gestures=len(gestures))
-    if len(held) < 3 or len(spoken) < 8:
+    first, increment = job["goals"]
+    if (len(phrases[True]) < 3 or len(phrases[False]) < 8 or round(total, 3) < first
+            or (previous and round(added, 3) < increment)):
         return dict(report, insufficient=True)
     weights = style.fit(spoken, gestures, torch, device)
     path = folder / "motion.json"

@@ -88,8 +88,8 @@ def plan(items, kind, last):
     seconds = round(sum(s["seconds"] for s in items), 3)
     held = {s["phrase"] for s in items if s["holdout"]}
     trained = {s["phrase"] for s in items if not s["holdout"]}
-    previous = set(last.get("keys", [])) if not last.get("insufficient") else set()
-    extra = sum(s["seconds"] for s in items if s["key"] not in previous)
+    previous = set(last.get("keys", []))
+    extra = round(sum(s["seconds"] for s in items if s["key"] not in previous), 3)
     missing = max(0, first - seconds, (increment - extra) if previous and previous <= keys else 0)
     needed = (3, 8) if kind == "motion" else (5, 10)
     diverse = len(held) >= needed[0] and len(trained) >= needed[1]
@@ -141,6 +141,21 @@ class Learning:
                            (kind == "voice" and record["profile"] != self.profile())):
                 self.publish(kind, None)
             last = self.history.get(kind)
+            if kind == "motion" and last:
+                # Discarded videos are not part of a trained revision. Keep their quality decisions
+                # independent of the provenance of accepted videos.
+                rejected = sorted(set(last.get("rejected", [])) & keys)
+                if not set(last.get("keys", [])) <= keys:
+                    replacement = dict(keys=self.active.get(kind, {}).get("keys", []), rejected=rejected)
+                    if replacement["keys"] or rejected:
+                        self.history[kind] = replacement
+                    else:
+                        self.history.pop(kind)
+                    save(self.root / "scores.json", self.history)
+                elif last.get("rejected", []) != rejected:
+                    self.history[kind] = dict(last, rejected=rejected)
+                    save(self.root / "scores.json", self.history)
+                continue
             if last and (not set(last["keys"]) <= keys or
                          (kind == "voice" and last["profile"] != self.profile())):
                 self.history.pop(kind)
@@ -253,6 +268,11 @@ class Learning:
             keys = ("ditto",) if kind == "motion" else ("whisper", "baseline", "qwen")
             job = {key: self.config[key] for key in keys}
             job.update(kind=kind, uuid=current[0], samples=batch)
+            if kind == "motion":
+                last = self.history.get(kind, {})
+                rejected = set(last.get("rejected", []))
+                job.update(samples=[item for item in batch if item["key"] not in rejected],
+                           previous_keys=last.get("keys", []), goals=GOALS[kind])
             if kind == "voice":
                 job["profile"] = self.profile()
                 job["reference"] = str(Path(self.config["profiles"]) / job["profile"] / "reference.wav")
@@ -320,9 +340,12 @@ class Learning:
             for path in (folder / "tracks").glob("*.npz"):
                 if path.stem in record["keys"] and re.fullmatch("[0-9a-f]{64}", path.stem):
                     path.replace(tracks / path.name)
-            record.update(rejected=result["rejected"], insufficient=result.get("insufficient", False))
-            if record["insufficient"]:
-                self.history[kind] = record
+            last = self.history.get(kind, {})
+            rejected = set(result["rejected"]) | set(last.get("rejected", []))
+            accepted = [item for item in job["samples"] if item["key"] not in rejected]
+            record.update(keys=[s["key"] for s in accepted], rejected=sorted(rejected))
+            if result.get("insufficient") or not plan(accepted, kind, last)["ready"]:
+                self.history[kind] = dict(last, rejected=sorted(rejected))
                 save(self.root / "scores.json", self.history)
                 return
         before, after = float(result["before"]), float(result["after"])
