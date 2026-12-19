@@ -123,9 +123,22 @@ def test_private_boundary_and_revocation(activity, tmp_path):
     assert c.get("/api/audit", headers=OWNER).json()["turns"] == []
 
 
+def test_context_does_not_follow_a_configuration_change(activity, tmp_path):
+    app, model, _ = activity
+    c = connect(app)
+    c.put("/api/enable", headers=OWNER, json={"enabled": True}).raise_for_status()
+    query = {"message": "¿Qué vi?", "activity": True}
+    old = c.post("/api/reply", headers=OWNER, json=query).raise_for_status().json()
+    follow = dict(query, previous={"request": "¿Qué vi?", "answer": old["text"]},
+                  activity_context=old["activity_context"])
+    (tmp_path / "interview-sources.json").write_text(json.dumps(dict(chat=True, watch=True)))
+    c.post("/api/reply", headers=OWNER, json=follow).raise_for_status()
+    assert model.calls[-1]["previous"] is None
+
+
 def test_activity_browser(activity):
     pw = pytest.importorskip("playwright.sync_api")
-    app, model, _ = activity
+    app, model, rows = activity
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=PORT, log_level="error"))
     thread = threading.Thread(target=server.run, daemon=True)
     thread.start()
@@ -148,19 +161,56 @@ def test_activity_browser(activity):
             page.click("#send")
             page.wait_for_selector("#turns .activity-source")
             assert "Luna azul" in page.inner_text("#turns") and "WatchHoard" in page.inner_text("#turns")
+            page.fill("#message", "Borrador solo para mí")
             page.select_option("#audience", "third_party")
             assert not page.is_visible("#chat-source") and "Luna azul" not in page.inner_text("#turns")
+            assert page.input_value("#message") == ""
             page.select_option("#audience", "owner")
             page.select_option("#chat-source", "demo")
             assert "Luna azul" not in page.inner_text("#turns")
+            assert page.input_value("#message") == ""
             page.select_option("#chat-source", "activity")
+            assert page.input_value("#message") == "Borrador solo para mí"
+            for kind in rows:
+                rows[kind].extend(dict(title="A" * 130 + str(i), date="2026-03-08", favorite=True,
+                                       episodes=20) for i in range(8))
             page.click("#activity-refresh")
             page.wait_for_function("document.querySelector('#chat-status').textContent.includes('actualizados')")
+            model.query.update(sources=list(rows), action="favorites", limit=8)
+            page.fill("#message", "¿Y mis favoritos?")
+            page.click("#send")
+            page.wait_for_function("document.querySelector('#turns').textContent.length > 3500")
+            assert model.calls[-1]["previous"]["request"] == "¿Qué película vi?"
             model.query.update(sources=["news"], action="recent")
             page.fill("#message", "¿Qué hay en portada?")
             page.click("#send")
             page.wait_for_selector("#turns .activity-source a")
-            assert model.calls[-1]["previous"]["request"] == "¿Qué película vi?"
+            assert 3400 < len(model.calls[-1]["previous"]["answer"]) <= 3500
+            page.evaluate("""() => {
+                navigator.mediaDevices.getUserMedia = async () => {
+                  const ctx = new AudioContext();
+                  await ctx.resume();
+                  const dest = ctx.createMediaStreamDestination();
+                  const tone = ctx.createOscillator();
+                  tone.connect(dest);
+                  tone.start();
+                  return dest.stream;
+                };
+            }""")
+            pending = []
+            page.route("**/api/voice/transcribe?*", lambda route: pending.append(route))
+            page.click("#microphone")
+            page.wait_for_selector('#microphone[aria-pressed="true"]')
+            page.wait_for_timeout(250)
+            with page.expect_request("**/api/voice/transcribe?*"):
+                page.click("#microphone")
+            page.select_option("#audience", "third_party")
+            pending.pop().fulfill(json={"text": "Dictado privado"})
+            page.wait_for_selector("#microphone:enabled")
+            assert page.input_value("#message") == ""
+            assert "Dictado privado" not in page.text_content("#unsent-drafts")
+            page.select_option("#audience", "owner")
+            assert "Dictado privado" in page.text_content("#unsent-drafts")
             page.set_viewport_size(dict(width=390, height=850))
             assert page.evaluate("document.body.scrollWidth <= innerWidth")
             assert not errors

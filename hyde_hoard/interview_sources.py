@@ -9,10 +9,10 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from threading import Lock
+from threading import RLock
 from typing import Literal
 from urllib.parse import urlsplit
-from uuid import UUID
+from uuid import UUID, uuid4
 from xml.etree import ElementTree
 
 import httpx
@@ -194,8 +194,9 @@ class InterviewSources:
         self.path = data_dir / "interview-sources.json"
         self.config = {}
         self.cache = {}
-        self.lock = Lock()
+        self.lock = RLock()
         self.revision = 0
+        self.context_id = uuid4().hex
         self.sync()
 
     def sync(self, *, refresh=False):
@@ -203,14 +204,23 @@ class InterviewSources:
             config = read_json(self.path, {})
             config = config if isinstance(config, dict) else {}
             if refresh or self.config != config:
+                if self.config != config:
+                    self.context_id = uuid4().hex
                 self.config = config
                 self.cache.clear()
                 self.revision += 1
             return self.revision
 
     def chat_sources(self):
-        self.sync()
-        return self.configured() if self.config.get("chat") is True else []
+        with self.lock:
+            self.sync()
+            return self.configured() if self.config.get("chat") is True else []
+
+    def chat_session(self):
+        with self.lock:
+            if not self.chat_sources():
+                raise DomainError("activity_unavailable", 403)
+            return self.revision, self.context_id
 
     def configured(self):
         return [k for k in SOURCES if self.config.get("watch" if k in ("movie", "show") else k)]

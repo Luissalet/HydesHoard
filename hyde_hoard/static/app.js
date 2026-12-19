@@ -215,6 +215,7 @@ const state = {
   enabled: false, sessionReady: false, switching: false, sending: false,
   panel: "chat", messages: { owner: [], third_party: [], activity: [] },
   unsent: { owner: [], third_party: [], activity: [] }, restoredDraft: null, hasActivity: false,
+  activeThread: "owner", drafts: {},
   trial: null, review: {}, pair: 0, trialBusy: false, audit: [],
   voice: null, avatarEnabled: false, avatarEngine: null, avatarBusy: false, savingVoice: false, playback: null, microphone: null, dictating: false,
   demoSetup: null, demoBusy: false, pendingDemoTurn: null,
@@ -710,7 +711,7 @@ async function saveVoiceGrant(text) {
   }
 }
 
-async function transcribeRecording(blob, lang, audience) {
+async function transcribeRecording(blob, lang, origin) {
   if (!blob.size) throw new Error("invalid_recording");
   if (blob.size > 12 * 1024 * 1024) throw new Error("recording_too_large");
   notice("voice-status", "transcribing");
@@ -729,7 +730,12 @@ async function transcribeRecording(blob, lang, audience) {
   }
   if (!state.enabled) return;
   const input = $("message");
-  const canSend = !input.value.trim() && $("audience").value === audience && state.lang === lang;
+  if (threadKey() !== origin) {
+    state.unsent[origin].push({ draft: result.text });
+    notice("voice-status");
+    return false;
+  }
+  const canSend = !input.value.trim() && state.lang === lang;
   input.value = [input.value.trim(), result.text].filter(Boolean).join(" ");
   input.focus();
   if (input.value.length > input.maxLength) {
@@ -746,6 +752,8 @@ async function toggleMicrophone() {
     return;
   }
   if (!state.enabled || state.dictating || state.sending) return;
+  const origin = threadKey();
+  const lang = state.lang;
   stopVoice();
   const pauseMs = state.voice?.dictation_pause_ms;
   if (state.voice?.enabled || pauseMs) unlockAudio();
@@ -754,7 +762,7 @@ async function toggleMicrophone() {
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    if (!state.enabled) {
+    if (!state.enabled || origin !== threadKey()) {
       stream.getTracks().forEach((track) => track.stop());
       state.dictating = false;
       refreshSwitch();
@@ -764,8 +772,6 @@ async function toggleMicrophone() {
       .find((type) => MediaRecorder.isTypeSupported(type));
     const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
     const parts = [];
-    const lang = state.lang;
-    const audience = $("audience").value;
     let failed = false;
     recorder.addEventListener("dataavailable", (event) => parts.push(event.data));
     recorder.addEventListener("error", () => { failed = true; }, { once: true });
@@ -776,14 +782,14 @@ async function toggleMicrophone() {
       let send = false;
       try {
         if (failed) throw new Error("invalid_recording");
-        if (state.enabled) send = await transcribeRecording(new Blob(parts, { type: recorder.mimeType }), lang, audience);
+        if (state.enabled) send = await transcribeRecording(new Blob(parts, { type: recorder.mimeType }), lang, origin);
       } catch (error) {
         notice("voice-status", COPY[state.lang][error.message] ? error.message : "transcription_unavailable", true);
       } finally {
         state.dictating = false;
         refreshSwitch();
       }
-      if (send) $("composer").requestSubmit();
+      if (send && threadKey() === origin) $("composer").requestSubmit();
     }, { once: true });
     recorder.start();
     state.microphone = recorder;
@@ -824,7 +830,15 @@ function renderUnsentDrafts() {
 }
 
 function renderChat() {
-  const messages = state.messages[threadKey()];
+  const key = threadKey();
+  if (key !== state.activeThread) {
+    const input = $("message");
+    state.drafts[state.activeThread] = { text: input.value, restored: state.restoredDraft };
+    input.value = state.drafts[key]?.text || "";
+    state.restoredDraft = state.drafts[key]?.restored || null;
+    state.activeThread = key;
+  }
+  const messages = state.messages[key];
   const empty = node("p", tr(state.enabled ? (activityChat() ? "activityStart" : "start") : "off"), "muted empty");
   $("turns").replaceChildren(...(messages.length ? messages.map(({ reply, prompt }) => replyNode(reply, prompt)) : [empty]));
   renderUnsentDrafts();
@@ -1193,7 +1207,8 @@ $("composer").addEventListener("submit", (event) => {
   if (activityChat()) turn.activity = true;
   const previous = state.messages[threadKey(turn)].at(-1);
   if (previous && (turn.activity || previous.reply.kind === "answer") && !previous.reply.evidence.length) {
-    turn.previous = { request: previous.prompt, answer: previous.reply.text };
+    if (turn.activity) turn.activity_context = previous.reply.activity_context;
+    turn.previous = { request: previous.prompt, answer: Array.from(previous.reply.text).slice(0, 3500).join("").trim() };
   }
   void sendTurn({ turn, draft });
 });

@@ -1179,9 +1179,11 @@ class Conversation:
         return Draft(kind="memory", text=""), evidence
 
     def _activity_reply(self, turn, timing, sources, generation):
-        if turn.audience != "owner" or not sources.chat_sources():
+        if turn.audience != "owner":
             raise DomainError("activity_unavailable", 403)
-        revision = sources.revision
+        revision, context_id = sources.chat_session()
+        if turn.previous and turn.activity_context != context_id:
+            turn = turn.model_copy(update={"previous": None})
 
         def check():
             self._check(generation)
@@ -1196,15 +1198,14 @@ class Conversation:
             raise DomainError("invalid_reply", 502)
         if kind in ("opinion", "inference"):
             text = COPY[turn.lang][kind] + "\n\n" + text
-        check()
-        with self._lock:
-            self._check(generation)
+        with sources.lock, self._lock:
+            check()
             record = {"id": timing.id, "at": datetime.now(timezone.utc).isoformat(), "audience": "owner",
                       "lang": turn.lang, "kind": kind, "text": text, "disclosed": False,
                       "audio_policy": dict(AUDIO_POLICY), "evidence": [], "persona_sources": [],
                       "activity": refs}
             timing.publish(record)
-            return record
+            return {**record, "activity_context": context_id}
 
     def reply(self, turn: Turn, timing: TurnTiming | None = None,
               on_lead: Callable[[str], None] | None = None, *, activity=None) -> dict:

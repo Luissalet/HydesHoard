@@ -14,6 +14,7 @@ from .models import StrictModel, Turn
 
 class BrowserTurn(Turn):
     activity: bool = False
+    activity_context: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 
 
 class Query(StrictModel):
@@ -184,7 +185,7 @@ def activity_answer(turn, sources, ask, check):
                 item = sample[0]
                 lead = "En mi historial aparece " if es else "My history shows "
                 note = "" if item.get("favorite") or "rating" in item or kind == "news" else (
-                    " No tengo una valoración registrada." if es else " I have no recorded rating.")
+                    " Ese registro no me dice si me gustó." if es else " That entry doesn't tell me if I liked it.")
                 facts.append(lead + describe(item, es) + "." + note)
                 continue
             if query.action == "favorites":
