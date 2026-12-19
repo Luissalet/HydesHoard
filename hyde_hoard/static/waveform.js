@@ -123,8 +123,15 @@ export function waveform($,t,inform) {
       $("waveStatus").textContent="";
       paint();
     } catch {
-      if (!signal.aborted) $("waveStatus").textContent=objectURL?t("Onda no disponible","Waveform unavailable"):
-        t("No se pudo cargar el audio.","Audio unavailable.");
+      if (signal.aborted) return;
+      id=null;
+      $("waveStatus").textContent=objectURL?t("Onda no disponible. ","Waveform unavailable. "):
+        t("No se pudo cargar el audio. ","Audio unavailable. ");
+      const retry=document.createElement("button");
+      retry.type="button";
+      retry.textContent=t("Reintentar","Retry");
+      retry.onclick=()=>load(example,src);
+      $("waveStatus").append(retry);
     }
   }
   return {
