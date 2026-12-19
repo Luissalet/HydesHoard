@@ -54,6 +54,28 @@ def test_private_picker_and_fallback(tmp_path, monkeypatch):
     assert result["unavailable"] == "book" and "private" not in result["text"] and result["text"]
 
 
+def test_long_interview_uses_the_whole_catalogue_and_fresh_headlines(tmp_path, monkeypatch):
+    sources = configured(tmp_path, monkeypatch).state.studio.interests
+    titles = [f"Film {number}" for number in range(38)]
+    monkeypatch.setattr(feeds, "catalogue", lambda *_: [dict(title=t) for t in titles])
+    rows = []
+    seen = set()
+    while len(seen) < len(titles):
+        lang = "es" if len(rows) % 2 else "en"
+        result = sources.question("movie", lang, rows, 0)
+        used = {t for t in titles if f"«{t}»" in result["text"] or f"“{t}”" in result["text"]}
+        assert used and not seen.intersection(used)
+        seen.update(used)
+        rows.insert(0, dict(mode="profile", question=result["text"]))
+    assert "Film 0" in sources.question("movie", "es", rows, 0)["text"]
+    headline = sources.question("news", "es", rows, 0)
+    rows.insert(0, dict(mode="profile", question=headline["text"]))
+    assert sources.question("news", "es", rows, 0) == {"unavailable": "news"}
+    sources.cache["news"][1].append(dict(title="Abre una biblioteca en la plaza", published=time.time(),
+                                         link="https://elpais.com/cultura/biblioteca"))
+    assert sources.question("news", "es", rows, 0)["link"].endswith("/biblioteca")
+
+
 @pytest.mark.parametrize("wrapped", [True, False])
 def test_scope_and_read_only_queries(tmp_path, monkeypatch, wrapped):
     account = {"project": "a"*20, "owner": "01234567-1234-1234-1234-012345678901"}
@@ -97,6 +119,11 @@ def test_current_headlines_only():
         def draft(self, *args, **kwargs):
             raise DomainError("model_unavailable",503)
 
+    class Ranking:
+        def draft(self, *args, **kwargs):
+            return {"question":"¿Qué es lo mejor que te ha pasado en el cine?"}
+
+    assert feeds.news_question(Ranking(), "Un corto", "es", "{}") == "Un corto."
     assert feeds.news_question(Model(), "Un corto", "es", "{}") == "Un corto. ¿Pagarías por verlo en el cine?"
     assert feeds.news_question(Offline(), "Un corto", "es", "{} ¿Lo verías?") == "Un corto. ¿Lo verías?"
 

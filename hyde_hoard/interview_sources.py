@@ -19,6 +19,7 @@ import httpx
 
 from .errors import DomainError
 from .hoard_link.atomic import read_json
+from .personal_interview import conversational_question
 
 Interest = Literal["mix", "situation", "movie", "show", "book", "news"]
 FEED = "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/portada"
@@ -94,15 +95,24 @@ PROMPTS = {
         "movie": ("Un amigo duda entre ver «{}» o «{}» esta noche. ¿Cuál le pondrías tú?",
                   "Te dejan cambiar una decisión de un personaje de «{}». ¿Cuál tocarías?",
                   "Alguien abandona «{}» a los diez minutos. ¿Qué le dirías para que siga o la quite?",
-                  "¿Pagarías por volver a ver «{}» en el cine o te bastó con verla una vez?"),
+                  "¿Pagarías por volver a ver «{}» en el cine o te bastó con verla una vez?",
+                  "Salimos de ver «{}» y te digo que no me creo el final. ¿Tú cómo lo viste?",
+                  "Te encargan el tráiler de «{}». ¿Qué escena guardarías en secreto?",
+                  "Alguien propone hacer otra versión de «{}». ¿Qué le dices?"),
         "show": ("Tienes la noche libre. Entre «{}» y «{}», ¿cuál te apetece poner?",
                  "Por lo que llevas visto de «{}», ¿con quién acabarías discutiendo si estuvieras allí?",
                  "Un amigo quiere empezar «{}». Sin destriparle nada, ¿qué le dirías para que se decida?",
-                 "¿Qué te haría dejar «{}» a medias aunque todo el mundo te dijera que luego mejora?"),
+                 "Termina un capítulo de «{}» y mañana madrugas. ¿Le das al siguiente?",
+                 "Te dejan pasar un día con alguien de «{}». ¿Con quién te irías?",
+                 "Si te digo que en «{}» hay mucha paja, ¿me das la razón?",
+                 "Sale una serie sobre un secundario de «{}». ¿Quién tendría que ser para que la vieses?"),
         "book": ("Vas a regalar un libro. Tienes «{}» y «{}» en la mano. ¿Cómo eliges entre los dos?",
                  "En el club de lectura alguien dice que a «{}» le sobran cien páginas. ¿Qué le contestas?",
                  "Si adaptaran «{}» para la pantalla, ¿qué no dejarías que cambiasen?",
-                 "¿A quién le prestarías «{}» y a quién le dirías que ni lo intente?"),
+                 "¿A quién le prestarías «{}» y a quién le dirías que ni lo intente?",
+                 "Imagínate que tienes delante a quien escribió «{}». ¿Qué le preguntarías?",
+                 "Alguien te pide que le cuentes el final de «{}». ¿Se lo cuentas?",
+                 "Vas en el tren y ves a alguien leyendo «{}». ¿Te saldría decirle algo?"),
         "news": ("{} ¿Qué harías tú si la decisión estuviese en tu mano?",
                  "{} ¿Qué parte del titular te gustaría comprobar antes de creértelo?",
                  "{} ¿A quién crees que le va a cambiar el día a día?",
@@ -112,15 +122,24 @@ PROMPTS = {
         "movie": ("A friend is torn between “{}” and “{}” tonight. Which would you put on?",
                   "You can change a character's decision in “{}”. Which one would you change?",
                   "A friend stops “{}” ten minutes in. What would you tell them?",
-                  "Would you pay to see “{}” on a big screen again or was once enough?"),
+                  "Would you pay to see “{}” on a big screen again or was once enough?",
+                  "We leave “{}” and I say I didn't buy the ending. What did you think?",
+                  "You're cutting the trailer for “{}”. Which scene would you keep secret?",
+                  "Someone pitches a remake of “{}”. What do you say?"),
         "show": ("A free evening, “{}” or “{}”. Which would you put on?",
                  "From what you've seen of “{}”, who would you clash with?",
                  "A friend wants to start “{}”. What would you tell them without spoiling it?",
-                 "What would make you drop “{}” even if everyone said it gets better?"),
+                 "An episode of “{}” ends and you're up early tomorrow. Do you hit play again?",
+                 "You get to spend a day with someone from “{}”. Who do you go with?",
+                 "I reckon “{}” has too much filler. Do you agree?",
+                 "Who from “{}” could get you to watch a spin-off?"),
         "book": ("You're giving someone a book. How would you choose between “{}” and “{}”?",
                  "Someone says “{}” could lose a hundred pages. How would you respond?",
                  "If “{}” were adapted for the screen, what would you insist on keeping?",
-                 "Who would you lend “{}” to and who would you steer away from it?"),
+                 "Who would you lend “{}” to and who would you steer away from it?",
+                 "You meet the author of “{}”. What would you ask them?",
+                 "Someone asks you to spoil the ending of “{}”. Would you?",
+                 "Someone on your train is reading “{}”. Would you say anything?"),
         "news": ("{} What would you do if it were your call?",
                  "{} What would you want to check before trusting that headline?",
                  "{} Whose daily life do you think this will change?",
@@ -143,9 +162,9 @@ def news_question(model, title, lang, fallback):
                 {"role":"user","content":title},
             ], {"type":"object","properties":{"question":{"type":"string"}},
                 "required":["question"],"additionalProperties":False}, max_tokens=125, timeout_s=6).get("question")
-            if (isinstance(question, str) and 8 <= len(question) <= 105 and question.isprintable()
-                    and question.endswith("?") and question.count("?") == 1):
-                return title.rstrip(".") + ". " + question.strip()
+            question = conversational_question(question)
+            if question and 8 <= len(question) <= 105 and question.isprintable():
+                return title.rstrip(".") + ". " + question
         except DomainError:
             pass
     return fallback.format(title.rstrip(".") + ".")
@@ -196,21 +215,28 @@ class InterviewSources:
         if not items:
             return {"unavailable": kind}
         index = count // len(order) if interest == "mix" else count
+        offset = skip // len(order) if interest == "mix" else skip
         prompts = PROMPTS[lang][kind]
         choice = index % len(prompts)
         if kind == "news":
-            item = items[index % len(items)]
+            # The feed changes order as stories arrive. Compare headlines, not positions.
+            fresh = [i for i in items if not any(q.startswith(i["title"].rstrip(".") + ". ") for q in past)]
+            if not fresh:
+                return {"unavailable": kind}
+            item = fresh[offset % len(fresh)]
             date = datetime.fromtimestamp(item["published"], timezone.utc).date().isoformat()
             return dict(text=news_question(model, item["title"], lang, prompts[choice]), source=kind,
                         link=item["link"], date=date, topic="criterion")
         titles = list(dict.fromkeys(" ".join(i["title"].split()) for i in items if len(i["title"]) <= 78))
         if not titles:
             return {"unavailable": kind}
-        # Mix recent and older works, avoiding a title from the last few questions.
-        recent = " ".join(past[:8])
-        pool = [t for t in titles if f"«{t}»" not in recent and f"“{t}”" not in recent] or titles
+        # A long mixed interview may have many other topics between two films.
+        # Consume the catalogue before circling back to the least recently discussed work.
+        last_seen = {es or en: turn for turn, question in enumerate(reversed(past))
+                     for es, en in re.findall(r"«([^»]+)»|“([^”]+)”", question)}
+        pool = [t for t in titles if t not in last_seen] or sorted(titles, key=last_seen.get)
         if len(pool) < 2:
             choice = max(1, choice)
-        first = pool[skip % len(pool)]
-        other = pool[(skip + max(1, len(pool)//2)) % len(pool)]
+        first = pool[offset % len(pool)]
+        other = pool[(offset + max(1, len(pool)//2)) % len(pool)]
         return dict(text=prompts[choice].format(first, other), source=kind, topic="criterion")

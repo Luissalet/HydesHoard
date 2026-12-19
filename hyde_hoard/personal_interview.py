@@ -121,12 +121,16 @@ def continue_story(model, previous, lang, scene=None):
             "required": ["question"], "additionalProperties": False}, max_tokens=160, timeout_s=12)
     except DomainError:
         return None
-    text = draft.get("question")
+    return conversational_question(draft.get("question"), exchange["question"])
+
+
+def conversational_question(text, previous=""):
+    """Keep generated questions short and reject rankings and stock interview prompts."""
     if not isinstance(text, str):
         return None
     text = " ".join(text.split())
     if (not 4 <= len(text) <= 165 or len(text.split()) > 24 or not text.endswith("?") or text.count("?") != 1
-            or text.casefold() == exchange["question"].strip().casefold()
+            or text.casefold() == previous.strip().casefold()
             or re.search(r"cómo te (?:sentiste|hizo sentir)|qué (?:sentiste|aprendiste)|how did you feel|what did you learn"
                          r"|\b(?:la|el) (?:primera|primer|última|último|mejor|peor) (?:vez|momento|recuerdo|día|experiencia)\b"
                          r"|\b(?:la vez que más|(?:cuéntame|recuerdas|recuerda|dime) (?:una|la) vez|lo (?:mejor|peor|más))\b"
