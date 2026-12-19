@@ -17,6 +17,7 @@ WORKER = Path(__file__).with_name("avatar_worker.py")
 TUNING_NAMES = ("STEPS", "SIZE", "EVERY", "ADAPT")
 _FLAGS = (getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
           if os.name == "nt" else 0)
+LEND_AFTER = 600
 
 
 def free_port() -> int:
@@ -63,6 +64,9 @@ class AvatarEngine:
         self.state = "stopped"
         self.reason: str | None = None
         self.deadline: float | None = None  # the start, warming included, must end by then
+        self.gate = self.lease = self.wake = None
+        self.last_use = time.monotonic()
+        self.lent_at = None
 
     @classmethod
     def from_env(cls, data_dir: Path):
@@ -166,6 +170,8 @@ class AvatarEngine:
                 engine_state = health.get("engine_state")
                 engine_state = engine_state if isinstance(engine_state, dict) else {"state": "ready"}
                 if engine_state.get("state") == "ready":
+                    if self.state != "running":
+                        self.last_use = time.monotonic()
                     self.engine_state = engine_state
                     self.state, self.reason = "running", None
                 elif engine_state.get("state") == "failed":
@@ -198,17 +204,44 @@ class AvatarEngine:
                    "--parent-pid", str(os.getpid())]
         if self.reference and self.engine != "numbered":
             command += ["--reference", self.reference]
-        with open(self.log_file, "ab") as log:
-            self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                                            cwd=str(self.data_dir), env=self._environment(),
-                                            creationflags=_FLAGS, close_fds=True)
+        self.lease = None
+        if self.gate and wanted != "numbered":
+            try:
+                self.lease = self.gate.avatar(self.gpu)
+            except Exception:
+                pass  # An offline Hub must never turn into an unmanaged start.
+            if not self.lease:
+                return None
+        try:
+            with open(self.log_file, "ab") as log:
+                self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                                cwd=str(self.data_dir), env=self._environment(),
+                                                creationflags=_FLAGS, close_fds=True)
+            if self.lease:
+                self.gate.bind(self.lease, self.process.pid)
+        except Exception:
+            if self.process is not None:
+                self._terminate(self.process)
+                self.process = None
+            if self.lease:
+                lease, self.lease = self.lease, None
+                self.gate.release(lease)
+            raise
         self.state, self.reason, self.engine_state, self.detail = "starting", None, None, None
         self.deadline = time.monotonic() + self.startup_timeout
         return self.process, self.port, self.token, self.deadline
 
-    def start(self, choice: str | None = None) -> dict:
+    def start(self, choice: str | None = None, *, resume=False) -> dict:
         wanted = "numbered" if choice == "numbered" else self.primary
         with self.lock:
+            if resume:
+                if self.state != "returning":
+                    return self.status_locked()
+            else:
+                self._use_locked()
+                if self.state == "returning" and wanted == self.primary:
+                    return self.status_locked()
+                self.lent_at = None
             self._operation += 1
             operation = self._operation
         while True:
@@ -220,7 +253,16 @@ class AvatarEngine:
                 retirement = None
                 if pending is None:
                     if self.process is None:
-                        process, port, token, deadline = self._spawn_locked(wanted)
+                        spawned = self._spawn_locked(wanted)
+                        if not spawned:
+                            if not resume:
+                                self.state, self.reason = "failed", "card_unavailable"
+                            return self.status_locked()
+                        self.lent_at = None
+                        process, port, token, deadline = spawned
+                        if resume:
+                            self.state = "warming"
+                            return self.status_locked()
                         break
                     if wanted == self.engine and self.state in ("starting", "warming", "running"):
                         return self.status_locked()
@@ -287,6 +329,9 @@ class AvatarEngine:
     def stop(self) -> dict:
         with self.lock:
             self._operation += 1
+            if self.lent_at is not None:
+                self.lent_at = None
+                self.wake.set()
             retirement = self._begin_retirement_locked()
             pending = self._retiring if retirement is None else None  # another stop is already retiring it
             self._reset_locked()
@@ -297,8 +342,46 @@ class AvatarEngine:
             pending.wait()  # answer "stopped" only once the worker has really exited
         return status
 
+    def _use_locked(self):
+        self.last_use = time.monotonic()
+        if self.state == "lent":
+            self.state = "returning"
+            self.wake.set()
+
+    def foreground(self):
+        with self.lock:
+            self._use_locked()
+
+    def lend_idle(self):
+        with self.lock:
+            if (self.state != "running" or self.engine != self.primary or self._retiring
+                    or not self.lease or time.monotonic() - self.last_use < LEND_AFTER
+                    or not self.gate.can_lend(self.lease, self.process.pid)):
+                return False
+            process, port, token = self.process, self.port, self.token
+        health = self._health(port, token)
+        if not health or health.get("busy") is not False or health.get("engine_state", {}).get("state") != "ready":
+            return False
+        with self.lock:
+            if (self.process is not process or self.state != "running" or self._retiring
+                    or self.wake.is_set() or time.monotonic() - self.last_use < LEND_AFTER):
+                return False
+            self._operation += 1
+            retirement = self._begin_retirement_locked()
+            self._reset_locked()
+            self.state, self.lent_at = "lent", time.monotonic()
+        self._finish_retirement(*retirement)
+        return True
+
+    def reclaim(self):
+        with self.lock:
+            if self.state == "lent":
+                self.state = "returning"
+            return self.state == "returning"
+
     def link(self) -> AvatarLink | None:
         with self.lock:
+            self._use_locked()
             self._reap()  # status() advances warming; link() only reads the published state
             if self.state != "running" or self.port is None:
                 return None

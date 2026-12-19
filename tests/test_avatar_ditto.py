@@ -129,6 +129,49 @@ def test_adapter_streams_jpeg_frames_timed_by_source_sample(tmp_path):
         engine.stop()
 
 
+def test_motion_preview_with_real_transport_and_synthetic_frames(tmp_path):
+    import wave
+    from .test_motion_learning import enabled
+    from .test_studio import connect, OWNER, AGENT
+
+    root, reference = build_root(tmp_path)
+    app = enabled(tmp_path)
+    studio = app.state.studio
+    client = connect(app)
+    key, revision = "a"*32, "b"*32
+    url = "/api/studio/learning/"
+    studio.root.mkdir(exist_ok=True, parents=True)
+    studio.path(key, ".take.json").write_text(json.dumps(dict(id=key, mode="read", created="1", lang="en")))
+    with wave.open(str(studio.path(key, ".wav")), "wb") as file:
+        file.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
+        file.writeframes(tone(24000, 4))
+    assert client.post(url+"compare", headers=OWNER, json=dict(id=key)).status_code == 409
+    (tmp_path/"worker").mkdir()
+    (tmp_path/"worker"/"learning.json").write_bytes((tmp_path/"learning.json").read_bytes())
+    (studio.learning.root/revision).mkdir()
+    (studio.learning.root/revision/"motion.json").write_text(json.dumps({"version":1,"weights":[[.05]*48]*40}))
+    studio.learning.publish("motion", dict(id=revision, keys=[]))
+    engine, _, state = start(tmp_path, root, reference)
+    try:
+        assert state["state"] == "running"
+        studio.learning.renderer = engine
+        assert client.post(url+"compare", headers=AGENT, json=dict(id=key)).status_code == 401
+        assert client.put(url+"gestures", headers=AGENT, json=dict(enabled=False)).status_code == 401
+        result = client.put(url+"gestures", headers=OWNER, json=dict(enabled=False)).raise_for_status().json()
+        assert result["motion"]["active"] and not result["motion"]["enabled"]
+        pair = client.post(url+"compare", headers=OWNER, json=dict(id=key))
+        assert pair.status_code == 200, (pair.text[:120], engine.log_file.read_text(errors="replace")[-800:])
+        data = pair.json()
+        assert data["rate"] == 24000 and base64.b64decode(data["audio"])[44:] == tone(24000, 3)
+        assert len(data["base"]) == len(data["personal"]) == 75
+        assert [f[0] for f in data["base"]] == [f[0] for f in data["personal"]]
+        assert probe(root)["motion_frames"] == 75
+        assert not studio.learning.active["motion"]["enabled"]
+        assert client.put(url+"gestures", headers=OWNER, json=dict(enabled=True)).json()["motion"]["enabled"]
+    finally:
+        engine.stop()
+
+
 def test_cancel_releases_the_engine_for_the_next_job(tmp_path):
     root, reference = build_root(tmp_path)
     engine, _, state = start(tmp_path, root, reference)

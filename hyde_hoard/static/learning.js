@@ -1,5 +1,5 @@
 // Refresh counters independently. A background change must never reset an unfinished transcript.
-export function learningPanel($, t, api, selected, renderLibrary, inform, message) {
+export function learningPanel($, t, api, selected, renderLibrary, inform, message, forgetPair) {
   const panel = $("training");
   const url = "/api/studio/learning";
   const labels = {asr: t("Dictado","Dictation"), voice: t("Perfil de voz","Voice profile"),
@@ -14,7 +14,7 @@ export function learningPanel($, t, api, selected, renderLibrary, inform, messag
     <div class="st-field-head"><h3>${t("Aprendizaje de tu avatar","Avatar training")}</h3>
       <button id="st-pauseTraining" type="button"></button></div>
     <p id="st-trainState" role="status"></p>
-    <p id="st-waitHint" class="muted" hidden>${t("Si el avatar está encendido, puedes apagarlo en Conversación para liberar su Aorus. Mantén Hyde abierto.","If the avatar is running, you can turn it off in Conversation to free its Aorus. Keep Hyde running.")}</p>
+    <p id="st-waitHint" class="muted" hidden></p>
     <div class="st-meters">${Object.entries(labels).map(([key,title])=>`
       <div>
         <div class="st-field-head"><label for="st-meter-${key}">${title}</label><span id="st-time-${key}"></span></div>
@@ -26,6 +26,8 @@ export function learningPanel($, t, api, selected, renderLibrary, inform, messag
       "Saving a correction adds audio and verbatim text to the next local update. The voice profile also requires a clear take of at least 3 seconds. You can exclude individual takes.")}</p>
     <p class="muted" id="st-motionHelp">${t("Para los gestos cuenta el vídeo con voz desde que lo guardas. Habla con naturalidad y mantén la cara a la vista. Los gestos en silencio aportan expresiones y se cuentan aparte.",
       "Video with speech counts as soon as you save it. Speak naturally and keep your face visible. Silent gestures contribute expressions and are counted separately.")}</p>
+    <label id="st-motionSwitch" hidden><input type="checkbox" id="st-useMotion">
+      ${t("Usar mis gestos al hablar · Puedes compararlos en una toma con voz","Use my gestures when speaking · Compare them on a voiced take")}</label>
     <details><summary>${t("Cómo se comprueban las mejoras","How improvements are checked")}</summary>
       <p id="st-motionMetric">${t("Hyde compara el movimiento previsto con el observado en vídeos reservados. Aplica el ajuste al hablar si reduce el error de postura y expresión al menos un 1 % frente a la posición neutra y al ajuste anterior. Ditto mantiene la sincronización de labios.",
         "Hyde checks predicted motion against held-out videos. It applies the new model when pose and expression error drops by at least 1% against neutral and the previous fit. Ditto handles lip sync.")}</p>
@@ -45,8 +47,20 @@ export function learningPanel($, t, api, selected, renderLibrary, inform, messag
     panel.hidden = !data?.configured;
     if (panel.hidden) return;
     $("pauseTraining").textContent = data.paused ? t("Reanudar","Resume") : t("Pausar","Pause");
-    $("waitHint").hidden = data.state !== "waiting";
+    const lent = data.avatar === "lent", returning = data.avatar === "returning";
+    $("waitHint").hidden = !lent && !returning && data.state !== "waiting";
+    $("waitHint").textContent = returning ? t("Hyde volverá a encender el avatar cuando su Aorus esté libre.",
+      "Hyde will restart the avatar when its Aorus is available.") : lent ?
+      t("El avatar ha cedido su Aorus. Al conversar o encenderlo, se interrumpe el ajuste y se vuelve a cargar el motor.",
+        "The avatar has lent its Aorus. Chatting or starting the avatar interrupts training and reloads the engine.") :
+      data.avatar === "running" ? t("Si hace falta, el avatar cederá su Aorus tras 10 min sin uso y se encenderá al terminar.",
+        "If needed, the avatar will lend its Aorus after 10 idle minutes and restart after training.") :
+      t("Mantén Hyde abierto mientras espera.","Keep Hyde running while it waits.");
     $("motionHelp").hidden = $("motionMetric").hidden = !data.motion;
+    $("motionSwitch").hidden = !data.motion?.active;
+    $("useMotion").checked = !!data.motion?.enabled;
+    $("trial").hidden = !data.motion?.active || !selected() || selected().mode === "face";
+    if (!data.motion?.active) forgetPair();
     $("rollback").hidden = !data.asr.active && !data.voice.active && !data.motion?.active;
     $("trainState").textContent = states[data.state] + (data.running ? " · " + labels[data.running] : "");
     for (const key of Object.keys(labels)) {
@@ -61,7 +75,7 @@ export function learningPanel($, t, api, selected, renderLibrary, inform, messag
         t(" gestos"," gestures") + (row.rejected ? " · " + row.rejected + t(" descartados"," rejected") : "") :
         row.count + t(" tomas"," takes");
       $("count-"+key).textContent = count +
-        (row.active ? t(" · Personalizado"," · Personalized") : t(" · Modelo base"," · Base model")) +
+        (row.active && row.enabled !== false ? t(" · Personalizado"," · Personalized") : t(" · Modelo base"," · Base model")) +
         (!row.diverse && row.seconds >= row.goal ? t(" · Graba frases distintas"," · Record more distinct phrases") : "");
       const metric = x => key === "asr" ? (x*100).toFixed(1)+"%" : x.toFixed(4);
       const measure = key === "motion" ? t("Error de movimiento","Motion error") :
@@ -70,7 +84,7 @@ export function learningPanel($, t, api, selected, renderLibrary, inform, messag
         " · " + metric(check.before) + " → " + metric(check.after) + " · " + check.tested +
         t(" pruebas"," tests") + (check.improved ? t(" · Aplicado"," · Applied") : t(" · Sin cambio"," · Unchanged")) : "";
     }
-    if (!data.paused && (data.asr.ready || data.voice.ready || data.motion?.ready || data.running)) {
+    if (lent || returning || (!data.paused && (data.asr.ready || data.voice.ready || data.motion?.ready || data.running))) {
       timer = setTimeout(poll, 12000);
     }
   }
@@ -85,6 +99,7 @@ export function learningPanel($, t, api, selected, renderLibrary, inform, messag
     if (!closed && token === generation) timer = setTimeout(poll, 12000);
   }
   function showTake(row) {
+    $("trial").hidden = !current?.motion?.active || row.mode === "face";
     $("videoOpt").hidden = !current?.motion || row.seconds < 1.5;
     $("includeVideo").checked = !!row.motion_source && !row.motion_excluded;
     $("videoNote").hidden = !current?.motion || (row.seconds >= 1.5 && !row.motion_rejected);
@@ -102,24 +117,28 @@ export function learningPanel($, t, api, selected, renderLibrary, inform, messag
   async function change(method, body, path="") {
     if (writing) return;
     writing = true;
+    $("useMotion").disabled = true;
     $("pauseTraining").disabled = $("rollback").disabled = $("include").disabled = $("includeVideo").disabled = true;
     try {
       const data = await api(url+path, method, body);
       if (!closed) {
-        if (path) renderLibrary(data,selected()?.id);
+        if (path && path !== "/gestures") renderLibrary(data,selected()?.id);
         else render(data);
       }
     } catch (err) {
       if (!closed) {
+        $("useMotion").checked = !!current.motion?.enabled;
         if (selected()) showTake(selected());
         inform(message(err),true);
       }
     } finally {
       writing=false;
+      if (!closed) $("useMotion").disabled = false;
       if (!closed) $("pauseTraining").disabled = $("rollback").disabled = $("include").disabled = $("includeVideo").disabled = false;
     }
   }
   $("pauseTraining").onclick = () => change("PUT",{enabled:current.paused});
+  $("useMotion").onchange = () => change("PUT",{enabled:$("useMotion").checked},"/gestures");
   $("include").onchange = () => change("PUT",{id:selected().id,enabled:$("include").checked},"/include");
   $("includeVideo").onchange = () => change("PUT",{id:selected().id,enabled:$("includeVideo").checked},"/motion");
   $("rollback").onclick = () => {

@@ -122,11 +122,13 @@ class Controls(dict):
             self.index += 1
 
 
-def active(root):
+def active(root, preview=False):
     """Check once per reply. Missing, retired or unreadable weights mean normal Ditto."""
     try:
         index = json.loads((Path(root) / "active.json").read_text(encoding="utf-8"))
         revision = index["motion"]["id"]
+        if not preview and not index["motion"].get("enabled", True):
+            return {}
         if re.fullmatch("[0-9a-f]{32}", revision):
             folder = Path(root) / revision
             if folder.resolve().parent == Path(root).resolve():

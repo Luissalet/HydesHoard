@@ -115,8 +115,12 @@ class Learning:
         self.stop, self.changed = Event(), Event()
         self.thread = self.running = self.reason = None
         self.retry_at = 0.
+        self.renderer = None
         if self.root:
             self.gate = Admission(self.config)
+            if self.motion and studio.engine:
+                self.renderer = studio.engine
+                self.renderer.gate, self.renderer.wake = self.gate, self.changed
             self.root.mkdir(parents=True, exist_ok=True)
             self.index = self.root / "active.json"
             self.active = read_json(self.index, {})
@@ -167,12 +171,16 @@ class Learning:
             return {"configured": False}
         result = dict(configured=True, paused=self.paused, running=self.running,
                       state="paused" if self.paused else self.reason or "collecting")
+        if self.renderer:
+            result["avatar"] = self.renderer.state
         for kind in GOALS:
             if kind == "motion" and not self.motion:
                 continue
             last = self.history.get(kind, {})
             data = plan(samples(self.studio, rows, kind), kind, last)
             data["active"] = kind in self.active
+            if kind == "motion" and data["active"]:
+                data["enabled"] = self.active[kind].get("enabled", True)
             data["last"] = last.get("score")
             result[kind] = data
         return result
@@ -193,10 +201,21 @@ class Learning:
                 save(self.root / "scores.json", self.history)
             return self.status(self.studio.rows())
 
+    def use_gestures(self, enabled):
+        with self.studio.lock:
+            if not self.motion or "motion" not in self.active:
+                raise DomainError("studio_motion", 409)
+            current = dict(self.active, motion=dict(self.active["motion"], enabled=enabled))
+            save(self.index, current)
+            self.active = current
+            return self.status(self.studio.rows())
+
     def publish(self, kind, record):
         current = dict(self.active)
         old = current.pop(kind, None)
         if record:
+            if kind == "motion" and old and not old.get("enabled", True):
+                record = dict(record, enabled=False)
             current[kind] = record
         save(self.index, current)
         self.active = current
@@ -224,9 +243,32 @@ class Learning:
                 self.reason = "error"
                 self.retry_at = time.monotonic() + 1800
                 interval = 1800
+                if self.renderer and self.renderer.reclaim():
+                    interval = 30
             self.changed.wait(interval)
 
     def tick(self):
+        engine = self.renderer
+        if engine:
+            if engine.state == "returning" or (engine.lent_at is not None and
+                    (self.paused or time.monotonic() - engine.lent_at >= 240)):
+                return self.restore()
+            if engine.state == "warming":
+                if engine.status()["state"] == "warming":
+                    return 5
+        wait = self.schedule()
+        if engine and engine.lent_at is not None and self.reason != "waiting":
+            return self.restore()
+        return wait
+
+    def restore(self):
+        if self.stop.is_set() or not self.renderer.reclaim():
+            return 2
+        self.gate.candidate = None
+        state = self.renderer.start(resume=True)["state"]
+        return 15 if state == "returning" else 3
+
+    def schedule(self):
         with self.studio.lock:
             if self.paused:
                 return None
@@ -250,6 +292,8 @@ class Learning:
             return 300
         current = self.gate.reserve()
         if not current:
+            if self.renderer and not self.stop.is_set() and self.renderer.lend_idle():
+                return 5
             return 30
         try:
             if not self.changed.is_set() and not self.stop.is_set():

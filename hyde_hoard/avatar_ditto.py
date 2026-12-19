@@ -18,6 +18,8 @@ from pathlib import Path
 import pickle
 import socket
 import sys
+import random
+from contextlib import ExitStack
 import threading
 import time
 import types
@@ -459,7 +461,7 @@ class Runtime:
 RUNTIME = Runtime()
 
 
-def motion_controls():
+def motion_controls(preview=False):
     root = os.environ.get("AVATAR_MOTION_DIR")
     if not root:
         return {}
@@ -468,7 +470,20 @@ def motion_controls():
     spec = importlib.util.spec_from_file_location("hyde_motion_style", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.active(root)
+    return module.active(root, preview=preview)
+
+
+def match_randomness(stack, np):
+    """Same diffusion noise and blink schedule in both runs. The worker runs one job at a time."""
+    import torch
+
+    stack.callback(random.setstate, random.getstate())
+    stack.callback(np.random.set_state, np.random.get_state())
+    random.seed(41)
+    np.random.seed(41)
+    if hasattr(torch, "random"):
+        stack.enter_context(torch.random.fork_rng(devices=[0] if torch.cuda.is_available() else []))
+        torch.manual_seed(41)
 
 
 class Engine:
@@ -539,7 +554,11 @@ class Engine:
         self.released = False
         self.sdk = RUNTIME.sdk
         self.audio = np.zeros(0, dtype=np.float32)
+        self.random_state = ExitStack()
         try:
+            comparison = setup.get("comparison")
+            if comparison:
+                match_randomness(self.random_state, np)
             FrameSink.target = self._frame
             settings = RUNTIME.tuning
             self.every = settings["every"]
@@ -547,9 +566,11 @@ class Engine:
                            max_size=settings["size"], sampling_timesteps=settings["steps"])
             queue = self.sdk.warp_f3d_queue
             self.cadence = Cadence(queue, self.every, lambda: (self.first_at, self.per_frame, self.margin_ms / 1000),
-                                   adapt=bool(settings["adapt"]), skipped=self._skipped)
+                                   adapt=bool(settings["adapt"]) and not comparison, skipped=self._skipped)
             queue.put = self.cadence.put
-            self.personal = motion_controls()
+            self.personal = {} if comparison == "base" else motion_controls(preview=comparison == "personal")
+            if comparison == "personal" and not hasattr(self.personal, "feed"):
+                raise ValueError("No motion model")
             self.sdk.setup_Nd(N_d=-1, fade_in=-1, fade_out=-1, ctrl_info=self.personal)
             self.resampler = Resampler(self.rate)
             # In online mode the first window only gives context: its frames are never drawn. Feeding that much
@@ -626,7 +647,11 @@ class Engine:
     def _hand_over(self) -> None:
         if FrameSink.target == self._frame:
             FrameSink.target = None
-        RUNTIME.busy.release()
+        try:
+            if hasattr(self, "random_state"):
+                self.random_state.close()
+        finally:
+            RUNTIME.busy.release()
 
     def _frame(self, rgb) -> None:
         with self.lock:

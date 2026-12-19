@@ -25,7 +25,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import Field, ValidationError
 
 from .avatar_engine import AvatarEngine
-from . import dictation
+from . import dictation, motion_preview
 from .errors import DomainError
 from .learning import Learning, describe
 from .hoard_link.atomic import read_json, write_bytes_atomic
@@ -678,6 +678,14 @@ def register_studio(app, owner, studio: Studio):
     @routes.put("/learning/motion")
     def motion(data: Include):
         return studio.include_motion(data)
+
+    @routes.post("/learning/compare")
+    async def compare(data: Take, request: Request):
+        return await motion_preview.compare(studio, data.id, request)
+
+    @routes.put("/learning/gestures")
+    def gestures(data: Adapt):
+        return studio.learning.use_gestures(data.enabled)
 
     @routes.post("/guide")
     def guide(data: FollowUp):

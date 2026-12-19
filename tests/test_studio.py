@@ -190,6 +190,24 @@ def test_cpu_limit_for_gpu_worker(tmp_path, monkeypatch):
     assert "AVATAR_CPU_LIMIT" not in engine._environment()
 
 
+@pytest.mark.parametrize("lang", ["es", "en"])
+def test_reading_collection_rotates_within_each_mood_and_supports_evaluation(lang):
+    from hyde_hoard.learning import digest, words
+    from hyde_hoard.rehearsal import Guide, MOODS, READINGS, suggest
+
+    rows = []
+    for _ in range(60):
+        response = suggest(Guide(lang=lang, mode="read"), rows)
+        index = MOODS.index(response["mood"])
+        assert response["text"] in READINGS[lang][index::len(MOODS)]
+        rows.append(dict(response, script=response["text"]))
+    phrases = {digest(" ".join(words(row["script"].casefold()))) for row in rows}
+    assert len(phrases) == 60
+    held = sum(int(key[:8], 16) % 5 == 0 for key in phrases)
+    assert held >= 5 and len(phrases) - held >= 10
+    assert sum(len(words(row["script"])) for row in rows) > 1000
+
+
 def test_studio_scope_and_guide(tmp_path):
     client = connect(make_app(tmp_path))
     assert client.get("/api/studio", headers=AGENT).status_code == 401
@@ -501,6 +519,18 @@ def test_camera_call_in_browser(tmp_path):
             assert right.input_value() == "The telescope moves." and left.input_value() == "The telescope."
             page.locator("#st-list button").first.click()
             assert right.input_value() == "A draft" and left.input_value() == "The telescope."
+            page.locator("#st-list button").nth(1).click()
+            right.fill("The telescope moves again.")
+            assert "2" in page.inner_text("#st-nextReview")
+            assert page.locator("#st-advance").is_visible()
+            right.press("Control+Enter")
+            page.wait_for_function("document.activeElement.id === 'st-transcript' && document.activeElement.value === 'A draft'")
+            assert "1" in page.inner_text("#st-nextReview")
+            assert page.locator("#st-advance").is_hidden()
+            page.locator("#st-list button").nth(1).click()
+            assert right.input_value() == "The telescope moves again."
+            page.click("#st-nextReview")
+            assert right.input_value() == "A draft"
             page.set_viewport_size({"width":390, "height":820})
             assert left.bounding_box()["y"] < right.bounding_box()["y"]
             assert page.evaluate("document.body.scrollWidth <= innerWidth")

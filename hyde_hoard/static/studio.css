@@ -33,6 +33,13 @@
 .st-progress span { color: var(--hoard-text-muted); }
 .st-progress .st-covered { color: var(--hoard-accent-strong); }
 .st-library { grid-template-columns: clamp(13rem, 24vw, 17rem) minmax(0, 1fr); align-items: start; }
+.st-pictures { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
+.st-pictures figure { margin: 0; }
+.st-pictures figcaption { margin-block: .45rem; font-weight: 600; }
+.st-pictures img { width: 100%; aspect-ratio: 1; border-radius: var(--hoard-radius); }
+#st-track { width: 100%; margin-top: .5rem; }
+#st-trial { margin-block: .85rem; }
+#st-nextReview { width: 100%; margin-bottom: .6rem; }
 #st-list { max-height: 36rem; overflow: auto; }
 #st-list button { width: 100%; text-align: start; padding: .9rem; border: 0; border-bottom: var(--rim); border-radius: 0; background: transparent; }
 #st-list button:hover { background: var(--hoard-surface); }

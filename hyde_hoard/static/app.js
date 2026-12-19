@@ -7,6 +7,8 @@ const COPY = {
     studio: "Estudio", studioError: "No se ha podido abrir el estudio.",
     avatarTitle: "Avatar", avatarWaiting: "Esperando vídeo",
     avatarStart: "Encender avatar", avatarStop: "Apagar avatar", avatar_stopped: "Motor apagado",
+    avatar_lent: "Aorus cedida al aprendizaje", avatar_returning: "Esperando recuperar la Aorus…",
+    avatarReason_card_unavailable: "Aorus ocupada o sin reserva del Hub",
     avatar_starting: "Arrancando motor…", avatar_running: "Motor listo", avatar_failed: "El motor no arrancó",
     avatar_failed_runtime: "El motor ha fallado",
     avatar_warming: "Calentando el motor… la primera vez en una gráfica puede tardar más de un minuto",
@@ -102,6 +104,8 @@ const COPY = {
     studio: "Studio", studioError: "Could not open the studio.",
     avatarTitle: "Avatar", avatarWaiting: "Waiting for video",
     avatarStart: "Start avatar", avatarStop: "Stop avatar", avatar_stopped: "Engine off",
+    avatar_lent: "Aorus on loan for training", avatar_returning: "Waiting to reclaim the Aorus…",
+    avatarReason_card_unavailable: "Aorus busy or no Hub reservation",
     avatar_starting: "Starting engine…", avatar_running: "Engine ready", avatar_failed: "The engine did not start",
     avatar_failed_runtime: "The engine failed",
     avatar_warming: "Warming up the engine… the first run on a graphics card can take over a minute",
@@ -1045,7 +1049,7 @@ $("voice-grant").addEventListener("keydown", (event) => {
   }
 });
 $("voice-stop").addEventListener("click", () => stopVoice(true));
-const AVATAR_POLL_MS = { starting: 3000, warming: 3000, running: 6000 };
+const AVATAR_POLL_MS = { starting: 3000, warming: 3000, running: 6000, returning: 3000 };
 let avatarPoll = null;
 // An older poll or session response must not undo the owner's latest start or stop.
 let engineRequest = 0;
@@ -1064,7 +1068,7 @@ function applyAvatarSession(avatar) {
 
 function watchAvatarEngine() {
   clearTimeout(avatarPoll);
-  const delay = AVATAR_POLL_MS[state.avatarEngine?.state];
+  const delay = state.avatarEngine?.state === "lent" ? 6000 : AVATAR_POLL_MS[state.avatarEngine?.state];
   if (!delay || state.avatarBusy) return;
   avatarPoll = setTimeout(async () => {
     const request = ++engineRequest;

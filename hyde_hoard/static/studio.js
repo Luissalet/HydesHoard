@@ -28,7 +28,9 @@ export function mountStudio(root, lang, api, sync) {
     studio_short: t("La toma dura menos de un segundo. Repítela.","The take is under a second. Try again."),
     studio_media: t("No se pudo leer el vídeo WebM.","Could not read the WebM video."),
     studio_in_use: t("Restaura la referencia anterior antes de borrar.","Restore the previous reference before deleting."),
-    studio_engine: t("Esta opción requiere el motor de avatar local.","This requires the local avatar engine."),
+    studio_engine: t("Enciende el avatar en Conversación y espera a que el motor esté listo.","Start the avatar in Conversation and wait for it to be ready."),
+    studio_motion: t("Hace falta un ajuste de gestos válido. Actualiza la lista de tomas.","A valid motion model is required. Refresh your takes."),
+    studio_compare: t("No se pudieron generar las dos vistas. Espera a que termine el avatar y vuelve a probar.","Could not render both views. Wait until the avatar is free and try again."),
     studio_check: t("Revisa el texto, el ruido y el nivel de la voz. Puedes repetir la toma.","Check the transcript, noise and voice level. You can try another take."),
     studio_incomplete: t("La prueba de voz se cortó. Prueba otra toma.","The voice test was cut short. Try another take."),
     voice_unavailable: t("Boltagon no ha podido generar la voz.","Boltagon could not generate speech."),
@@ -83,13 +85,30 @@ export function mountStudio(root, lang, api, sync) {
       <section id="st-training" hidden></section>
     </div>
     <div class="st-library">
-      <div id="st-list"></div>
+      <div id="st-shelf">
+        <button id="st-nextReview" type="button" hidden></button>
+        <div id="st-list"></div>
+      </div>
       <div id="st-review" hidden>
         <video id="st-replay" playsinline controls preload="metadata"></video>
         <p id="st-detail"></p>
         <label id="st-videoOpt" hidden><input id="st-includeVideo" type="checkbox">
           ${t("Usar este vídeo para aprender mis gestos","Learn my gestures from this video")}</label>
         <p id="st-videoNote" class="muted" hidden></p>
+        <div id="st-trial" hidden>
+          <div class="st-field-head">
+            <button type="button" id="st-compare">${t("Comparar gestos","Compare gestures")}</button>
+            <span class="muted">${t("Mismo audio · Hasta 3 segundos","Same audio · Up to 3 seconds")}</span>
+          </div>
+          <p role="status" id="st-trialStatus"></p>
+          <div id="st-pair" hidden>
+            <div class="st-pictures">
+              <figure><figcaption>${t("Gestos base","Base gestures")}</figcaption><img id="st-base" alt=""></figure>
+              <figure><figcaption>${t("Mis gestos","My gestures")}</figcaption><img id="st-personal" alt=""></figure>
+            </div>
+            <audio id="st-track" controls></audio>
+          </div>
+        </div>
         <div id="st-dictation">
           <h3>${t("Corregir dictado","Correct dictation")}</h3>
           <div class="st-compare">
@@ -122,6 +141,7 @@ export function mountStudio(root, lang, api, sync) {
           <p id="st-diff"></p>
           <div class="st-buttons">
             <button type="button" class="primary" id="st-check">${t("Guardar corrección","Save correction")}</button>
+            <button type="button" id="st-advance" aria-keyshortcuts="Control+Enter">${t("Guardar y siguiente","Save and next")} · Ctrl+↵</button>
             <button type="button" id="st-resetText">${t("Recuperar original","Restore original")}</button>
             <button type="button" id="st-retest">${t("Repetir con el mismo audio","Retest same audio")}</button>
           </div>
@@ -194,7 +214,7 @@ export function mountStudio(root, lang, api, sync) {
     $("skip").hidden = !(off || ready);
     $("mode").disabled = !off;
     $("mood").disabled = $("skip").disabled = !(off || ready);
-    $("review").inert = $("list").inert = !off || busy;
+    $("review").inert = $("shelf").inert = !off || busy;
     $("vocab").disabled = $("pace").disabled = !off || busy;
     $("resetVoice").disabled = $("resetImage").disabled = !off || busy;
   }
@@ -253,6 +273,7 @@ export function mountStudio(root, lang, api, sync) {
     inform();
     $("replay").pause();
     $("listen").pause();
+    $("track").pause();
     renderPhase("opening",t("Esperando permiso…","Waiting for access…"));
     try {
       if (!window.MediaRecorder?.isTypeSupported("video/webm")) throw Error("device");
@@ -379,7 +400,55 @@ export function mountStudio(root, lang, api, sync) {
     }
   }
 
+  let pair, animation;
+  const track = $("track");
+  function drawPair() {
+    cancelAnimationFrame(animation);
+    if (!pair) return;
+    for (const name of ["base","personal"]) {
+      const frames = pair[name], image = $(name);
+      const frame = frames.findLast(entry=>entry[0] <= track.currentTime*pair.rate) || frames[0];
+      if (image.dataset.sample !== String(frame[0])) {
+        image.dataset.sample = frame[0];
+        image.src = "data:image/jpeg;base64,"+frame[1];
+      }
+    }
+    if (!track.paused && !track.ended) animation = requestAnimationFrame(drawPair);
+  }
+  track.onplay = () => { $("listen").pause(); $("replay").pause(); drawPair(); };
+  track.onseeked = track.onpause = drawPair;
+  $("replay").onplay = $("listen").onplay = () => track.pause();
+  function forgetPair() {
+    pair = null;
+    cancelAnimationFrame(animation);
+    track.pause();
+    track.removeAttribute("src");
+    track.load();
+    for (const name of ["base","personal"]) {
+      $(name).removeAttribute("src");
+      delete $(name).dataset.sample;
+    }
+    $("pair").hidden = true;
+    $("trialStatus").textContent = "";
+  }
+  $("compare").onclick = () => operation(async()=>{
+    const id = selected.id;
+    $("replay").pause();
+    clearAudio();
+    $("trialStatus").textContent = t("Generando las dos vistas en la Aorus…","Rendering both views on the Aorus…");
+    try {
+      const data = await api(url+"/learning/compare","POST",{id});
+      if (closed || selected?.id !== id || $("trial").hidden) return;
+      pair = data;
+      track.src = "data:audio/wav;base64,"+data.audio;
+      $("pair").hidden = false;
+      drawPair();
+    } finally {
+      if (!closed) $("trialStatus").textContent = "";
+    }
+  });
   function clearAudio() {
+    forgetPair();
     $("listen").pause();
     $("listen").removeAttribute("src");
     $("listen").hidden = true;
@@ -391,6 +460,16 @@ export function mountStudio(root, lang, api, sync) {
     t(" · Tasa de error "," · Word error rate ") + data.wer.toLocaleString(lang) + "%";
   const diff = data => data.changes.map(c => (c.heard || "∅")+" → "+(c.expected || "∅")).join("  ·  ");
   const drafts = new Map();
+  function pending(data, except) {
+    const items = data.takes, start = items.findIndex(row=>row.id === except)+1;
+    return [...items.slice(start),...items.slice(0,start)].filter(row=>row.id !== except &&
+      row.mode !== "face" && (!row.dictation || drafts.has(row.id) ||
+        (data.learning?.configured && row.training === undefined)));
+  }
+  $("nextReview").onclick = () => {
+    const next = pending(library, selected?.id)[0] || pending(library)[0];
+    if (next) { show(next); $("transcript").focus(); }
+  };
   function updateCorrection(row) {
     const value = $("transcript").value, check = row.dictation;
     const dirty = value !== (check?.reference ?? $("heard").value);
@@ -400,6 +479,11 @@ export function mountStudio(root, lang, api, sync) {
     $("resetText").disabled = !$("heard").value || value === $("heard").value;
     const needsConfirmation = check && !dirty && library.learning?.configured && row.training === undefined;
     $("check").disabled = !value.trim() || (!!check && !dirty && !needsConfirmation);
+    const count = pending(library).length;
+    $("nextReview").hidden = !count;
+    $("nextReview").textContent = t("Revisar pendientes","Review pending") + " · " + count;
+    $("advance").hidden = !pending(library,row.id).length;
+    $("advance").disabled = $("check").disabled;
     $("check").textContent = needsConfirmation ? t("Confirmar texto literal","Confirm verbatim text") :
       t("Guardar corrección","Save correction");
     $("retest").disabled = !check || dirty;
@@ -505,6 +589,7 @@ export function mountStudio(root, lang, api, sync) {
     $("resetVoice").hidden = !data.active.voice;
     $("resetImage").hidden = !data.active.image;
     const items = data.takes;
+    $("nextReview").hidden = !items.length;
     const best = new Map();
     for (const r of items) {
       for (const field of ["voice_score","image_score"]) {
@@ -543,7 +628,7 @@ export function mountStudio(root, lang, api, sync) {
     busy = true;
     inform();
     $("feedback").textContent = t("Procesando…","Working…");
-    $("review").inert = $("list").inert = $("vocab").disabled = $("pace").disabled = true;
+    $("review").inert = $("shelf").inert = $("vocab").disabled = $("pace").disabled = true;
     $("start").disabled = $("resetImage").disabled = $("resetVoice").disabled = true;
     try {
       await fn();
@@ -612,18 +697,30 @@ export function mountStudio(root, lang, api, sync) {
   }
   $("resetText").onclick = () => replaceCorrection($("heard").value);
   $("useScript").onclick = () => replaceCorrection(selected.script);
-  function dictation(path,method,body,notice) {
+  function dictation(path,method,body,notice,advance=false) {
+    let target;
     return operation(async()=>{
       const data = await api(url+"/dictation"+path,method,body);
       if (!path) drafts.delete(body.id);
       if (!closed) {
-        renderLibrary(data,selected?.id);
+        if (advance) target = pending(data,body.id)[0];
+        renderLibrary(data,target?.id || selected?.id);
         inform(notice);
       }
+    }).then(()=>{
+      if (!closed && target && selected?.id === target.id) $("transcript").focus();
     });
   }
-  $("check").onclick = ()=>dictation("","PUT",{id:selected.id,reference:$("transcript").value},
-    t("Corrección guardada. Se conserva el original de Boltagon.","Correction saved. The original recognition is preserved."));
+  const confirmText = advance=>dictation("","PUT",{id:selected.id,reference:$("transcript").value},
+    t("Corrección guardada. Se conserva el original de Boltagon.","Correction saved. The original recognition is preserved."),advance);
+  $("check").onclick = ()=>confirmText(false);
+  $("advance").onclick = ()=>confirmText(true);
+  $("transcript").addEventListener("keydown",event=>{
+    if (event.ctrlKey && event.key === "Enter" && !event.repeat && !event.isComposing) {
+      event.preventDefault();
+      if (!$("check").disabled) confirmText(true);
+    }
+  });
   $("retest").onclick = ()=>dictation("/retest","POST",{id:selected.id},t("Prueba repetida.","Retest completed."));
   $("vocab").onchange = ()=>dictation("/vocabulary","PUT",{enabled:$("vocab").checked},t("Preferencia actualizada.","Preference updated."));
   $("add").onclick = ()=>dictation("/terms","POST",{id:selected.id,terms:[...$("terms").querySelectorAll("input:checked")].map(b=>b.value)},
@@ -665,7 +762,7 @@ export function mountStudio(root, lang, api, sync) {
       });
     }
   };
-  const learning = learningPanel($, t, api, () => selected, renderLibrary, inform, message);
+  const learning = learningPanel($, t, api, () => selected, renderLibrary, inform, message, forgetPair);
   function hide() { if (document.hidden) stop(); }
   document.addEventListener("visibilitychange",hide);
   window.addEventListener("pagehide",stop);

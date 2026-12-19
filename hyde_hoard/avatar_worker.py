@@ -67,10 +67,12 @@ def _integer(data: dict, key: str, low: int, high: int, default=None) -> int:
 
 
 def parse_start(data) -> dict:
-    allowed = {"job_id", "avatar_id", "playback_id", "sample_rate", "fps", "width", "height"}
+    allowed = {"job_id", "avatar_id", "playback_id", "sample_rate", "fps", "width", "height", "comparison"}
     if not isinstance(data, dict) or set(data) - allowed:
         raise Failure("invalid_setup", 422)
     job_id = data.get("job_id")
+    if "comparison" in data and data["comparison"] not in ("base", "personal"):
+        raise Failure("invalid_setup", 422)
     if job_id is not None and (not isinstance(job_id, str) or not _JOB.fullmatch(job_id)):
         raise Failure("invalid_job_id", 422)
     for key in ("avatar_id", "playback_id"):
@@ -78,6 +80,7 @@ def parse_start(data) -> dict:
             raise Failure("invalid_" + key, 422)
     return {
         "job_id": job_id, "avatar_id": data["avatar_id"], "playback_id": data["playback_id"],
+        **({"comparison": data["comparison"]} if "comparison" in data else {}),
         "sample_rate": _integer(data, "sample_rate", 8000, 96000),
         "fps": _integer(data, "fps", 1, 25, 25),
         "width": _integer(data, "width", 96, 640, 320),
@@ -394,6 +397,12 @@ class Worker:
         if len(self.jobs) + len(self.retired) >= MAX_TRACKED_IDS:
             raise Failure("identity_capacity", 429)
 
+    def busy(self) -> bool:
+        with self.lock:
+            now = monotonic()
+            return any(job.streaming or (job.state in _OPEN and job.touched >= now - JOB_TTL)
+                       for job in self.jobs.values())
+
     def engine_state(self) -> dict:
         """``ready`` unless the engine reports otherwise (``warming`` while it loads, ``failed``)."""
         report = getattr(self.engine_class, "status", None)
@@ -551,6 +560,7 @@ def make_handler(worker: Worker, engine_name: str):
                 raise Failure("unauthorized", 401)
             if method == "GET" and path == "/api/health":
                 return self.reply(200, {"service": "hyde-avatar-worker", "engine": engine_name,
+                                        "busy": worker.busy(),
                                         "format": worker.engine_class.FORMAT,
                                         "engine_state": worker.engine_state()})
             if method == "GET" and path == "/api/avatar/idle":
@@ -642,6 +652,9 @@ def main(argv=None) -> int:
     engine_class = load_engine(args.engine)
     if args.parent_pid:
         threading.Thread(target=_watch_parent, args=(args.parent_pid,), daemon=True).start()
+        # A Windows venv can interpose a launcher. The Hub reservation follows that exact PID.
+        if os.name == "nt" and os.getppid() != args.parent_pid:
+            threading.Thread(target=_watch_parent, args=(os.getppid(),), daemon=True).start()
     worker = Worker(token, engine_class, args.reference)
     warmup = getattr(engine_class, "warmup", None)
     if warmup is not None:

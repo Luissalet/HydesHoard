@@ -12,6 +12,7 @@ import httpx
 
 RESERVE_MB = 13824
 IDLE_SECONDS = 90
+AVATAR_MB = 8192
 
 
 def host_counters():
@@ -44,7 +45,7 @@ def telemetry():
     return result
 
 
-def eligible(state, devices, allowed, current=None):
+def eligible(state, devices, allowed, current=None, *, required=RESERVE_MB):
     if (not state.get("ok") or state.get("inventory_status") != "ready" or state.get("queue") != []
             or not state.get("inventory")):
         return None
@@ -63,7 +64,7 @@ def eligible(state, devices, allowed, current=None):
             leases = [item for item in leases if item["lease_id"] != current[2]]
             if free < 1500:
                 continue
-        elif min(free, card["available_mb"]) < RESERVE_MB or utilization > 8:
+        elif min(free, card["available_mb"]) < required or utilization > 8:
             continue
         # The Hub can hold a small service reservation even while the device is idle.
         if any(item["owner"] != "hub-service" for item in leases) or sum(item["vram_mb"] for item in leases) > 512:
@@ -78,6 +79,7 @@ class Admission:
         self.token = Path(config["hub_token_file"])
         self.last = self.candidate = None
         self.since = 0.
+        self.idle_snapshot = None
 
     def hub(self, action="", **data):
         url = "http://127.0.0.1:8810/api/lease" + action
@@ -87,6 +89,7 @@ class Admission:
             return response.raise_for_status().json()
 
     def available(self, current=None):
+        self.idle_snapshot = None
         now = host_counters()
         last, self.last = self.last, now
         if not now or not last:
@@ -94,7 +97,50 @@ class Admission:
         elapsed = now[1] - last[1]
         if elapsed <= 0 or (now[0] - last[0]) / elapsed < (.28 if current else .60):
             return None
-        return eligible(self.hub(), telemetry(), self.allowed, current)
+        snapshot, devices = self.hub(), telemetry()
+        if not current:
+            self.idle_snapshot = snapshot, devices
+        return eligible(snapshot, devices, self.allowed, current)
+
+    def can_lend(self, lease, pid):
+        """Only lend our own idle renderer when no other card can take the job."""
+        if not lease or not self.idle_snapshot or self.candidate:
+            return False
+        state, devices = self.idle_snapshot
+        uuid, index, key = lease
+        if eligible(state, devices, self.allowed, lease) != (uuid, index):
+            return False
+        _, _, load, temp = devices[uuid]
+        return load <= 8 and temp < 64 and any(
+            item.get("lease_id") == key and item.get("owner") == "hyde" and
+            item.get("process_bound") and item.get("pid") == pid and item.get("gpu") == index
+            for item in state["leases"])
+
+    def avatar(self, uuid):
+        if uuid not in self.allowed:
+            return None
+        card = eligible(self.hub(), telemetry(), [uuid], required=AVATAR_MB)
+        if not card:
+            return None
+        result = self.hub("/request", owner="hyde", purpose="avatar Ditto", vram_mb=AVATAR_MB,
+                          gpu=card[1], ttl_s=480, wait=False, pid=os.getpid())
+        lease = (*card, result["lease_id"])
+        try:
+            if (result.get("state") == "granted" and result.get("gpu") == card[1]
+                    and eligible(self.hub(), telemetry(), [uuid], lease)):
+                return lease
+        except Exception:
+            self.release(lease)
+            raise
+        self.release(lease)
+        return None
+
+    def bind(self, lease, pid):
+        result = self.hub("/bind-process", lease_id=lease[2], pid=pid)
+        bound = result["lease"]
+        if (result.get("state") != "granted" or result.get("gpu") != lease[1] or
+                not bound.get("process_bound") or bound.get("pid") != pid):
+            raise RuntimeError("avatar reservation")
 
     def reserve(self):
         card = self.available()

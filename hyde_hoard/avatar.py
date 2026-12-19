@@ -113,6 +113,7 @@ class AvatarSession:
     def __init__(self, link: AvatarLink, playback_id: str):
         self.link = link
         self.playback_id = playback_id
+        self.comparison = None
         self.remote_id = uuid4().hex
         self.create_started = False
         self.created = False
@@ -164,6 +165,7 @@ class AvatarSession:
                 self.create_started = True
                 job_id = self.remote_id
                 created = await client.post("jobs", json={
+                    **({"comparison": self.comparison} if self.comparison else {}),
                     "job_id": job_id,
                     "avatar_id": "demo", "playback_id": self.playback_id, "sample_rate": start["sample_rate"],
                     # Square frames at the engine's working size: the panel shows the whole face, not a crop.

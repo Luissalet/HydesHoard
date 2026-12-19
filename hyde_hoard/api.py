@@ -226,6 +226,8 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
         return receipt
 
     def deliver(data: Turn, channel: str) -> dict:
+        if studio.learning.renderer and channel == "browser":
+            studio.learning.renderer.foreground()
         timing = TurnTiming(conversation.audit)
         result = conversation.reply(data, timing)
         if data.speak:
@@ -238,6 +240,8 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
 
     @app.post("/api/reply/live")
     async def live_reply(data: Turn, channel: str = Depends(voice_channel)):
+        if studio.learning.renderer and channel == "browser":
+            await run_in_threadpool(studio.learning.renderer.foreground)
         timing = TurnTiming(conversation.audit)
         events = asyncio.Queue()
         loop = asyncio.get_running_loop()
