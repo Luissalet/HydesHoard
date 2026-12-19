@@ -23,7 +23,7 @@ Open **Studio** or `/#studio` with FFmpeg on the server and a WebM recording bro
 
 Continuous mode advances on 1.8 seconds of silence after speech or a manual finish. Turns last up to 24 seconds, gestures six seconds. **Save and leave** keeps the last turn. Leaving during recording or hiding the tab discards that unfinished take and releases the devices. Completed takes stay in local app data.
 
-Review the recording and transcript under **My takes**. Confirm that you recorded your own voice to audition it against the current voice. Choose a tested reference or restore the original. Optional adaptive pacing uses the median words per minute of usable takes in the reply language. Imported cadence takes precedence. The managed avatar accepts a still or two seconds of silent motion. Start it again in Chat after changing the reference. Add gestures to the idle loop to combine one approved sample per emotion based on lighting and contrast. This adapts playback and references without training model weights. Recordings stay separate from the memory archive.
+Review the recording alongside the transcript under **My takes**. Expand **Avatar voice and image** to manage references. Confirm that you recorded your own voice to audition it against the current voice. Choose a tested reference or restore the original. Optional adaptive pacing uses the median words per minute of usable takes in the reply language. Imported cadence takes precedence. The managed avatar accepts a still or two seconds of silent motion. Start it again in Chat after changing the reference. Add gestures to the idle loop to combine one approved sample per emotion based on lighting and contrast. This adapts playback and references without training model weights. Recordings stay separate from the memory archive.
 
 Use **Dorian interview** to answer in your own words. Prompts combine coverage from the local personal archive with recent takes. Offline prompts are available when Dorian is closed. Under **My takes**, review the card text and topic, confirm these are your words and click **Propose to Dorian**. Start Dorian from the Hub if needed. The personal archive receives a private card for review containing your checked answer, topic and source reference. The question, video and audio stay in Hyde. Deleting a take leaves its card in Dorian. Chat still uses the demo persona.
 
@@ -31,7 +31,7 @@ On Windows, `HYDE_AVATAR_CPU_LIMIT` restricts the GPU avatar worker to the speci
 
 ### Fine-tune intonation
 
-In **Studio → Fine-tune intonation** or `/#prosody`, select an avatar sentence or generate one with **My voice**. Pick a specific occurrence of a word and listen to it. **Practise in other sentences** suggests three contexts. Generated examples stay on this computer separately from training takes. Remove associated takes before deleting an example.
+In **Studio → Intonation** or `/#prosody`, select an avatar sentence or generate one with **My voice**. Select a word to highlight its segment in the waveform. **Play** plays the selection and indicates approximate boundaries. Click the waveform to seek and choose 1×, 0.75× or 0.5× playback. **More sentences** suggests three contexts. Generated examples stay on this computer separately from training takes. Remove associated takes before deleting an example.
 
 Set up the camera, start recording and read the complete sentence naturally. The session ends after one take. In **My takes**, adjust the word boundaries on each track. **Avatar then me** plays the excerpts in sequence. Saving boundaries preserves both original recordings. The curve shows estimated pitch in voiced frames and the bars indicate sound level on each track. Semitone changes compare median pitch in the first and last thirds of voiced frames. Initial boundaries are approximate.
 
@@ -51,7 +51,7 @@ When Boltagon detected no speech, **Try the full recording with more volume** us
 
 ### Local Boltagon training
 
-**Save correction** includes eligible audio and a verbatim transcript, even if the original was accurate. Submitting a Dorian card alone never enrolls a take. Gestures, silence, clipping and duplicates are excluded. Uncheck an individual take to exclude it. Changing or removing a training example retires the affected revision. **Pause** interrupts work while preserving active revisions. **Restore base models** retires both adjustments and pauses the queue while keeping the recordings.
+**Save correction** includes eligible audio and a verbatim transcript, even if the original was accurate. Submitting a Dorian card alone never enrolls a take. Gestures, silence, clipping and duplicates are excluded. Uncheck an individual take to exclude it. Changing or removing a training example retires the affected revision. In **Learning**, **Pause** interrupts work while preserving active revisions. **Restore base models** retires both adjustments and pauses the queue while keeping the recordings.
 
 While running, Studio waits for 30 minutes of dictation and 60 minutes of voice data. Later rounds require another 15 and 30 minutes respectively. Voice requires an authorized reference and quality-checked takes at least three seconds long. A stable phrase split holds out about 20 percent with at least five distinct evaluation and ten training phrases. A revision must beat the original and active revision on the same held-out data. Dictation changes on the next Boltagon request. Voice adaptation keeps the original reference and fits a speaker vector for that profile. Listen to judge likeness.
 
@@ -63,7 +63,7 @@ With gesture training configured, the managed renderer requires `HYDE_AVATAR_GPU
 
 ### Learning speaking gestures
 
-In **Studio → My takes**, **Speaking gestures** tracks minutes of speech video and counts silent gestures separately. New clips of at least 1.5 seconds are enrolled when saved. **Learn my gestures from this video** can include earlier recordings or exclude a take. This is separate from transcripts, archive proposals and idle playback. Removing an enrolled example retires the affected model and deletes the video's measurements.
+In **Studio → Learning**, **Speaking gestures** tracks minutes of speech video and counts silent gestures separately. New clips of at least 1.5 seconds are enrolled when saved. **Learn my gestures from this video** can include earlier recordings or exclude a take. This is separate from transcripts, archive proposals and idle playback. Removing an enrolled example retires the affected model and deletes the video's measurements.
 
 The first round requires five minutes of speech video. Further rounds require two more minutes each. Keep one face in view under even lighting and vary the phrases. Silent gestures help estimate which movements occur together. A temporal model relates vocal energy, periodicity and spectral content to head pose and expression changes. Both tracks come from the original recording. Local measurements are stored under `tracks`. Clips with ambiguous detections, insufficient movement or insufficient audio for a speaking example are discarded.
 

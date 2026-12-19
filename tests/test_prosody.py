@@ -187,7 +187,20 @@ def test_comparison_in_chrome(tmp_path):
             assert p.evaluate("!document.querySelector('#st-video').srcObject")
             buttons = p.locator("#st-words button")
             assert buttons.nth(2).get_attribute("aria-pressed") == "true"
+            assert not p.locator(".st-camera").is_visible()
+            p.wait_for_function("document.querySelector('#st-wave').width > 0")
+            p.select_option("#st-speed", "0.75")
+            p.click("#st-play")
+            p.wait_for_function("document.querySelector('#st-reference').currentTime > 0.1")
+            p.click("#st-play")
+            player = p.locator("#st-reference")
+            assert player.evaluate("a => a.paused && a.playbackRate === 0.75")
+            p.locator("#st-seek").press("End")
+            p.wait_for_function("document.querySelector('#st-reference').currentTime > 3.9")
             p.click("#st-hearWord")
+            p.wait_for_function("!document.querySelector('#st-reference').paused")
+            p.wait_for_function("document.querySelector('#st-reference').paused")
+            assert player.evaluate("a => 0 < a.currentTime && a.currentTime < a.duration")
             p.click("#st-contexts")
             p.wait_for_selector("#st-drills button")
             assert p.locator("#st-drills button").count() == 3
@@ -226,6 +239,12 @@ def test_comparison_in_chrome(tmp_path):
             p.click("#st-rehearse")
             assert buttons.nth(5).get_attribute("aria-pressed") == "true"
             assert p.evaluate("!document.querySelector('#st-video').srcObject")
+            assert p.evaluate("document.body.scrollWidth <= innerWidth")
+            p.click("#st-takesNav")
+            p.select_option("#st-mode", "read")
+            assert p.locator("#st-exercise").is_hidden()
+            p.select_option("#st-mode", "prosody")
+            assert p.locator("#st-words").is_visible()
             assert not errors
             browser.close()
     finally:

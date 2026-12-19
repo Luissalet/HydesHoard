@@ -10,26 +10,28 @@
   <link rel="stylesheet" href="/static/studio.css">
 </head>
 <body>
-  <header class="top">
-    <a id="brand" class="brand" href="/"></a>
-    <div class="top-actions">
-      <span id="state-label" class="state" role="status"></span>
-      <button id="enable" class="quiet" type="button" disabled></button>
-      <label class="language">
-        <span class="sr-only" data-copy="language"></span>
-        <select id="lang">
-          <option value="es">ES</option>
-          <option value="en">EN</option>
-        </select>
-      </label>
+  <header class="app-bar">
+    <div class="top">
+      <a id="brand" class="brand" href="/"></a>
+      <div class="top-actions">
+        <span id="state-label" class="state" role="status"></span>
+        <button id="enable" class="quiet" type="button" disabled></button>
+        <label class="language">
+          <span class="sr-only" data-copy="language"></span>
+          <select id="lang">
+            <option value="es">ES</option>
+            <option value="en">EN</option>
+          </select>
+        </label>
+      </div>
     </div>
-  </header>
-  <nav class="nav" aria-label="Secciones">
-    <button id="nav-chat" type="button" data-panel="chat" data-copy="chat"></button>
+    <nav class="nav" aria-label="Secciones">
+      <button id="nav-chat" type="button" data-panel="chat" data-copy="chat"></button>
       <button id="nav-studio" type="button" data-panel="studio" data-copy="studio" aria-pressed="false" disabled></button>
-    <button id="nav-trial" type="button" data-panel="trial" data-copy="trial"></button>
-    <button id="nav-audit" type="button" data-panel="audit" data-copy="audit"></button>
-  </nav>
+      <button id="nav-trial" type="button" data-panel="trial" data-copy="trial"></button>
+      <button id="nav-audit" type="button" data-panel="audit" data-copy="audit"></button>
+    </nav>
+  </header>
   <main class="main">
     <section id="chat" aria-labelledby="chat-title">
       <div class="section-head">

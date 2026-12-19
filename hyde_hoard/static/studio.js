@@ -1,10 +1,10 @@
+import { icon } from "./studio-icons.js";
 import { finishOnPause } from "./voice.js";
 import { learningPanel } from "./learning.js";
 import { prosodyPanel } from "./prosody.js";
 
 const pause = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 const url = "/api/studio";
-const camera = '<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="2" y="5" width="13" height="14" rx="3"/><path d="M15 10l6-4v12l-6-4z"/></svg>';
 
 export function mountStudio(root, lang, api, sync) {
   const t = (es, en) => lang === "es" ? es : en;
@@ -47,158 +47,191 @@ export function mountStudio(root, lang, api, sync) {
   };
   const $ = id => root.querySelector("#st-" + id);
   const options = obj => Object.entries(obj).map(([v, s]) => `<option value="${v}">${s}</option>`).join("");
+  const sections = {takes:t("Mis tomas","My takes"), learn:t("Aprendizaje","Learning")};
   root.innerHTML = `
-    <div class="section-head"><h1 id="studio-title">${t("Estudio de voz y gestos","Voice and expression studio")}</h1>
-      <div class="st-buttons"><span class="muted" id="st-total"></span>
-        <button id="st-tune" type="button" disabled>${t("Afinar entonación","Fine-tune intonation")}</button></div></div>
-    <div class="st-layout">
-      <div class="st-camera">
-        <video id="st-video" muted autoplay playsinline hidden></video>
-        <div id="st-off">${camera}<p>${t("Cámara apagada","Camera off")}</p></div>
-        <span id="st-badge" hidden></span><strong id="st-clock"></strong>
-        <meter id="st-level" min="0" max="1" value="0" aria-label="${t("Micrófono","Microphone")}" hidden></meter>
+    <nav class="st-rail" aria-label="${t("Estudio","Studio")}">
+      <div class="st-sessions">
+        <h2>${t("Sesiones","Sessions")}</h2>
+        ${Object.entries(modes).map(([mode,label])=>`
+          <button type="button" data-session="${mode}" id="st-${mode==="prosody"?"tune":"session-"+mode}" disabled>
+            ${icon(mode)}${label}</button>`).join("")}
       </div>
-      <div class="st-script">
-        <div class="st-controls">
-          <label>${t("Sesión","Session")}<select id="st-mode">${options(modes)}</select></label>
+      <label class="st-modePicker"><span class="sr-only">${t("Sesión","Session")}</span>
+        <select id="st-mode" disabled><option value="" disabled>${t("Sesiones","Sessions")}</option>${options(modes)}</select>
+      </label>
+      <div class="st-archive">
+        <h2>${t("Biblioteca","Library")}</h2>
+        <button id="st-takesNav" type="button" disabled>${icon("takes")}${sections.takes}<span id="st-count"></span></button>
+        <button id="st-trainingNav" type="button" disabled>${icon("learn")}${sections.learn}</button>
+      </div>
+    </nav>
+    <div class="st-work">
+      <div class="st-heading">
+        <h1 id="studio-title"></h1>
+        <div id="st-sessionTools">
           <label>${t("Emoción","Emotion")}<select id="st-mood"><option value="">${t("Alternar","Rotate")}</option>${options(moods)}</select></label>
         </div>
-        <div aria-live="polite">
-          <strong id="st-role"></strong><p id="st-text"></p>
-        </div>
-        <div id="st-exercise" hidden></div>
-        <div class="st-options">
-          <label><input id="st-auto" type="checkbox" checked> ${t("Seguir grabando por turnos","Keep recording in turns")}</label>
-          <label><input id="st-say" type="checkbox" checked> ${t("Escuchar al guía","Listen to the guide")}</label>
-        </div>
-        <div class="st-buttons">
-          <button type="button" class="primary" id="st-start" disabled>${t("Preparar cámara","Set up camera")}</button>
-          <button type="button" id="st-skip">${t("Otra propuesta","Another prompt")}</button>
-          <button type="button" id="st-finish" hidden>${t("Guardar y salir","Save and leave")}</button>
-          <button type="button" id="st-stop" hidden>${t("Salir","Leave")}</button>
+        <span class="muted" id="st-total" hidden></span>
+      </div>
+      <p class="notice" role="alert" id="st-alert"></p>
+      <section id="st-sessionView">
+        <div class="st-layout">
+          <div class="st-camera">
+            <video id="st-video" muted autoplay playsinline hidden></video>
+            <span id="st-badge" hidden></span><strong id="st-clock"></strong>
+            <meter id="st-level" min="0" max="1" value="0" aria-label="${t("Micrófono","Microphone")}" hidden></meter>
+          </div>
+          <div class="st-script">
+            <div class="st-prompt" aria-live="polite">
+              <strong id="st-role"></strong><p id="st-text"></p>
+              <button type="button" id="st-skip">${icon("skip")}${t("Otra propuesta","Another prompt")}</button>
+            </div>
+            <div id="st-exercise" hidden></div>
+          </div>
         </div>
         <p id="st-phase" role="status"></p>
-      </div>
-    </div>
-    <p id="st-privacy" class="muted"></p>
-    <p class="notice" role="alert" id="st-alert"></p>
-    <div class="st-progress" id="st-progress"></div>
-    <div class="section-head"><h2>${t("Mis tomas","My takes")}</h2><div class="st-buttons">
-      <button id="st-resetVoice" hidden>${t("Restaurar voz inicial","Restore initial voice")}</button>
-      <button id="st-resetImage" hidden>${t("Restaurar imagen inicial","Restore initial image")}</button>
-    </div></div>
-    <p class="muted">${t("Compara las tomas antes de cambiar de voz o imagen. La selección usa el nivel de la voz sobre el ruido, la luz y el contraste. No mide el parecido.","Compare takes before changing your voice or image. Suggestions use voice level above noise, lighting and contrast. They do not measure likeness.")}</p>
-    <div class="st-learning">
-      <label><input id="st-pace" type="checkbox"> ${t("Adaptar el ritmo de «Mi voz» con las próximas tomas y las guardadas","Adapt My voice speed using new and saved takes")}</label>
-      <p class="muted" id="st-rates"></p>
-      <label><input id="st-vocab" type="checkbox"> ${t("Usar el vocabulario de Boltagon en el dictado de Hyde","Use Boltagon vocabulary when dictating in Hyde")}</label>
-      <p class="muted" id="st-accuracy"></p>
-      <section id="st-training" hidden></section>
-    </div>
-    <div class="st-library">
-      <div id="st-shelf">
-        <button id="st-nextReview" type="button" hidden></button>
-        <div id="st-list"></div>
-      </div>
-      <div id="st-review" hidden>
-        <video id="st-replay" playsinline controls preload="metadata"></video>
-        <p id="st-detail"></p>
-        <label id="st-videoOpt" hidden><input id="st-includeVideo" type="checkbox">
-          ${t("Usar este vídeo para aprender mis gestos","Learn my gestures from this video")}</label>
-        <p id="st-videoNote" class="muted" hidden></p>
-        <section id="st-prosody" hidden></section>
-        <div id="st-trial" hidden>
-          <div class="st-field-head">
-            <button type="button" id="st-compare">${t("Comparar gestos","Compare gestures")}</button>
-            <span class="muted">${t("Mismo audio · Hasta 3 segundos","Same audio · Up to 3 seconds")}</span>
+        <div class="st-transport">
+          <div class="st-options">
+            <label><input id="st-auto" type="checkbox" checked> ${t("Seguir por turnos","Continue in turns")}</label>
+            <label><input id="st-say" type="checkbox" checked> ${t("Escuchar al guía","Listen to the guide")}</label>
           </div>
-          <p role="status" id="st-trialStatus"></p>
-          <div id="st-pair" hidden>
-            <div class="st-pictures">
-              <figure><figcaption>${t("Gestos base","Base gestures")}</figcaption><img id="st-base" alt=""></figure>
-              <figure><figcaption>${t("Mis gestos","My gestures")}</figcaption><img id="st-personal" alt=""></figure>
-            </div>
-            <audio id="st-track" controls></audio>
-          </div>
-        </div>
-        <div id="st-dictation">
-          <h3>${t("Corregir dictado","Correct dictation")}</h3>
-          <div class="st-compare">
-            <div>
-              <div class="st-field-head"><label for="st-heard">${t("Original de Boltagon","Boltagon original")}</label>
-                <small class="muted">${t("Solo lectura","Read only")}</small></div>
-              <textarea id="st-heard" readonly rows="6" spellcheck="false"></textarea>
-            </div>
-            <div>
-              <div class="st-field-head"><label for="st-transcript">${t("Tu corrección","Your correction")}</label>
-                <small id="st-editState" role="status"></small></div>
-              <textarea id="st-transcript" rows="6" maxlength="1000" placeholder="${t("Escribe lo que dijiste","Enter what you said")}"></textarea>
-            </div>
-          </div>
-          <details id="st-scriptReview" hidden>
-            <summary>${t("Consultar guion de lectura","View reading script")}</summary>
-            <p id="st-scriptText"></p>
-            <p id="st-scriptScore" class="muted"></p>
-            <button type="button" id="st-useScript">${t("Copiar guion a mi corrección","Copy script to my correction")}</button>
-          </details>
-          <div id="st-quiet" hidden>
-            <button type="button" id="st-boost">${t("Probar el audio completo con más volumen","Try the full recording with more volume")}</button>
-            <p class="muted" id="st-candidate"></p>
-            <button type="button" id="st-copyCandidate" hidden>${t("Copiar al campo para revisar","Copy to field for review")}</button>
-          </div>
-          <p id="st-score" class="muted"></p>
-          <label id="st-participation" hidden><input type="checkbox" id="st-include">
-            ${t("Incluir esta toma en el aprendizaje de Boltagon","Include this take in Boltagon training")}</label>
-          <p id="st-eligibility" class="muted" hidden></p>
-          <p id="st-diff"></p>
           <div class="st-buttons">
-            <button type="button" class="primary" id="st-check">${t("Guardar corrección","Save correction")}</button>
-            <button type="button" id="st-advance" aria-keyshortcuts="Control+Enter">${t("Guardar y siguiente","Save and next")} · Ctrl+↵</button>
-            <button type="button" id="st-resetText">${t("Recuperar original","Restore original")}</button>
-            <button type="button" id="st-retest">${t("Repetir con el mismo audio","Retest same audio")}</button>
+            <button type="button" id="st-stop" hidden>${t("Salir","Leave")}</button>
+            <button type="button" id="st-finish" hidden>${t("Guardar y salir","Save and leave")}</button>
+            <button type="button" class="primary" id="st-start" disabled>${icon("call")}<span id="st-startLabel">${t("Preparar cámara","Set up camera")}</span></button>
           </div>
-          <div id="st-suggestions" hidden>
-            <p class="muted">${t("Elige nombres o términos para el vocabulario general de Boltagon. Se conservarán si borras la toma. Puedes quitarlos en sus ajustes de dictado.","Choose names or terms for Boltagon’s shared vocabulary. They stay when you delete a take. Remove them in its dictation settings.")}</p>
-            <div class="st-options" id="st-terms"></div>
-            <button id="st-add" type="button" disabled>${t("Añadir a Boltagon y usar en Hyde","Add to Boltagon and use in Hyde")}</button>
+        </div>
+        <div class="st-info">${icon("lock")}<p id="st-privacy"></p></div>
+      </section>
+      <section id="st-learnView" hidden>
+        <section id="st-training" hidden></section>
+        <h2>${t("Tomas por emoción","Takes by mood")}</h2>
+        <div class="st-progress" id="st-progress"></div>
+        <h2>${t("Ajustes de voz y dictado","Voice and dictation settings")}</h2>
+        <div class="st-learning">
+          <label><input id="st-pace" type="checkbox"> ${t("Adaptar el ritmo de «Mi voz» con todas mis tomas","Adapt My voice speed using new and saved takes")}</label>
+          <p class="muted" id="st-rates"></p>
+          <label><input id="st-vocab" type="checkbox"> ${t("Usar el vocabulario de Boltagon en el dictado de Hyde","Use Boltagon vocabulary when dictating in Hyde")}</label>
+          <p class="muted" id="st-accuracy"></p>
+        </div>
+      </section>
+      <section id="st-libraryView" hidden>
+        <div class="st-library">
+          <div id="st-shelf">
+            <div id="st-monitor" hidden>
+              <video id="st-replay" playsinline controls preload="none"></video>
+              <p id="st-detail"></p>
+              <label id="st-videoOpt" hidden><input id="st-includeVideo" type="checkbox">
+                ${t("Usar este vídeo para aprender mis gestos","Learn my gestures from this video")}</label>
+              <p id="st-videoNote" class="muted" hidden></p>
+            </div>
+            <button id="st-nextReview" type="button" hidden></button>
+            <div id="st-list"></div>
+            <div class="section-head"><div class="st-buttons">
+              <button id="st-resetVoice" hidden>${t("Restaurar voz inicial","Restore initial voice")}</button>
+              <button id="st-resetImage" hidden>${t("Restaurar imagen inicial","Restore initial image")}</button>
+            </div></div>
           </div>
-          <p id="st-repeat"></p>
-        </div>
-        <div id="st-dorian" hidden>
-          <h3>${t("Perfil personal de Dorian","Personal Dorian profile")}</h3>
-          <p id="st-question"></p>
-          <div class="st-controls">
-            <label>${t("Tema","Topic")}<select id="st-topic">${options(topics)}</select></label>
+          <div id="st-review" hidden>
+            <section id="st-prosody" hidden></section>
+            <div id="st-trial" hidden>
+              <div class="st-field-head">
+                <button type="button" id="st-compare">${t("Comparar gestos","Compare gestures")}</button>
+                <span class="muted">${t("Mismo audio · Hasta 3 segundos","Same audio · Up to 3 seconds")}</span>
+              </div>
+              <p role="status" id="st-trialStatus"></p>
+              <div id="st-pair" hidden>
+                <div class="st-pictures">
+                  <figure><figcaption>${t("Gestos base","Base gestures")}</figcaption><img id="st-base" alt=""></figure>
+                  <figure><figcaption>${t("Mis gestos","My gestures")}</figcaption><img id="st-personal" alt=""></figure>
+                </div>
+                <audio id="st-track" controls></audio>
+              </div>
+            </div>
+            <div id="st-dictation">
+              <h3>${t("Corregir dictado","Correct dictation")}</h3>
+              <div class="st-compare">
+                <div>
+                  <div class="st-field-head"><label for="st-heard">${t("Original de Boltagon","Boltagon original")}</label>
+                    <small class="muted">${t("Solo lectura","Read only")}</small></div>
+                  <textarea id="st-heard" readonly rows="6" spellcheck="false"></textarea>
+                </div>
+                <div>
+                  <div class="st-field-head"><label for="st-transcript">${t("Tu corrección","Your correction")}</label>
+                    <small id="st-editState" role="status"></small></div>
+                  <textarea id="st-transcript" rows="6" maxlength="1000" placeholder="${t("Escribe lo que dijiste","Enter what you said")}"></textarea>
+                </div>
+              </div>
+              <details id="st-scriptReview" hidden>
+                <summary>${t("Consultar guion de lectura","View reading script")}</summary>
+                <p id="st-scriptText"></p>
+                <p id="st-scriptScore" class="muted"></p>
+                <button type="button" id="st-useScript">${t("Copiar guion a mi corrección","Copy script to my correction")}</button>
+              </details>
+              <div id="st-quiet" hidden>
+                <button type="button" id="st-boost">${t("Probar el audio completo con más volumen","Try the full recording with more volume")}</button>
+                <p class="muted" id="st-candidate"></p>
+                <button type="button" id="st-copyCandidate" hidden>${t("Copiar al campo para revisar","Copy to field for review")}</button>
+              </div>
+              <p id="st-score" class="muted"></p>
+              <label id="st-participation" hidden><input type="checkbox" id="st-include">
+                ${t("Incluir esta toma en el aprendizaje de Boltagon","Include this take in Boltagon training")}</label>
+              <p id="st-eligibility" class="muted" hidden></p>
+              <p id="st-diff"></p>
+              <div class="st-buttons">
+                <button type="button" class="primary" id="st-check">${t("Guardar corrección","Save correction")}</button>
+                <button type="button" id="st-advance" aria-keyshortcuts="Control+Enter">${t("Guardar y siguiente","Save and next")} · Ctrl+↵</button>
+                <button type="button" id="st-resetText">${t("Recuperar original","Restore original")}</button>
+                <button type="button" id="st-retest">${t("Repetir con el mismo audio","Retest same audio")}</button>
+              </div>
+              <div id="st-suggestions" hidden>
+                <p class="muted">${t("Elige nombres o términos para el vocabulario general de Boltagon. Se conservarán si borras la toma. Puedes quitarlos en sus ajustes de dictado.","Choose names or terms for Boltagon’s shared vocabulary. They stay when you delete a take. Remove them in its dictation settings.")}</p>
+                <div class="st-options" id="st-terms"></div>
+                <button id="st-add" type="button" disabled>${t("Añadir a Boltagon y usar en Hyde","Add to Boltagon and use in Hyde")}</button>
+              </div>
+              <p id="st-repeat"></p>
+            </div>
+            <div id="st-dorian" hidden>
+              <h3>${t("Perfil personal de Dorian","Personal Dorian profile")}</h3>
+              <p id="st-question"></p>
+              <div class="st-controls">
+                <label>${t("Tema","Topic")}<select id="st-topic">${options(topics)}</select></label>
+              </div>
+              <label>${t("Respuesta para la ficha","Answer for the card")}<textarea id="st-answer" maxlength="1000" rows="3"></textarea></label>
+              <p class="muted" id="st-note"></p>
+              <label id="st-verbatim"><input id="st-verified" type="checkbox"> ${t("He revisado el texto y son mis palabras.","I checked this text and these are my own words.")}</label>
+              <div class="st-buttons"><button id="st-propose" class="primary" disabled>${t("Proponer a Dorian","Propose to Dorian")}</button>
+                <a href="http://127.0.0.1:8741/" target="_blank" rel="noopener noreferrer">${t("Abrir Dorian","Open Dorian")}</a></div>
+            </div>
+            <section id="st-conditioning" hidden></section>
+            <details id="st-references">
+              <summary>${t("Voz e imagen del avatar","Avatar voice and image")}</summary>
+              <p class="muted">${t("Compara las tomas antes de cambiar de voz o imagen. La selección usa el nivel de la voz sobre el ruido, la luz y el contraste. No mide el parecido.","Compare takes before changing your voice or image. Suggestions use voice level above noise, lighting and contrast. They do not measure likeness.")}</p>
+              <div id="st-voice">
+                <h3>${t("Referencia de voz","Voice reference")}</h3>
+                <p class="muted" id="st-testline"></p>
+                <label id="st-consent"><input type="checkbox" id="st-own"> ${t("Es mi voz y autorizo crear un perfil privado en este equipo para Hyde.","I recorded my own voice and agree to create a private profile on this device for Hyde.")}</label>
+                <div class="st-buttons">
+                  <button id="st-current">${t("Escuchar voz actual","Hear current voice")}</button>
+                  <button id="st-audition">${t("Probar esta voz","Test this voice")}</button>
+                  <button class="primary" id="st-useVoice">${t("Usar esta voz","Use this voice")}</button>
+                </div>
+                <audio id="st-listen" controls hidden></audio>
+              </div>
+              <div id="st-visual">
+                <p>${t("Pausa el vídeo en el gesto que quieras usar. Se recorta el centro. El cambio apaga el avatar hasta que lo enciendas de nuevo en Conversación.","Pause on the expression you want to use. The centre is cropped. Switch the avatar back on in Chat after changing it.")}</p>
+                <div class="st-buttons"><button id="st-best">${t("Usar fotograma recomendado","Use suggested frame")}</button>
+                <button id="st-still">${t("Usar este fotograma","Use this frame")}</button>
+                <button id="st-motion">${t("Usar 2 s de gesto","Use 2 s of motion")}</button></div>
+              </div>
+              <div id="st-gestures"><button id="st-idle"></button>
+                <p class="muted">${t("Mientras escucha, el avatar alterna los gestos que elijas. De cada emoción usa la toma con mejor luz y contraste.","While listening, the avatar cycles through your picks. It uses the best lighting and contrast per emotion.")}</p></div>
+            </details>
+            <button id="st-delete">${t("Borrar toma y perfil","Delete take and profile")}</button>
+            <p id="st-feedback" role="status"></p>
           </div>
-          <label>${t("Respuesta para la ficha","Answer for the card")}<textarea id="st-answer" maxlength="1000" rows="3"></textarea></label>
-          <p class="muted" id="st-note"></p>
-          <label id="st-verbatim"><input id="st-verified" type="checkbox"> ${t("He revisado el texto y son mis palabras.","I checked this text and these are my own words.")}</label>
-          <div class="st-buttons"><button id="st-propose" class="primary" disabled>${t("Proponer a Dorian","Propose to Dorian")}</button>
-            <a href="http://127.0.0.1:8741/" target="_blank" rel="noopener noreferrer">${t("Abrir Dorian","Open Dorian")}</a></div>
         </div>
-        <section id="st-conditioning" hidden></section>
-        <div id="st-voice">
-          <h3>${t("Referencia de voz","Voice reference")}</h3>
-          <p class="muted" id="st-testline"></p>
-          <label id="st-consent"><input type="checkbox" id="st-own"> ${t("Es mi voz y autorizo crear un perfil privado en este equipo para Hyde.","I recorded my own voice and agree to create a private profile on this device for Hyde.")}</label>
-          <div class="st-buttons">
-            <button id="st-current">${t("Escuchar voz actual","Hear current voice")}</button>
-            <button id="st-audition">${t("Probar esta voz","Test this voice")}</button>
-            <button class="primary" id="st-useVoice">${t("Usar esta voz","Use this voice")}</button>
-          </div>
-          <audio id="st-listen" controls hidden></audio>
-        </div>
-        <div id="st-visual">
-          <p>${t("Pausa el vídeo en el gesto que quieras usar. Se recorta el centro. El cambio apaga el avatar hasta que lo enciendas de nuevo en Conversación.","Pause on the expression you want to use. The centre is cropped. Switch the avatar back on in Chat after changing it.")}</p>
-          <div class="st-buttons"><button id="st-best">${t("Usar fotograma recomendado","Use suggested frame")}</button>
-          <button id="st-still">${t("Usar este fotograma","Use this frame")}</button>
-          <button id="st-motion">${t("Usar 2 s de gesto","Use 2 s of motion")}</button></div>
-        </div>
-        <div id="st-gestures"><button id="st-idle"></button>
-          <p class="muted">${t("Mientras escucha, el avatar alterna los gestos que elijas. De cada emoción usa la toma con mejor luz y contraste.","While listening, the avatar cycles through your picks. It uses the best lighting and contrast per emotion.")}</p></div>
-        <button id="st-delete">${t("Borrar toma y perfil","Delete take and profile")}</button>
-        <p id="st-feedback" role="status"></p>
-      </div>
+      </section>
     </div>`;
   let current, library, selected, recorder, stream, context, speech, meter, timer, audioURL;
   let closed = false, epoch = 0, skip = 0, turn = 0, phase = "off", busy = false;
@@ -208,25 +241,65 @@ export function mountStudio(root, lang, api, sync) {
     $("alert").textContent = text;
     $("alert").dataset.error = String(error);
   };
+  const sessions = root.querySelectorAll("[data-session]");
+  $("mode").value="call";
+  function view(name) {
+    pitch.stop();
+    for (const id of ["listen","track","replay"]) $(id).pause();
+    root.dataset.view=name;
+    const session=name==="session";
+    $("sessionView").hidden=$("sessionTools").hidden=!session;
+    $("libraryView").hidden=name!=="takes";
+    $("replay").preload=name==="takes"?"metadata":"none";
+    $("learnView").hidden=name!=="learn";
+    if (name==="takes") pitch.analyze();
+    $("total").hidden=session;
+    $("takesNav").setAttribute("aria-pressed",String(name==="takes"));
+    $("trainingNav").setAttribute("aria-pressed",String(name==="learn"));
+    if (!session) {
+      $("mode").value="";
+      ++epoch; // Ignore a pending prompt when switching away from a session.
+    }
+    for (const button of sessions) {
+      button.setAttribute("aria-pressed",String(button.dataset.session===$("mode").value));
+    }
+    root.querySelector("#studio-title").textContent=sections[name] || modes[$("mode").value];
+    window.scrollTo(0,0);
+  }
+  function browse(name) {
+    if (library?.ffmpeg) inform();
+    view(name);
+  }
+  $("takesNav").onclick=()=>browse("takes");
+  $("trainingNav").onclick=()=>browse("learn");
+  for (const button of sessions) button.onclick=()=>{
+    $("mode").value=button.dataset.session;
+    changeSession();
+  };
   function renderPhase(next, text="") {
     phase = next;
     const off = next === "off", ready = next === "ready", recording = next === "record";
     $("video").hidden = off;
-    $("off").hidden = !off;
+    root.dataset.phase=next;
     $("badge").hidden = off;
     $("badge").classList.toggle("st-live", recording);
-    $("badge").textContent = recording ? t("● GRABANDO","● RECORDING") : t("Sin grabar","Not recording");
+    $("badge").textContent = recording ? t("Grabando","Recording") : t("Sin grabar","Not recording");
     $("clock").textContent = "";
     $("phase").textContent = text;
     $("start").disabled = !current || busy || !(off || ready || recording) || !library?.ffmpeg;
-    $("start").textContent = off ? t("Preparar cámara","Set up camera") : ready
+    $("startLabel").textContent = off ? t("Preparar cámara","Set up camera") : ready
       ? t("Empezar a grabar","Start recording") : t("Terminar turno","Finish turn");
     $("stop").hidden = off;
     $("finish").hidden = !recording;
+    $("start").hidden = !(off || ready || (recording && $("auto").checked && !current?.example));
+    $("finish").classList.toggle("primary",$("start").hidden);
+    $("auto").disabled = $("say").disabled = !(off || ready) || busy;
     $("stop").textContent = recording ? t("Descartar y salir","Discard and leave") : t("Salir","Leave");
     $("skip").hidden = !(off || ready) || $("mode").value==="prosody";
-    $("tune").disabled = !off || busy || !library;
-    $("mode").disabled = !off || busy;
+    const locked=!off || busy || !library;
+    for (const button of sessions) button.disabled=locked;
+    $("mode").disabled=$("takesNav").disabled=$("trainingNav").disabled=locked;
+    root.setAttribute("aria-busy",String(busy));
     $("exercise").inert = !off || busy;
     $("mood").disabled = $("skip").disabled = !(off || ready);
     $("review").inert = $("shelf").inert = !off || busy;
@@ -252,12 +325,12 @@ export function mountStudio(root, lang, api, sync) {
   }
   function privacy() {
     const mode = $("mode").value;
-    $("privacy").textContent = t("Las tomas se guardan en este PC. Salir o cambiar de pestaña descarta el turno en curso. ",
+    $("privacy").textContent = t("Se guarda en este equipo. Si sales o cambias de pestaña, se descarta el turno en curso. ",
       "Takes are saved on this computer. Leaving or hiding this tab discards an unfinished turn. ") +
-      (library?.learning?.motion ? t("Los vídeos nuevos se incluyen en el aprendizaje local de gestos. Puedes excluirlos en Mis tomas. ",
+      (library?.learning?.motion ? t("Los vídeos se usan para aprender tus gestos. Puedes excluirlos en Mis tomas. ",
         "New videos are included in local gesture training. You can exclude them in My takes. ") : "") +
       (mode === "face" ? t("Solo vídeo, sin micrófono.","Video only, no microphone.") :
-      t("Vídeo y voz hasta una pausa o 24 s. ","Video and voice until a pause or 24 seconds. ") +
+      t("Cada turno termina al hacer una pausa o a los 24 s. ","Video and voice until a pause or 24 seconds. ") +
       (["call","profile"].includes(mode) ? t("El modelo del Hub recibe el texto de tu última respuesta para repreguntar. ",
         "The Hub model receives your last answer as text for a follow-up. ") : "") +
       (mode === "profile" ? t("Tú eliges qué respuestas proponer a tu archivo personal en Mis tomas.",
@@ -270,8 +343,7 @@ export function mountStudio(root, lang, api, sync) {
     const exercise=pitch.prompt();
     if (mode==="prosody") {
       current=exercise;
-      $("role").textContent=exercise ? t("Repite con tu propia entonación","Repeat in your own voice"):
-        t("Crea una frase para practicar","Create a practice sentence");
+      $("role").textContent=exercise ? "" : t("Crea una frase para practicar","Create a practice sentence");
       renderPhase(phase);
       return;
     }
@@ -284,6 +356,7 @@ export function mountStudio(root, lang, api, sync) {
     if (phase === "off" || phase === "ready") renderPhase(phase);
   }
   function resetGuide(changeMode) {
+    if (!$("mode").value) return;
     if (changeMode) {
       $("auto").checked = ["call","profile"].includes($("mode").value);
       $("mood").parentElement.hidden = $("mode").value === "profile";
@@ -419,8 +492,7 @@ export function mountStudio(root, lang, api, sync) {
           stop();
           inform(row.transcript || row.mode === "face" ? t("Toma guardada.","Take saved.") :
             t("Vídeo guardado sin transcripción. Puedes escribirla al revisar.","Video saved without transcript. You can enter it during review."));
-          resetGuide(false);
-          if (row.prosody) $("prosody").scrollIntoView({block:"start"});
+          view("takes");
           return;
         }
         renderPhase("guide",t("Toma guardada. Preparando el siguiente turno…","Take saved. Preparing the next turn…"));
@@ -560,11 +632,13 @@ export function mountStudio(root, lang, api, sync) {
     updateCorrection(row);
   }
   function show(row) {
+    const previous=selected?.id;
     selected = row;
     pitch.show(row,library);
     clearAudio();
     $("feedback").textContent = "";
-    $("review").hidden = !row;
+    $("review").hidden = $("monitor").hidden = !row;
+    if (row?.id!==previous) $("references").open = row?.mode==="face";
     $("replay").pause();
     $("replay").removeAttribute("src");
     if (!row) return;
@@ -613,6 +687,7 @@ export function mountStudio(root, lang, api, sync) {
     $("rates").textContent = (data.rates[lang] ? data.rates[lang] + t(" palabras por minuto."," words per minute.") :
       t("Necesitas dos tomas claras con al menos cuatro palabras cada una.","Record two clear takes with at least four words each.")) +
       t(" La cadencia importada de Dorian tiene prioridad.","An imported Dorian cadence takes priority.");
+    $("count").textContent = data.total;
     $("total").textContent = data.total + (data.total===1 ? t(" toma · "," take · ") : t(" tomas · "," takes · ")) + Math.round(data.seconds) + " s";
     $("progress").replaceChildren(...Object.entries(moods).map(([m,name])=>{
       const cell=document.createElement("span");
@@ -634,7 +709,7 @@ export function mountStudio(root, lang, api, sync) {
     $("list").replaceChildren(...items.map(row => {
       const b = document.createElement("button"), note = document.createElement("small");
       b.dataset.id = row.id;
-      b.textContent = modes[row.mode]+" · "+(row.topic ? topics[row.topic] : moods[row.mood]);
+      b.textContent = (row.prosody ? modes.prosody : modes[row.mode])+" · "+(row.topic ? topics[row.topic] : moods[row.mood]);
       const tags = [new Date(row.created).toLocaleString(lang === "es" ? "es-ES":"en-GB",{dateStyle:"short",timeStyle:"short"})];
       if (data.active.voice === row.id) tags.push(t("Voz activa","Active voice"));
       if (data.active.image?.id === row.id) tags.push(t("Imagen activa","Active image"));
@@ -647,7 +722,10 @@ export function mountStudio(root, lang, api, sync) {
       if (best.get(row.mood+"image_score") === row) tags.push(t("Mejor luz y contraste","Best light and contrast"));
       note.textContent = tags.join(" · ");
       b.append(note);
-      b.onclick = () => show(row);
+      b.onclick = () => {
+        show(row);
+        if (matchMedia("(max-width: 960px)").matches) $("monitor").scrollIntoView({block:"start"});
+      };
       return b;
     }));
     if (!items.length) $("list").textContent = t("Tus tomas aparecerán aquí.","Your takes will appear here.");
@@ -710,7 +788,14 @@ export function mountStudio(root, lang, api, sync) {
     else if (phase==="ready") void run();
     else if (recorder?.state==="recording") recorder.stop();
   };
-  $("mode").onchange = () => { skip=0; resetGuide(true); };
+  function changeSession() {
+    skip=0;
+    view("session");
+    if (library?.ffmpeg) inform();
+    if ($("mode").value==="prosody") $("mood").value="neutral";
+    resetGuide(true);
+  }
+  $("mode").onchange=changeSession;
   $("mood").onchange = () => { skip=0; resetGuide(false); };
   $("stop").onclick = stop;
   $("finish").onclick = () => {
@@ -800,10 +885,11 @@ export function mountStudio(root, lang, api, sync) {
     }
   };
   const learning = learningPanel($, t, api, () => selected, renderLibrary, inform, message, forgetPair);
-  const pitch=prosodyPanel($,t,lang,api,operation,refresh,renderLibrary,inform,message,sound,resetGuide);
+  const pitch=prosodyPanel($,t,lang,api,operation,refresh,renderLibrary,inform,message,sound,resetGuide,()=>view("session"));
   function hide() { if (document.hidden) stop(); }
   document.addEventListener("visibilitychange",hide);
   window.addEventListener("pagehide",stop);
+  view("session");
   privacy();
   refresh().then(()=>{
     if (closed) return;

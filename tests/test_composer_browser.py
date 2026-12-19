@@ -12,7 +12,7 @@ ORIGIN = "http://127.0.0.1:17931"
 
 def test_composer_keeps_sent_and_next_drafts_separate():
     with playwright.sync_playwright() as agent:
-        browser = agent.chromium.launch(channel="chrome", headless=True, args=["--mute-audio"])
+        browser = agent.chromium.launch(channel="chrome", headless=True, args=["--mute-audio", "--disable-gpu"])
         page = browser.new_page()
         pending = []
         sent = []

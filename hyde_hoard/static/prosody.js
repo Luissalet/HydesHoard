@@ -1,3 +1,6 @@
+import { icon } from "./studio-icons.js";
+import { waveform } from "./waveform.js";
+
 // Analyze only the selected pair, locally and in small blocks. Pitch is estimated, not a match score.
 const url = "/api/studio";
 const tokens = text => [...text.normalize("NFC").matchAll(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu)];
@@ -87,24 +90,49 @@ function graph(canvas, points, bounds, length, t) {
   return {meter,change};
 }
 
-export function prosodyPanel($,t,lang,api,operation,refresh,renderLibrary,inform,message,sound,resetGuide) {
+export function prosodyPanel($,t,lang,api,operation,refresh,renderLibrary,inform,message,sound,resetGuide,openSession) {
   const mode=$("mode"), guide=$("exercise"), comparison=$("prosody");
   guide.innerHTML=`
-    <label for="st-examples">${t("Frase del avatar","Avatar phrase")}</label>
-    <select id="st-examples"></select>
-    <p class="muted">${t("Marca una palabra. Lee la frase completa con tu entonación habitual.","Pick a word. Read the whole sentence in your usual voice.")}</p>
-    <div id="st-words"></div>
-    <audio id="st-reference" controls preload="metadata"></audio>
-    <div class="st-buttons" id="st-focusActions">
-      <button id="st-hearWord" type="button"></button>
-      <button id="st-contexts" type="button">${t("Practicar en otras frases","Practise in other sentences")}</button>
+    <div class="st-phraseHead">
+      <label id="st-picker">
+        <span id="st-ordinal"></span>${icon("down")}
+        <select id="st-examples" aria-label="${t("Frase del avatar","Avatar phrase")}"></select>
+      </label>
+      <details id="st-compose"><summary>${icon("plus")}${t("Nueva frase","New sentence")}</summary>
+        <div class="st-editor">
+          <div id="st-drills"></div>
+          <textarea id="st-phrase" rows="2" maxlength="180" aria-label="${t("Nueva frase","New sentence")}" placeholder="${t("Escribe entre 2 y 40 palabras","Enter 2 to 40 words")}"></textarea>
+          <div class="st-buttons"><button id="st-generate">${t("Generar con Boltagon","Generate with Boltagon")}</button>
+            <button id="st-removeExample">${t("Borrar la frase seleccionada","Delete selected phrase")}</button></div>
+        </div>
+      </details>
     </div>
-    <details id="st-compose"><summary>${t("Otra frase con mi voz","Another phrase in my voice")}</summary>
-      <div id="st-drills"></div>
-      <textarea id="st-phrase" rows="2" maxlength="180" aria-label="${t("Nueva frase","New phrase")}" placeholder="${t("Escribe entre 2 y 40 palabras","Enter 2 to 40 words")}"></textarea>
-      <div class="st-buttons"><button id="st-generate">${t("Generar con Boltagon","Generate with Boltagon")}</button>
-        <button id="st-removeExample">${t("Borrar la frase seleccionada","Delete selected phrase")}</button></div>
-    </details>`;
+    <div id="st-practice">
+      <div id="st-words"></div>
+      <p class="st-hint">${t("Elige una palabra y lee la frase completa con tu entonación habitual.","Choose a word and read the full sentence in your usual voice.")}</p>
+      <div class="st-player">
+        <audio id="st-reference" preload="auto"></audio>
+        <div class="st-timeline">
+          <canvas id="st-wave" aria-hidden="true"></canvas>
+          <div id="st-cursor"></div>
+          <span id="st-waveStatus" role="status"></span>
+          <input type="range" id="st-seek" min="0" step="1" value="0" aria-label="${t("Posición en la frase","Position in sentence")}">
+        </div>
+        <div id="st-focusActions">
+          <div class="st-playback">
+            <button type="button" id="st-play"></button>
+            <span class="st-time"><span id="st-elapsed"></span> / <span id="st-duration"></span></span>
+            <select id="st-speed" aria-label="${t("Velocidad de reproducción","Playback speed")}">
+              <option value="0.5">${t("0,5","0.5")}×</option><option value="0.75">${t("0,75","0.75")}×</option><option value="1" selected>1×</option>
+            </select>
+          </div>
+          <div class="st-fragment">
+            <button id="st-hearWord" type="button">${icon("volume")}<span id="st-excerpt"></span></button>
+            <button id="st-contexts" type="button">${icon("stack")}${t("Otras frases","More sentences")}</button>
+          </div>
+        </div>
+      </div>
+    </div>`;
   comparison.innerHTML=`
     <div class="st-field-head"><h3 id="st-compareWord"></h3>
       <button id="st-rehearse">${t("Repetir toma","Retake")}</button></div>
@@ -143,6 +171,7 @@ export function prosodyPanel($,t,lang,api,operation,refresh,renderLibrary,inform
   let library, current, selected, choice, focus, closed=false, generation=0, context, audioURL;
   let activeNodes=[], tracks=[], draft=false;
   const reference=$("reference"), candidate=$("candidateAudio");
+  const player=waveform($,t,inform);
   const isExercise=()=>mode.value==="prosody";
   function stop(){
     reference.pause();
@@ -173,7 +202,9 @@ export function prosodyPanel($,t,lang,api,operation,refresh,renderLibrary,inform
     const text=example.text.normalize("NFC"), group=$("words");
     const updateWord=()=>{
       const label=tokens(text)[focus][0];
-      $("hearWord").textContent=t("Oír «","Play “")+label+t("»","”")+
+      const region=focus===example.word && example.region;
+      player.select(region || estimate(text,focus,example.duration));
+      $("excerpt").textContent=t("Oír «","Play “")+label+t("»","”")+
         (focus===example.word && example.region ? "" : t(" · aprox."," · approx."));
       $("drills").replaceChildren();
     };
@@ -186,6 +217,7 @@ export function prosodyPanel($,t,lang,api,operation,refresh,renderLibrary,inform
       button.textContent=token[0];
       button.setAttribute("aria-pressed",String(index===focus));
       button.onclick=()=>{
+        reference.pause();
         current.word=focus=index;
         updateWord();
         for(const [i,b] of [...group.children].entries()) b.setAttribute("aria-pressed",String(i===index));
@@ -203,29 +235,20 @@ export function prosodyPanel($,t,lang,api,operation,refresh,renderLibrary,inform
     const items=(library?.examples || []).filter(e=>e.lang===lang);
     const example=items.find(e=>e.id===choice) || items[0];
     $("examples").replaceChildren(...items.map(e=>new Option(e.text,e.id)));
-    $("focusActions").hidden=$("examples").hidden=reference.hidden=$("words").hidden=$("removeExample").hidden=!example;
+    $("practice").hidden=$("picker").hidden=$("removeExample").hidden=!example;
+    player.load(example,example && url+"/prosody/"+example.id);
     if (!example) {
       $("compose").open=true;
-      reference.removeAttribute("src");
       return null;
     }
     if (choice!==example.id) focus=example.word;
     choice=$("examples").value=example.id;
-    reference.src=url+"/prosody/"+example.id;
+    $("ordinal").textContent=t("Frase ","Sentence ")+(items.indexOf(example)+1)+t(" de "," of ")+items.length;
     drawWords(example);
     current={mode:"read",example:choice,word:focus,mood:$("mood").value||"neutral",text:example.text};
     return current;
   }
   $("examples").onchange=()=>pick(library.examples.find(e=>e.id===$("examples").value));
-  $("hearWord").onclick=()=>operation(async()=>{
-    const entry=library.examples.find(e=>e.id===choice);
-    quiet();
-    const res=await fetch(url+"/prosody/"+entry.id);
-    if (!res.ok) throw Error("studio_media");
-    const audio=await new OfflineAudioContext(1,1,24000).decodeAudioData(await res.arrayBuffer());
-    const bounds=entry.word===focus && entry.region || estimate(entry.text,focus,entry.duration);
-    if (!closed && !document.hidden) await play([{audio,bounds}]);
-  });
   $("contexts").onclick=()=>operation(async()=>{
     const word=tokens(current.text)[focus][0];
     const {prompts}=await api(url+"/prosody/drill","POST",{word,lang});
@@ -237,6 +260,7 @@ export function prosodyPanel($,t,lang,api,operation,refresh,renderLibrary,inform
       return button;
     }));
     $("compose").open=true;
+    $("compose").scrollIntoView({block:"nearest"});
   });
   $("generate").onclick=()=>operation(async()=>{
     quiet();
@@ -263,12 +287,11 @@ export function prosodyPanel($,t,lang,api,operation,refresh,renderLibrary,inform
     mode.value="prosody";
     $("mood").parentElement.hidden=false;
     $("mood").value=row?.mood||"neutral";
-    quiet();
+    openSession();
     pick(example,cue?.word);
-    guide.scrollIntoView({block:"center"});
   }
   $("rehearse").onclick=()=>practice(selected);
-  $("tune").onclick=()=>practice();
+
 
   async function play(list,whole=false) {
     quiet();
@@ -354,7 +377,7 @@ export function prosodyPanel($,t,lang,api,operation,refresh,renderLibrary,inform
     selected=row;
     comparison.hidden=$("conditioning").hidden=!row?.prosody;
     if (!row?.prosody) return;
-    const serial=generation, cue=row.prosody;
+    const cue=row.prosody;
     $("compareWord").textContent=t("Entonación de «","Intonation of “")+cue.label+t("»","”");
     $("cueLine").textContent=row.script;
     $("ruleOwn").checked=false;
@@ -363,6 +386,11 @@ export function prosodyPanel($,t,lang,api,operation,refresh,renderLibrary,inform
     $("cueStatus").textContent=t("Midiendo el tono…","Measuring pitch…");
     $("keepBounds").disabled=!!cue.recording;
     approval(false);
+    if (!$("libraryView").hidden) analyze();
+  }
+  function analyze(){
+    if (!selected?.prosody || tracks.length) return;
+    const row=selected, cue=row.prosody, serial=++generation;
     Promise.all([load("original","/prosody/"+cue.example,row,serial),
                  load("recording","/takes/"+row.id+"/recording",row,serial)]).then(pair=>{
       if (closed || serial!==generation) return;
@@ -416,8 +444,9 @@ export function prosodyPanel($,t,lang,api,operation,refresh,renderLibrary,inform
   }
   const players=[reference,candidate,$("listen"),$("replay"),$("track")];
   for(const player of players) player.addEventListener("play",resetPlayback);
-  return {prompt,show,approval,stop,close(){
+  return {prompt,show,analyze,approval,stop,close(){
     closed=true;
+    player.close();
     reset();
     for(const player of players) player.removeEventListener("play",resetPlayback);
     context?.close();
