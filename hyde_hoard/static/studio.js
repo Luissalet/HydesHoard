@@ -235,7 +235,7 @@ export function mountStudio(root, lang, api, sync) {
         </div>
       </section>
     </div>`;
-  let current, library, selected, recorder, stream, context, speech, meter, timer, audioURL;
+  let current, scene, library, selected, recorder, stream, context, speech, meter, timer, audioURL;
   let closed = false, epoch = 0, skip = 0, turn = 0, phase = "off", busy = false;
   const active = token => !closed && token === epoch;
   const message = err => errors[err.message] || t("No se pudo completar la operación. Vuelve a intentarlo.","Could not complete the operation. Please try again.");
@@ -300,7 +300,7 @@ export function mountStudio(root, lang, api, sync) {
     $("stop").textContent = recording ? t("Descartar y salir","Discard and leave") : t("Salir","Leave");
     const interview = $("mode").value==="profile";
     const canSkip = off || ready || (interview && (next==="guide" || next==="count") && !!current);
-    $("skipText").textContent=interview ? t("Otra historia","Another story") : t("Otra propuesta","Another prompt");
+    $("skipText").textContent=interview ? t("Otra situación","Another situation") : t("Otra propuesta","Another prompt");
     $("skip").hidden = !canSkip || $("mode").value==="prosody";
     const locked=!off || busy || !library;
     for (const button of sessions) button.disabled=locked;
@@ -338,8 +338,8 @@ export function mountStudio(root, lang, api, sync) {
         "New videos are included in local gesture training. You can exclude them in My takes. ") : "") +
       (mode === "face" ? t("Solo vídeo, sin micrófono.","Video only, no microphone.") :
       t("Cada turno termina al hacer una pausa o a los 24 s. ","Video and voice until a pause or 24 seconds. ") +
-      (mode === "profile" ? t("El modelo del Hub recibe la última pregunta y tu respuesta en texto para seguir la historia. ",
-        "The Hub model receives the last question and answer as text to continue the story. ") :
+      (mode === "profile" ? t("El modelo del Hub recibe la situación inicial, la última pregunta y tu respuesta en texto. ",
+        "The Hub model receives the opening situation, the last question and your reply as text. ") :
       mode === "call" ? t("El modelo del Hub recibe el texto de tu última respuesta para repreguntar. ",
         "The Hub model receives your last answer as text for a follow-up. ") : "") +
       (mode === "profile" ? t("Tú eliges qué respuestas proponer a tu archivo personal en Mis tomas.",
@@ -356,11 +356,13 @@ export function mountStudio(root, lang, api, sync) {
       renderPhase(phase);
       return;
     }
-    const prompt = await api(url+"/guide","POST",{mode, mood:$("mood").value || null, skip, lang, previous});
+    const prompt = await api(url+"/guide","POST",{mode, mood:$("mood").value || null, skip, lang, previous,
+      scene:mode==="profile" && previous ? scene : null});
     if (!active(token)) return;
+    if (!prompt.follow_up) scene=mode==="profile" ? prompt.text : null;
     current = prompt;
     $("role").textContent = mode === "profile"
-      ? (current.follow_up ? t("Sigue la historia","Keep going") : t("Anécdotas y diálogos","Stories and dialogue"))
+      ? (current.follow_up ? t("Tu turno","Your turn") : t("¿Qué harías tú?","What would you do?"))
       : moods[current.mood] + " · " + role[mode];
     if (mode === "profile" && current.connected === false) $("role").textContent += t(" · Dorian sin conexión"," · Dorian offline");
     $("text").textContent = current.text;
@@ -472,7 +474,7 @@ export function mountStudio(root, lang, api, sync) {
         speech?.stop();
         speech=null;
         current=null;
-        renderPhase("guide",t("Buscando otra historia…","Finding another story…"));
+        renderPhase("guide",t("Buscando otra situación…","Finding another situation…"));
         await guide(token);
       }
       while (active(token)) {

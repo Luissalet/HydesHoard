@@ -281,8 +281,8 @@ def test_story_openings_and_private_context(tmp_path):
     url = "/api/studio/guide"
     args = {"mode": "profile", "lang": "es"}
     prompts = [client.post(url, headers=OWNER, json={**args, "skip": n}).raise_for_status().json()["text"]
-               for n in range(21)]
-    assert len(set(prompts)) == 21 and all("¿" in q for q in prompts)
+               for n in range(28)]
+    assert len(set(prompts)) == 28 and all("¿" in q for q in prompts)
     assert "What changed your mind?" not in prompts
     result = client.post("/api/agent/call", headers=AGENT, json={
         "name": "hyde_studio_guide", "arguments": args}).raise_for_status().json()
@@ -302,6 +302,32 @@ def test_story_openings_and_private_context(tmp_path):
     result = client.post(url, headers=OWNER, json={**args, "previous": key}).raise_for_status().json()
     assert not result["follow_up"] and result["text"] in prompts[1:]
     assert client.post(url, headers=AGENT, json={**args, "previous": key}).status_code == 401
+
+
+@pytest.mark.parametrize("reply", ["Cuéntame la vez que más te reíste.", "¿Qué fue lo peor del viaje?",
+                                   "¿Y si os devolvieran el dinero, os iríais igualmente?"])
+def test_conditional_situation_is_kept_for_replies(tmp_path, reply):
+    app = make_app(tmp_path)
+    client = connect(app)
+    studio = app.state.studio
+    scene = "Se cancela el viaje de grupo. ¿Te vas por tu cuenta?"
+    last = "¿Y si se apunta alguien a última hora?"
+
+    class Situation:
+        def draft(self, messages, schema, **options):
+            assert json.loads(messages[-1]["content"]) == dict(situation=scene, question=last, answer="Nos iríamos juntos.")
+            return {"question": reply}
+
+    studio.model = Situation()
+    key = "a"*32
+    studio_module.private(studio.path(key, ".take.json"), dict(id=key, mode="profile", topic="person",
+        lang="es", question=last, mood="neutral", transcript="Nos iríamos juntos.", created="1", follow_up=True))
+    args = {"mode": "profile", "lang": "es", "previous": key, "scene": scene}
+    result = client.post("/api/studio/guide", headers=OWNER, json=args).raise_for_status().json()
+    assert result["follow_up"] == reply.startswith("¿Y si")
+    assert (result["text"] == reply) == result["follow_up"]
+    assert client.post("/api/agent/call", headers=AGENT, json={"name": "hyde_studio_guide",
+                       "arguments": {"mode": "profile", "scene": scene}}).status_code == 422
 
 
 def test_dorian_owner_interview(tmp_path, clip):
@@ -469,7 +495,7 @@ def test_camera_call_in_browser(tmp_path):
             page.goto(BASE+"/#interview")
             page.wait_for_function("document.querySelector('#st-mode')?.value==='profile' && !document.querySelector('#st-start').disabled")
             assert page.is_checked("#st-auto") and page.is_checked("#st-say")
-            assert page.inner_text("#st-skip") == "Otra historia"
+            assert page.inner_text("#st-skip") == "Otra situación"
             assert page.evaluate("!document.querySelector('#st-video').srcObject")
             first_question = page.inner_text("#st-text")
             page.uncheck("#st-say")

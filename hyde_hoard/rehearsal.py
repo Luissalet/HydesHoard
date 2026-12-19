@@ -23,6 +23,7 @@ class Guide(StrictModel):
 
 class FollowUp(Guide):
     previous: str | None = Field(default=None, pattern="^[a-f0-9]{32}$")
+    scene: str | None = Field(default=None, max_length=260)
 
 
 # Each row contains an interview question, a dialogue cue and a silent facial exercise.
@@ -208,7 +209,7 @@ def suggest(guide: Guide, takes: list[dict], model=None, previous=None) -> dict:
         text = SCENES[lang][(index + variant) % len(MOODS)][0]
     result = {"mode": mode, "lang": lang, "mood": mood, "text": text, "follow_up": False}
     if mode == "profile":
-        q = continue_story(model, previous, lang) if previous and not guide.skip else None
+        q = continue_story(model, previous, lang, getattr(guide, "scene", None)) if previous and not guide.skip else None
         if q:
             result.update(topic=previous["topic"], text=q, follow_up=True)
         else:
