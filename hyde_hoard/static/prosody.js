@@ -311,7 +311,7 @@ export function prosodyPanel($,t,lang,api,operation,refresh,renderLibrary,inform
         t("No hay una tendencia de tono fiable.","Pitch trend unavailable.") :
         Math.abs(change)<.6 ? t("Tono inicial y final similares.","Similar starting and ending pitch.") :
         (change>0 ? t("El tono sube unos ","Pitch rises about "):t("El tono baja unos ","Pitch drops about "))+
-        notes+t(" semitonos."," semitones.");
+        notes+(notes==="1"?t(" semitono."," semitone."):t(" semitonos."," semitones."));
       for (let i=0;i<2;i++) {
         $(key+"Bound"+i).value=bounds[i];
         $(key+"Time"+i).textContent=(bounds[i]/1000).toFixed(2)+" s";

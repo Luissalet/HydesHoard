@@ -488,9 +488,10 @@ class Studio:
                 if mode != "face":
                     private(self.path(key, ".wav"), wav)
                 private(self.path(key, ".take.json"), row)
-            self.update_pace()
-            if self.learning.motion:
-                self.learning.changed.set()
+                # Publish this snapshot before another request can retire a preference.
+                self.update_pace()
+                if self.learning.motion:
+                    self.learning.changed.set()
         except OSError:
             for ext in (".webm", ".wav"):
                 self.path(key, ext).unlink(missing_ok=True)
@@ -620,7 +621,11 @@ class Studio:
             if data.practice and (not prosody.matching(row) or row["dictation"]["reference"] != text):
                 raise DomainError("studio_practice_check", 409)
             secret = self.path(key, ".grant.json")
-            if secret.exists() and text != row["transcript"]:
+            # Reuse the authorized audio for a new practice reading after punctuation or case
+            # corrections. A change to the actual words still requires a new recording.
+            if (secret.exists() and text != row["transcript"] and
+                    (not data.practice or dictation.words(text.casefold()) !=
+                     dictation.words(row["transcript"].casefold()))):
                 raise DomainError("studio_already_tested", 409)
             if not secret.exists():
                 wav = self.path(key, ".wav").read_bytes()

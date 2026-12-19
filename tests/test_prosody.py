@@ -51,7 +51,7 @@ def setup(tmp_path):
     return app, studio, log
 
 
-def test_private_examples_and_binding(tmp_path, clip):
+def test_private_examples_and_binding(tmp_path, clip, monkeypatch):
     app, studio, log = setup(tmp_path)
     client = connect(app)
     url = API+"/prosody"
@@ -68,8 +68,27 @@ def test_private_examples_and_binding(tmp_path, clip):
     create = API+"/takes?mode=read&mood=neutral&lang=es&example="+key
     for invalid in ("", "&word=8", "&word=-1"):
         assert client.post(create+invalid, headers=OWNER, content=clip).status_code == 422
+    # A preference edit cannot interleave with publication of the capture's older snapshot.
+    original = studio.update_cues
+    locks = []
+
+    def check_lock(rows):
+        def editor():
+            acquired = studio.lock.acquire(blocking=False)
+            locks.append(acquired)
+            if acquired:
+                studio.lock.release()
+
+        concurrent = threading.Thread(target=editor)
+        concurrent.start()
+        concurrent.join(timeout=3)
+        original(rows)
+
+    monkeypatch.setattr(studio, "update_cues", check_lock)
     row = client.post(create+"&word=5", headers={**OWNER, "X-Interview-Prompt":"ignored"},
                       content=clip).raise_for_status().json()
+    assert locks == [False]
+    monkeypatch.setattr(studio, "update_cues", original)
     assert row["script"] == LINE and row["prosody"] == dict(word=5, example=key, label="luz")
     assert client.delete(url+"/"+key, headers=OWNER).status_code == 409
     recording = API+"/takes/"+row["id"]+"/recording"
@@ -90,7 +109,7 @@ def test_private_examples_and_binding(tmp_path, clip):
     assert not studio.examples.list() and not list(studio.examples.root.iterdir())
 
 
-@pytest.mark.parametrize("event", ["exclude", "recorrect", "remove", "disable"])
+@pytest.mark.parametrize("event", ["exclude", "recorrect", "remove", "disable", "punctuation"])
 def test_opt_in_and_matching_word_only(tmp_path, event):
     app, studio, log = setup(tmp_path)
     client = connect(app)
@@ -128,6 +147,15 @@ def test_opt_in_and_matching_word_only(tmp_path, event):
         client.put(API+"/dictation", headers=OWNER, json=dict(id=key,reference="Otra frase.")).raise_for_status()
     elif event == "remove":
         client.delete(API+"/takes/"+key, headers=OWNER).raise_for_status()
+    elif event == "punctuation":
+        saved = studio.path(key, ".grant.json").read_bytes()
+        revised = LINE[:-1].upper()+"!"
+        client.put(API+"/dictation", headers=OWNER, json=dict(id=key,reference=revised)).raise_for_status()
+        assert not studio.voice.word_cues
+        assert client.put(preference, headers=OWNER, json=enable).status_code == 409
+        client.post(API+"/audition", headers=OWNER, json=dict(test, transcript=revised)).raise_for_status()
+        assert studio.path(key, ".grant.json").read_bytes() == saved and log[-1]["text"] == LINE
+        assert studio.get(key)["prosody"]["tried"]
     else:
         client.put(preference, headers=OWNER, json=dict(id=key,enabled=False)).raise_for_status()
     assert not studio.voice.word_cues and not setup(tmp_path)[1].voice.word_cues

@@ -613,7 +613,7 @@ export function mountStudio(root, lang, api, sync) {
     $("rates").textContent = (data.rates[lang] ? data.rates[lang] + t(" palabras por minuto."," words per minute.") :
       t("Necesitas dos tomas claras con al menos cuatro palabras cada una.","Record two clear takes with at least four words each.")) +
       t(" La cadencia importada de Dorian tiene prioridad.","An imported Dorian cadence takes priority.");
-    $("total").textContent = data.total + t(" tomas · "," takes · ") + Math.round(data.seconds) + " s";
+    $("total").textContent = data.total + (data.total===1 ? t(" toma · "," take · ") : t(" tomas · "," takes · ")) + Math.round(data.seconds) + " s";
     $("progress").replaceChildren(...Object.entries(moods).map(([m,name])=>{
       const cell=document.createElement("span");
       cell.textContent=name+" · "+data.counts[m];
