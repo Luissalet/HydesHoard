@@ -50,7 +50,9 @@ def catalogue(kind, account):
             cwd=work, stdin=subprocess.DEVNULL, capture_output=True, timeout=12, check=True,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) | getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0),
         )
-    rows = json.loads(result.stdout)["rows"]
+    # Interactive and non-interactive CLI builds return different JSON envelopes.
+    payload = json.loads(result.stdout)
+    rows = payload if isinstance(payload, list) else payload["rows"]
     return [{"title": row["title"]} for row in rows if isinstance(row.get("title"), str)]
 
 

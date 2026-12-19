@@ -54,7 +54,8 @@ def test_private_picker_and_fallback(tmp_path, monkeypatch):
     assert result["unavailable"] == "book" and "private" not in result["text"] and result["text"]
 
 
-def test_scope_and_read_only_queries(tmp_path, monkeypatch):
+@pytest.mark.parametrize("wrapped", [True, False])
+def test_scope_and_read_only_queries(tmp_path, monkeypatch, wrapped):
     account = {"project": "a"*20, "owner": "01234567-1234-1234-1234-012345678901"}
     monkeypatch.setattr(feeds.shutil, "which", lambda _: "supabase")
     calls = []
@@ -64,7 +65,9 @@ def test_scope_and_read_only_queries(tmp_path, monkeypatch):
         query = args[-1]
         assert query.startswith("select ") and account["owner"] in query and ";" not in query
         calls.append(query)
-        return feeds.subprocess.CompletedProcess(args, 0, stdout=b'{"rows":[{"title":"Test"}]}')
+        rows = [{"title": "Test"}]
+        payload = {"rows": rows} if wrapped else rows
+        return feeds.subprocess.CompletedProcess(args, 0, stdout=json.dumps(payload).encode())
 
     monkeypatch.setattr(feeds.subprocess, "run", sql)
     for k in ("movie","show","book"):
