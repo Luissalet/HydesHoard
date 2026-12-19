@@ -37,7 +37,7 @@ Prepara la cámara e inicia la grabación. Lee la frase completa con tu entonaci
 
 Confirma el dictado literal. Para probar una nueva referencia de voz se requiere una toma incluida de al menos tres segundos que coincida con el guion. Autoriza la referencia privada y escucha la frase generada con ella. Puedes activar esa referencia para la palabra marcada. Al usar **Mi voz** en una respuesta privada del navegador, la primera palabra con una preferencia del mismo idioma y perfil elige la referencia para toda la respuesta. Esta guía de síntesis es independiente del entrenamiento. La entonación puede variar. Desmarcar la preferencia, cambiar la corrección, excluir o borrar la toma retira la asociación.
 
-El propietario gestiona frases, marcas y preferencias en `/api/studio/prosody`. La grabación usa `POST /api/studio/takes` con modo `read`, `example` e índice de palabra `word` desde cero. `hyde_prosody_guide` propone ejercicios para una palabra dada y `hyde_studio_status` devuelve recuentos sin publicar frases, marcas ni grabaciones.
+Por MCP, `hyde_prosody_guide` propone ejercicios y `hyde_studio_status` devuelve recuentos. La API privada se describe en `FAUSTUS.md`.
 
 ### Medir el dictado con Boltagon
 
