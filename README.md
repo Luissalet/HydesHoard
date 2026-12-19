@@ -29,6 +29,16 @@ Use **Dorian interview** to answer in your own words. Prompts combine coverage f
 
 On Windows, `HYDE_AVATAR_CPU_LIMIT` restricts the GPU avatar worker to the specified number of available logical processors and lowers its priority. With this setting, startup allows up to six minutes.
 
+### Fine-tune intonation
+
+In **Studio → Fine-tune intonation** or `/#prosody`, select an avatar sentence or generate one with **My voice**. Pick a specific occurrence of a word and listen to it. **Practise in other sentences** suggests three contexts. Generated examples stay on this computer separately from training takes. Remove associated takes before deleting an example.
+
+Set up the camera, start recording and read the complete sentence naturally. The session ends after one take. In **My takes**, adjust the word boundaries on each track. **Avatar then me** plays the excerpts in sequence. Saving boundaries preserves both original recordings. The curve shows estimated pitch in voiced frames and the bars indicate sound level on each track. Semitone changes compare median pitch in the first and last thirds of voiced frames. Initial boundaries are approximate.
+
+Confirm the verbatim transcript. Testing a new voice reference requires an included take of at least three seconds matching the script. Authorize the private reference and listen to the regenerated sentence before enabling it for the selected word. In private browser replies using **My voice**, the first word with a preference for the same language and profile selects the reference for the whole reply. This synthesis setting is independent of training. Intonation can vary. Disabling the preference, changing the correction, excluding or deleting the take removes the association.
+
+The owner manages examples, boundaries and preferences through `/api/studio/prosody`. Recording uses `POST /api/studio/takes` in `read` mode with `example` and zero-based `word`. `hyde_prosody_guide` suggests exercises for a supplied word. `hyde_studio_status` exposes counts without disclosing phrases, timestamps or recordings.
+
 ### Test dictation with Boltagon
 
 Under **My takes**, play a spoken recording. In **Correct dictation**, **Boltagon original** preserves the recognition. **Your correction** starts with an editable copy of the same words. Enter what you actually said and click **Save correction**. If the original is accurate, save it unchanged. **Restore original** copies the initial recognition back into the editor. For readings, you can also view and copy the script. Proposing a checked answer to Dorian supplies a reference when the take has none.

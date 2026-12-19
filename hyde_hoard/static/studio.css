@@ -27,6 +27,25 @@
 #st-text { font: 500 clamp(1.35rem, 2.4vw, 1.75rem)/1.28 var(--hoard-font-serif); margin: .55rem 0 0; overflow-wrap: anywhere; }
 .st-options, .st-buttons, .st-progress { display: flex; flex-wrap: wrap; gap: .55rem .8rem; align-items: center; }
 #studio input { accent-color: var(--hoard-accent); margin-inline-start: 0; }
+.st-script, #st-shelf, #st-review, #st-exercise { min-width: 0; }
+#st-examples, #st-reference, #st-phrase, #st-candidateAudio { width: 100%; margin-block: .4rem; }
+#st-drills button { display: block; width: 100%; text-align: start; margin-block: .4rem; }
+#st-compose { margin-top: .5rem; }
+#st-compose summary { cursor: pointer; }
+#st-words { font: 500 1.28rem/1.9 var(--hoard-font-serif); overflow-wrap: anywhere; margin-block: .65rem; }
+#st-words button { font: inherit; background: transparent; padding: 0 .18em; border: 0; color: inherit; }
+#st-words button:hover { background: var(--hoard-surface); }
+#st-words button[aria-pressed=true] { color: var(--hoard-accent-strong); background: var(--hoard-accent-soft); box-shadow: inset 0 -2px var(--hoard-accent); }
+#st-prosody, #st-conditioning { border-block: var(--rim); margin-block: 1.1rem; padding-block: 1rem; }
+#st-prosody h3, #st-conditioning h3 { margin: 0; }
+#st-cueLine { font: 500 1.25rem/1.45 var(--hoard-font-serif); overflow-wrap: anywhere; }
+#st-prosody .st-field-head { flex-wrap: wrap; }
+#st-plots { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,18rem),1fr)); gap: 1.25rem; }
+#st-plots[hidden] { display: none; }
+.st-signal canvas { width: 100%; height: 6rem; color: var(--hoard-accent-strong); background: var(--hoard-elevated); border-radius: var(--hoard-radius); }
+.st-signal output, .st-trims { font-size: .88rem; font-variant-numeric: tabular-nums; }
+.st-trims { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 1rem; margin-top: .5rem; }
+.st-trims input { display: block; width: 100%; }
 #st-phase { margin: 0; min-height: 1.5em; }
 #st-privacy { margin-block: 1rem; }
 .st-progress { border-block: var(--rim); padding-block: .9rem; margin-block: 1.4rem; gap: .4rem 1.35rem; font-size: .9rem; }

@@ -1,5 +1,6 @@
 import { finishOnPause } from "./voice.js";
 import { learningPanel } from "./learning.js";
+import { prosodyPanel } from "./prosody.js";
 
 const pause = (ms) => new Promise(resolve => setTimeout(resolve, ms));
 const url = "/api/studio";
@@ -10,13 +11,21 @@ export function mountStudio(root, lang, api, sync) {
   const moods = { neutral: t("Natural","Natural"), joy: t("Alegría","Joy"), surprise: t("Sorpresa","Surprise"),
     concern: t("Preocupación","Concern"), anger: t("Enfado","Anger"), calm: t("Calma","Calm") };
   const modes = { call: t("Videollamada","Video call"), profile: t("Entrevista con Dorian","Dorian interview"), read: t("Lectura","Reading"),
-    dialogue: t("Diálogo","Dialogue"), face: t("Gestos","Expressions") };
+    dialogue: t("Diálogo","Dialogue"), face: t("Gestos","Expressions"), prosody:t("Entonación","Intonation") };
   const topics = {memory:t("Recuerdo","Memory"), criterion:t("Criterio","Judgment"), voice:t("Expresión","Expression"),
     person:t("Persona","Person"), word:t("Palabra","Word"), chapter:t("Etapa","Chapter"), wish:t("Deseo","Wish")};
   const role = { call: t("Responde a la pregunta","Answer the question"), profile:t("Habla con naturalidad","Speak naturally"), read: t("Lee en voz alta","Read aloud"),
     dialogue: t("Te dicen esto. ¿Qué contestas?","Your partner says this. How do you respond?"),
     face: t("Gesto sin voz · 6 s","Silent expression · 6 s") };
   const errors = {
+    studio_test_first:t("Prueba la referencia y comprueba que «Mi voz» esté activa.","Test the reference and make sure My voice is enabled."),
+    studio_already_tested:t("Ya hay un perfil con otro texto. Repite la toma para crear una referencia nueva.","A profile with different text already exists. Retake to create a new reference."),
+    studio_phrase:t("Usa una frase de entre 2 y 40 palabras.","Use a sentence of 2 to 40 words."),
+    studio_own_voice:t("Activa «Mi voz» antes de generar la frase.","Enable My voice before generating the sentence."),
+    studio_example_used:t("Hay tomas vinculadas a esta frase. Bórralas antes de retirarla.","Delete the associated takes before removing this phrase."),
+    studio_duplicate_word:t("Ya hay una referencia para esta palabra. Desactívala en la otra toma.","Disable the other take for this word first."),
+    studio_same_voice:t("Esta toma ya es tu voz principal.","This is already your main voice."),
+    studio_practice_check:t("Confirma el dictado y comprueba que la toma coincide con la frase.","Confirm the transcript and check that it matches the sentence."),
     studio_no_reference: t("Confirma el texto literal antes de repetir la prueba.","Confirm the exact words before retesting."),
     no_speech: t("No se distinguió la voz. Puedes escribir las palabras al escuchar la toma.","Speech was not detected. Play the recording and enter the words manually."),
     studio_vocabulary: t("No se pudo actualizar el vocabulario de Boltagon. Comprueba los ajustes.","Could not update Boltagon vocabulary. Check settings."),
@@ -40,7 +49,8 @@ export function mountStudio(root, lang, api, sync) {
   const options = obj => Object.entries(obj).map(([v, s]) => `<option value="${v}">${s}</option>`).join("");
   root.innerHTML = `
     <div class="section-head"><h1 id="studio-title">${t("Estudio de voz y gestos","Voice and expression studio")}</h1>
-      <span class="muted" id="st-total"></span></div>
+      <div class="st-buttons"><span class="muted" id="st-total"></span>
+        <button id="st-tune" type="button" disabled>${t("Afinar entonación","Fine-tune intonation")}</button></div></div>
     <div class="st-layout">
       <div class="st-camera">
         <video id="st-video" muted autoplay playsinline hidden></video>
@@ -56,6 +66,7 @@ export function mountStudio(root, lang, api, sync) {
         <div aria-live="polite">
           <strong id="st-role"></strong><p id="st-text"></p>
         </div>
+        <div id="st-exercise" hidden></div>
         <div class="st-options">
           <label><input id="st-auto" type="checkbox" checked> ${t("Seguir grabando por turnos","Keep recording in turns")}</label>
           <label><input id="st-say" type="checkbox" checked> ${t("Escuchar al guía","Listen to the guide")}</label>
@@ -95,6 +106,7 @@ export function mountStudio(root, lang, api, sync) {
         <label id="st-videoOpt" hidden><input id="st-includeVideo" type="checkbox">
           ${t("Usar este vídeo para aprender mis gestos","Learn my gestures from this video")}</label>
         <p id="st-videoNote" class="muted" hidden></p>
+        <section id="st-prosody" hidden></section>
         <div id="st-trial" hidden>
           <div class="st-field-head">
             <button type="button" id="st-compare">${t("Comparar gestos","Compare gestures")}</button>
@@ -164,6 +176,7 @@ export function mountStudio(root, lang, api, sync) {
           <div class="st-buttons"><button id="st-propose" class="primary" disabled>${t("Proponer a Dorian","Propose to Dorian")}</button>
             <a href="http://127.0.0.1:8741/" target="_blank" rel="noopener noreferrer">${t("Abrir Dorian","Open Dorian")}</a></div>
         </div>
+        <section id="st-conditioning" hidden></section>
         <div id="st-voice">
           <h3>${t("Referencia de voz","Voice reference")}</h3>
           <p class="muted" id="st-testline"></p>
@@ -211,14 +224,17 @@ export function mountStudio(root, lang, api, sync) {
     $("stop").hidden = off;
     $("finish").hidden = !recording;
     $("stop").textContent = recording ? t("Descartar y salir","Discard and leave") : t("Salir","Leave");
-    $("skip").hidden = !(off || ready);
-    $("mode").disabled = !off;
+    $("skip").hidden = !(off || ready) || $("mode").value==="prosody";
+    $("tune").disabled = !off || busy || !library;
+    $("mode").disabled = !off || busy;
+    $("exercise").inert = !off || busy;
     $("mood").disabled = $("skip").disabled = !(off || ready);
     $("review").inert = $("shelf").inert = !off || busy;
     $("vocab").disabled = $("pace").disabled = !off || busy;
     $("resetVoice").disabled = $("resetImage").disabled = !off || busy;
   }
   function stop() {
+    pitch.stop();
     epoch++;
     clearInterval(timer);
     cancelAnimationFrame(meter);
@@ -251,6 +267,14 @@ export function mountStudio(root, lang, api, sync) {
     const mode = $("mode").value;
     privacy();
     $("start").disabled = true;
+    const exercise=pitch.prompt();
+    if (mode==="prosody") {
+      current=exercise;
+      $("role").textContent=exercise ? t("Repite con tu propia entonación","Repeat in your own voice"):
+        t("Crea una frase para practicar","Create a practice sentence");
+      renderPhase(phase);
+      return;
+    }
     const prompt = await api(url+"/guide","POST",{mode, mood:$("mood").value || null, skip, lang, previous});
     if (!active(token)) return;
     current = prompt;
@@ -269,6 +293,7 @@ export function mountStudio(root, lang, api, sync) {
     guide(token).catch(err => { if (active(token)) inform(message(err),true); });
   }
   async function preview() {
+    pitch.stop();
     const token = ++epoch;
     inform();
     $("replay").pause();
@@ -316,7 +341,8 @@ export function mountStudio(root, lang, api, sync) {
   async function ask(token) {
     if (!$("say").checked) return;
     try {
-      const file = await sound("/say",{lang,text:current.text});
+      const file = current.example ? await (await fetch(url+"/prosody/"+current.example)).blob() :
+        await sound("/say",{lang,text:current.text});
       if (!active(token)) return;
       const audio = await context.decodeAudioData(await file.arrayBuffer());
       if (!active(token)) return;
@@ -371,6 +397,10 @@ export function mountStudio(root, lang, api, sync) {
         if (!active(token)) return;
         renderPhase("saving",t("Guardando y comprobando la toma…","Saving and checking take…"));
         const args = new URLSearchParams({mode:current.mode,mood:current.mood,lang});
+        if (current.example) {
+          args.set("example",current.example);
+          args.set("word",current.word);
+        }
         const headers = {"X-Hoard-Request":"1"};
         if (current.mode === "read") headers["X-Interview-Prompt"] = encodeURIComponent(current.text);
         if (current.mode === "profile") {
@@ -385,11 +415,12 @@ export function mountStudio(root, lang, api, sync) {
         await refresh(row.id);
         if (!active(token)) return;
         skip = 0;
-        if (!$("auto").checked || (row.mode !== "face" && !row.transcript)) {
+        if (row.prosody || !$("auto").checked || (row.mode !== "face" && !row.transcript)) {
           stop();
           inform(row.transcript || row.mode === "face" ? t("Toma guardada.","Take saved.") :
             t("Vídeo guardado sin transcripción. Puedes escribirla al revisar.","Video saved without transcript. You can enter it during review."));
           resetGuide(false);
+          if (row.prosody) $("prosody").scrollIntoView({block:"start"});
           return;
         }
         renderPhase("guide",t("Toma guardada. Preparando el siguiente turno…","Take saved. Preparing the next turn…"));
@@ -473,6 +504,7 @@ export function mountStudio(root, lang, api, sync) {
   function updateCorrection(row) {
     const value = $("transcript").value, check = row.dictation;
     const dirty = value !== (check?.reference ?? $("heard").value);
+    pitch.approval(dirty);
     if (dirty) drafts.set(row.id, value);
     else drafts.delete(row.id);
     $("editState").textContent = dirty ? t("Sin guardar","Unsaved") : check ? t("Guardada","Saved") : t("Editable","Editable");
@@ -529,6 +561,7 @@ export function mountStudio(root, lang, api, sync) {
   }
   function show(row) {
     selected = row;
+    pitch.show(row,library);
     clearAudio();
     $("feedback").textContent = "";
     $("review").hidden = !row;
@@ -560,6 +593,7 @@ export function mountStudio(root, lang, api, sync) {
     $("gestures").hidden = row.mode !== "face";
     $("idle").textContent = row.idle ? t("Quitar del reposo","Remove from idle") : t("Añadir al reposo","Add to idle");
     $("useVoice").disabled = !row.tested || library.active.voice === row.id;
+    $("useVoice").textContent=row.prosody?t("Cambiar mi voz principal","Change my main voice"):t("Usar esta voz","Use this voice");
     $("audition").disabled = !row.prepared;
     $("detail").textContent = moods[row.mood] + " · " + row.seconds.toFixed(1) + " s · " +
       t("Luz y contraste ","Light and contrast ") + row.image_score + "/100" +
@@ -605,6 +639,8 @@ export function mountStudio(root, lang, api, sync) {
       if (data.active.voice === row.id) tags.push(t("Voz activa","Active voice"));
       if (data.active.image?.id === row.id) tags.push(t("Imagen activa","Active image"));
       if (row.idle) tags.push(t("Reposo","Idle"));
+      if (row.prosody) tags.push((row.prosody.preferred ? t("Referencia · ","Reference · ") :
+        t("Entonación · ","Intonation · "))+row.prosody.label);
       if (row.proposal) tags.push(t("Propuesta enviada","Proposal sent"));
       if (row.dictation) tags.push(t("Dictado revisado","Dictation checked"));
       if (best.get(row.mood+"voice_score") === row) tags.push(t("Mayor claridad","Clearest voice"));
@@ -626,6 +662,7 @@ export function mountStudio(root, lang, api, sync) {
   async function operation(fn) {
     if (busy || phase !== "off") return;
     busy = true;
+    renderPhase(phase);
     inform();
     $("feedback").textContent = t("Procesando…","Working…");
     $("review").inert = $("shelf").inert = $("vocab").disabled = $("pace").disabled = true;
@@ -763,15 +800,21 @@ export function mountStudio(root, lang, api, sync) {
     }
   };
   const learning = learningPanel($, t, api, () => selected, renderLibrary, inform, message, forgetPair);
+  const pitch=prosodyPanel($,t,lang,api,operation,refresh,renderLibrary,inform,message,sound,resetGuide);
   function hide() { if (document.hidden) stop(); }
   document.addEventListener("visibilitychange",hide);
   window.addEventListener("pagehide",stop);
   privacy();
-  refresh().then(()=>{ if (!closed) resetGuide(false); }).catch(err=>{ if (!closed) inform(message(err),true); });
+  refresh().then(()=>{
+    if (closed) return;
+    if (location.hash==="#prosody") $("tune").click();
+    else resetGuide(false);
+  }).catch(err=>{ if (!closed) inform(message(err),true); });
   return {stop,close() {
     closed=true;
     learning.close();
     stop();
+    pitch.close();
     clearAudio();
     $("replay").pause();
     document.removeEventListener("visibilitychange",hide);

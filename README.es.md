@@ -29,6 +29,16 @@ En **Entrevista con Dorian** habla con naturalidad. La guía combina la cobertur
 
 En Windows, `HYDE_AVATAR_CPU_LIMIT` limita el proceso auxiliar del avatar con GPU al número indicado de procesadores lógicos disponibles y reduce su prioridad. Con este ajuste el arranque admite hasta seis minutos.
 
+### Afinar la entonación
+
+En **Estudio → Afinar entonación** o `/#prosody`, elige una frase del avatar o genera una con **Mi voz**. Marca la aparición concreta de una palabra y escúchala. **Practicar en otras frases** propone tres contextos. Cada frase generada permanece en el equipo y se puede borrar al retirar sus tomas asociadas. La frase sintética se guarda aparte de los ejemplos de aprendizaje.
+
+Prepara la cámara e inicia la grabación. Lee la frase completa con tu entonación natural. La sesión termina al guardar una toma. En **Mis tomas**, ajusta el inicio y el fin de la palabra en las dos pistas. **Avatar y después yo** reproduce los fragmentos consecutivos. Guardar los recortes conserva ambos audios originales. La curva muestra el tono estimado en tramos con voz. Las barras indican el nivel del sonido en cada pista. La variación en semitonos compara las medianas de los primeros y últimos tercios con voz. Los límites iniciales son aproximados.
+
+Confirma el dictado literal. Para probar una nueva referencia de voz se requiere una toma incluida de al menos tres segundos que coincida con el guion. Autoriza la referencia privada y escucha la frase generada con ella. Puedes activar esa referencia para la palabra marcada. Al usar **Mi voz** en una respuesta privada del navegador, la primera palabra con una preferencia del mismo idioma y perfil elige la referencia para toda la respuesta. Esta guía de síntesis es independiente del entrenamiento. La entonación puede variar. Desmarcar la preferencia, cambiar la corrección, excluir o borrar la toma retira la asociación.
+
+El propietario gestiona frases, marcas y preferencias en `/api/studio/prosody`. La grabación usa `POST /api/studio/takes` con modo `read`, `example` e índice de palabra `word` desde cero. `hyde_prosody_guide` propone ejercicios para una palabra dada y `hyde_studio_status` devuelve recuentos sin publicar frases, marcas ni grabaciones.
+
 ### Medir el dictado con Boltagon
 
 En **Mis tomas**, escucha una grabación con voz. En **Corregir dictado**, **Original de Boltagon** conserva lo que reconoció el motor. **Tu corrección** empieza con una copia editable del mismo texto. Escribe lo que dijiste y pulsa **Guardar corrección**. Si ya era exacto, puedes guardarlo sin cambios. **Recuperar original** vuelve a copiar el reconocimiento inicial al editor. En las lecturas también puedes consultar y copiar el guion. Al proponer una respuesta revisada a Dorian, su texto sirve de referencia si todavía no has guardado una para esa toma.

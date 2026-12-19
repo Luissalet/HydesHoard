@@ -24,7 +24,8 @@ from .cadence import Cadence
 from .clients import local_url
 from .conversation import AUDIO_POLICY, COPY, TurnTiming
 from .errors import DomainError
-from .dictation import hint
+from .dictation import hint, words
+from .prosody import fingerprint
 from .hoard_link.atomic import read_json, write_bytes_atomic, write_json_atomic
 from .models import Language, StrictModel, Turn, VoiceProfileId
 
@@ -108,6 +109,7 @@ class Voice:
         self.imported_grant_file = settings_file.with_name("voice-profile-grant.json")
         self.studio_file: Path | None = None
         self.studio_speed: dict[str, float] = {}
+        self.word_cues = {}
         self.use_vocabulary = False
         self.grant_file = grant_file
         self.transport = transport
@@ -229,6 +231,15 @@ class Voice:
         if grant and profile not in ("own_voice", grant.profile_id):
             grant = None
         fallback = profile != "default" and grant is None
+        original = grant
+        if (grant and self.word_cues and not lead and profile == "own_voice"
+                and turn.audience == "owner" and channel == "browser"):
+            base = fingerprint(grant)
+            for word in words(text.casefold()):
+                preferred = self.word_cues.get((turn.lang, word, base))
+                if preferred:
+                    grant = preferred
+                    break
 
         body = {"version": "cyrano.voice/v0", "text": text, "voice": "default",
                 "lang": "es-ES" if turn.lang == "es" else "en", "wait": False}
@@ -247,6 +258,10 @@ class Voice:
             if grant:
                 response = self._request("POST", "/api/voice/speak",
                                          json={**body, "profile": grant.model_dump(), "conversation_id": turn_id})
+                if grant is not original and self._profile_denied(response):
+                    grant = original
+                    response = self._request("POST", "/api/voice/speak",
+                                             json={**body, "profile": grant.model_dump(), "conversation_id": turn_id})
                 if self._profile_denied(response):
                     grant = None
                     fallback = True

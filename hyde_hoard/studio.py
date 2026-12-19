@@ -25,7 +25,7 @@ from fastapi.responses import FileResponse, Response
 from pydantic import Field, ValidationError
 
 from .avatar_engine import AvatarEngine
-from . import dictation, motion_preview
+from . import dictation, motion_preview, prosody
 from .errors import DomainError
 from .learning import Learning, describe
 from .hoard_link.atomic import read_json, write_bytes_atomic
@@ -79,6 +79,7 @@ class Cue(StrictModel):
 class VoiceTest(Take):
     own_voice: Literal[True]
     transcript: str = Field(min_length=1, max_length=1000)
+    practice: bool = False
 
 
 class Proposal(Take):
@@ -213,6 +214,7 @@ def rate(wav, text):
 class Studio:
     def __init__(self, data_dir: Path, voice: Voice, engine, model):
         self.root = data_dir / "studio"
+        self.examples = prosody.Examples(self.root)
         self.voice, self.model = voice, model
         self.interview = PersonalInterview()
         self.engine = engine if isinstance(engine, AvatarEngine) and engine.primary != "numbered" else None
@@ -231,6 +233,7 @@ class Studio:
 
     def update_pace(self):
         rows = self.rows()
+        self.update_cues(rows)
         estimates = {}
         for language in ("es", "en"):
             rates = [row["wpm"] for row in rows if row["lang"] == language and row.get("wpm")]
@@ -240,6 +243,52 @@ class Studio:
         self.voice.studio_speed = {
             lang: round(max(.75, min(1.35, wpm / 150)), 3) for lang, wpm in estimates.items()
         } if self.selection.get("adapt") else {}
+
+    def update_cues(self, rows):
+        cues = {}
+        for row in rows:
+            data = row.get("prosody", {})
+            if data.get("preferred") and data.get("tried") and prosody.matching(row):
+                try:
+                    cues[row["lang"], data["label"].casefold(), data["preferred"]] = self.profile(row["id"])
+                except DomainError:
+                    continue
+        self.voice.word_cues = cues
+
+    def mark(self, data):
+        with self.lock:
+            row = self.get(data.id)
+            if not (cue := row.get("prosody")):
+                raise DomainError("invalid_fields", 422)
+            source = self.examples.get(cue["example"])
+            length = prosody.duration(self.path(data.id, ".wav").read_bytes())
+            cue.update(original=prosody.interval(data.original, source["duration"]),
+                       recording=prosody.interval(data.recording, length))
+            private(self.path(data.id, ".take.json"), row)
+            return self.status(owner=True)
+
+    def prefer(self, data):
+        with self.lock:
+            row = self.get(data.id)
+            if not (cue := row.get("prosody")):
+                raise DomainError("invalid_fields", 422)
+            if data.enabled:
+                grant = self.voice._grant()
+                if (not grant or self.voice.settings()["voice_profile"] != "own_voice" or
+                        not cue.get("tried") or not prosody.matching(row)):
+                    raise DomainError("studio_test_first", 409)
+                base = prosody.fingerprint(grant)
+                key = row["lang"], cue["label"].casefold(), base
+                if key in self.voice.word_cues and cue.get("preferred") != base:
+                    raise DomainError("studio_duplicate_word", 409)
+                if self.profile(data.id).profile_id == grant.profile_id:
+                    raise DomainError("studio_same_voice", 409)
+                cue["preferred"] = base
+            else:
+                cue.pop("preferred", None)
+            private(self.path(data.id, ".take.json"), row)
+            self.update_cues(self.rows())
+            return self.status(owner=True)
 
     def adapt(self, enabled, setting="adapt"):
         with self.lock:
@@ -317,7 +366,13 @@ class Studio:
                 rejected = set(self.learning.history.get("motion", {}).get("rejected", []))
                 for row in rows:
                     row["motion_rejected"] = row.get("motion_source") in rejected
+            with self.lock:
+                result["examples"] = self.examples.list()
+            for row in rows:
+                if "prosody" in row:
+                    row["prosody"]["eligible"] = prosody.matching(row)
             result.update(takes=rows, active=self.active(), test_text=TEST_TEXT)
+        result["prosody"] = prosody.summarize(rows)
         result.update(dictation=dictation.summary(rows), vocabulary=self.voice.use_vocabulary,
                       learning=self.learning.status(rows))
         return result
@@ -382,7 +437,11 @@ class Studio:
         except ValueError:
             raise DomainError("voice_unavailable", 503) from None
 
-    def capture(self, blob, mode, mood, lang, topic=None, question="", follow_up=False):
+    def capture(self, blob, mode, mood, lang, topic=None, question="", follow_up=False, focus=None):
+        if focus:
+            if mode != "read":
+                raise DomainError("invalid_fields", 422)
+            question, cue = self.examples.bind(focus, lang)
         if mode == "profile" and (not topic or not 1 <= len(question.strip()) <= 260):
             raise DomainError("invalid_fields", 422)
         if not blob.startswith(b"\x1aE\xdf\xa3"):
@@ -399,6 +458,8 @@ class Studio:
             row.update(topic=topic, question=question, follow_up=follow_up)
         elif mode == "read" and 0 < len(question) <= 260:
             row["script"] = question
+            if focus:
+                row["prosody"] = cue
         if mode == "face":
             raw = convert(blob, "-an", "-t", "25", "-vf", "fps=10,scale=1:1", "-pix_fmt", "gray", "-f", "rawvideo")
             row["seconds"] = len(raw)/10
@@ -420,10 +481,13 @@ class Studio:
         try:
             if self.learning.motion:
                 row["motion_source"] = hashlib.sha256(blob).hexdigest()
-            private(self.path(key, ".webm"), blob)
-            if mode != "face":
-                private(self.path(key, ".wav"), wav)
-            private(self.path(key, ".take.json"), row)
+            with self.lock:
+                if focus:
+                    self.examples.get(focus.example)
+                private(self.path(key, ".webm"), blob)
+                if mode != "face":
+                    private(self.path(key, ".wav"), wav)
+                private(self.path(key, ".take.json"), row)
             self.update_pace()
             if self.learning.motion:
                 self.learning.changed.set()
@@ -463,6 +527,9 @@ class Studio:
                 review["repeat"] = {**previous["repeat"], **dictation.compare(reference, previous["repeat"]["text"])}
             row.update(dictation=review, wpm=rate(wav, reference))
             row["training"] = describe(wav, reference)
+            if "prosody" in row and previous.get("reference") != reference:
+                row["prosody"].pop("preferred", None)
+                row["prosody"].pop("tried", None)
             private(self.path(data.id, ".take.json"), row)
             self.update_pace()
             self.learning.invalidate(self.rows())
@@ -487,7 +554,10 @@ class Studio:
             if not row.get("training"):
                 raise DomainError("studio_no_reference", 422)
             row["excluded"] = not data.enabled
+            if not data.enabled and "prosody" in row:
+                row["prosody"].pop("preferred", None)
             private(self.path(data.id, ".take.json"), row)
+            self.update_cues(self.rows())
             self.learning.invalidate(self.rows())
             return self.status(owner=True)
 
@@ -547,6 +617,8 @@ class Studio:
             if row["mode"] == "face" or not data.transcript.strip():
                 raise DomainError("studio_check", 422)
             key, text = data.id, data.transcript.strip()
+            if data.practice and (not prosody.matching(row) or row["dictation"]["reference"] != text):
+                raise DomainError("studio_practice_check", 409)
             secret = self.path(key, ".grant.json")
             if secret.exists() and text != row["transcript"]:
                 raise DomainError("studio_already_tested", 409)
@@ -576,7 +648,10 @@ class Studio:
                         secret.unlink(missing_ok=True)
                     raise DomainError("studio_storage", 503) from None
                 self.update_pace()
-            audio = self.speech(TEST_TEXT[row["lang"]], row["lang"], self.profile(key))
+            phrase = row["script"] if data.practice else TEST_TEXT[row["lang"]]
+            audio = self.speech(phrase, row["lang"], self.profile(key))
+            if data.practice:
+                row["prosody"]["tried"] = True
             row["tested"] = True
             private(self.path(key, ".take.json"), row)
             return audio
@@ -687,6 +762,45 @@ def register_studio(app, owner, studio: Studio):
     def gestures(data: Adapt):
         return studio.learning.use_gestures(data.enabled)
 
+    @routes.post("/prosody/drill")
+    def drill(data: prosody.Drill):
+        return prosody.drill(data)
+
+    @routes.post("/prosody")
+    def create_example(data: prosody.Phrase):
+        studio.examples.validate(data.text)
+        grant = studio.voice._grant() if studio.voice.settings()["voice_profile"] == "own_voice" else None
+        if not grant:
+            raise DomainError("studio_own_voice", 409)
+        with studio.lock:
+            audio = studio.speech(data.text.strip(), data.lang, grant)
+            return studio.examples.add(data.text, data.lang, audio)
+
+    @routes.get("/prosody/{key}")
+    def example(key: str):
+        studio.examples.get(key)
+        return FileResponse(studio.examples.path(key, ".wav"), media_type="audio/wav")
+
+    @routes.delete("/prosody/{key}")
+    def forget_example(key: str):
+        with studio.lock:
+            studio.examples.remove(key, studio.rows())
+            return studio.status(owner=True)
+
+    @routes.get("/takes/{key}/recording")
+    def recording(key: str):
+        if not studio.get(key).get("prosody"):
+            raise DomainError("studio_missing", 404)
+        return FileResponse(studio.path(key, ".wav"), media_type="audio/wav")
+
+    @routes.put("/prosody/bounds")
+    def mark_word(data: prosody.Bounds):
+        return studio.mark(data)
+
+    @routes.put("/prosody/preference")
+    def preference(data: Include):
+        return studio.prefer(data)
+
     @routes.post("/guide")
     def guide(data: FollowUp):
         return studio.guide(data)
@@ -697,14 +811,18 @@ def register_studio(app, owner, studio: Studio):
 
     @routes.post("/takes")
     async def record(request: Request, mode: Mode, mood: Mood, lang: Language, topic: Topic | None = None,
-                     follow_up: bool = False):
+                     follow_up: bool = False, example: str | None = None, word: int | None = None):
+        try:
+            focus = prosody.Focus(example=example, word=word) if example is not None or word is not None else None
+        except ValidationError:
+            raise DomainError("invalid_fields", 422) from None
         buf = bytearray()
         async for part in request.stream():
             if len(buf) + len(part) > MAX_CAPTURE:
                 raise DomainError("recording_too_large", 413)
             buf.extend(part)
         question = unquote(request.headers.get("X-Interview-Prompt", ""))
-        return await run_in_threadpool(studio.capture, bytes(buf), mode, mood, lang, topic, question, follow_up)
+        return await run_in_threadpool(studio.capture, bytes(buf), mode, mood, lang, topic, question, follow_up, focus)
 
     @routes.post("/dorian")
     def propose(data: Proposal):

@@ -25,6 +25,7 @@ from .demo import style_demo
 from .demo_setup import DemoSetup
 from .errors import DomainError
 from .rehearsal import Guide
+from .prosody import Drill, drill
 from .studio import Studio, register_studio
 from .hoard_link.guard import install_guard
 from .hoard_link.tokens import read_or_create_token
@@ -383,6 +384,8 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
         return trials.undo(data.undo_token)
 
     tools = {
+        "hyde_prosody_guide": (Drill, drill, True,
+                              "Suggest three context and intonation exercises for one word. Does not read recordings."),
         "hyde_studio_status": (NoArguments, lambda _: studio.status(), True,
                                "Read rehearsal coverage, aggregate dictation errors, speech and motion training scores, "
                                "without recordings, vocabulary or transcripts."),

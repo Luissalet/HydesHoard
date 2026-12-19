@@ -1226,7 +1226,7 @@ try {
   applyAvatarSession(session.avatar);
   $("demo-credential-warning").hidden = !session.demo_credential_override_missing;
   state.sessionReady = true;
-  if (location.hash === "#studio") {
+  if (location.hash === "#studio" || location.hash === "#prosody") {
     refreshSwitch();
     $("nav-studio").click();
   }
