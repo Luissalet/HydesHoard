@@ -42,6 +42,7 @@ export function mountStudio(root, lang, api, sync) {
     studio_motion: t("Hace falta un ajuste de gestos válido. Actualiza la lista de tomas.","A valid motion model is required. Refresh your takes."),
     studio_compare: t("No se pudieron generar las dos vistas. Espera a que termine el avatar y vuelve a probar.","Could not render both views. Wait until the avatar is free and try again."),
     studio_check: t("Revisa el texto, el ruido y el nivel de la voz. Puedes repetir la toma.","Check the transcript, noise and voice level. You can try another take."),
+    studio_transcript_mismatch: t("Boltagon ha oído otra frase. Escucha la toma y guarda las palabras exactas antes de probar la voz.","Boltagon heard a different sentence. Listen to the take and save the exact words before testing the voice."),
     studio_incomplete: t("La prueba de voz se cortó. Prueba otra toma.","The voice test was cut short. Try another take."),
     voice_unavailable: t("Boltagon no ha podido generar la voz.","Boltagon could not generate speech."),
     device: t("Comprueba los permisos de cámara y micrófono y que tu navegador admita WebM.","Check camera and microphone access and WebM support."),

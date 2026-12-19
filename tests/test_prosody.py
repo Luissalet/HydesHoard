@@ -161,6 +161,52 @@ def test_opt_in_and_matching_word_only(tmp_path, event):
     assert not studio.voice.word_cues and not setup(tmp_path)[1].voice.word_cues
 
 
+def test_reviewed_reading_survives_the_same_recognition_error(tmp_path):
+    app, studio, log = setup(tmp_path)
+    client = connect(app)
+    example = studio.examples.add(LINE, "es", tone(), word=5, region=(1650, 2170))
+    text, cue = studio.examples.bind(prosody.Focus(example=example["id"], word=5), "es")
+    key, heard = "d"*32, LINE.replace("verde", "fuerte")
+    private(studio.path(key, ".take.json"), dict(id=key, mode="read", mood="calm", lang="es", seconds=4,
+            transcript=heard, heard=heard, script=text, prosody=cue, created="1", voice_score=42, tested=False))
+    private(studio.path(key, ".wav"), tone())
+    detail = {"code": "profile_transcript_mismatch",
+              "details": {"transcript": heard, "quality": {"level_above_floor_db": 34.0}}}
+    original = studio.voice.transport
+    created = []
+
+    def upstream(request):
+        if request.url.path.endswith("/takes/check"):
+            return httpx.Response(422, json={"detail": detail})
+        if request.url.path.endswith("/profiles/create"):
+            created.append(json.loads(request.content))
+            return httpx.Response(201, json={"grants": [GRANT], "undo_token": "private-token"})
+        return original.handle_request(request)
+
+    studio.voice.transport = httpx.MockTransport(upstream)
+    args = dict(id=key, own_voice=True, transcript=LINE)
+
+    def audition(**changes):
+        return client.post(API+"/audition", headers=OWNER, json={**args, **changes})
+
+    assert audition().status_code == 422
+    client.put(API+"/dictation", headers=OWNER, json=dict(id=key, reference=LINE)).raise_for_status()
+    assert audition(own_voice=False).status_code == 422
+    assert audition(transcript="Otra lectura").status_code == 422
+    detail["code"] = "profile_noise"
+    assert audition(practice=True).status_code == 422
+    detail["code"] = "profile_transcript_mismatch"
+    detail["details"]["transcript"] = "Otra lectura"
+    assert audition(practice=True).status_code == 422
+    detail["details"]["transcript"] = heard
+    assert not created and not log
+    assert audition(practice=True).raise_for_status().content == tone()
+    assert len(created) == 1 and created[0]["guided"] is False
+    assert created[0]["allowed_apps"] == ["hyde"] and created[0]["clips"][0]["transcript"] == LINE
+    assert studio.get(key)["heard"] == heard and studio.get(key)["prosody"]["tried"]
+    assert not studio.voice.word_cues
+
+
 def test_comparison_in_chrome(tmp_path):
     pw = pytest.importorskip("playwright.sync_api")
     app, studio, log = setup(tmp_path)

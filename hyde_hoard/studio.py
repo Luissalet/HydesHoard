@@ -428,8 +428,21 @@ class Studio:
                 raise DomainError("studio_dorian_check", 503) from None
             return self.status(owner=True)
 
-    def upstream(self, path, body):
+    def upstream(self, path, body, *, reviewed_hearing=None):
         response = self.voice._request("POST", "/api/voice/" + path, json=body, timeout=65)
+        if response.status_code == 422 and path == "profiles/takes/check":
+            try:
+                detail = response.json()["detail"]
+                if detail["code"] == "profile_transcript_mismatch":
+                    report = detail["details"]
+                    # The owner corrected this exact recognition. Profile creation
+                    # still validates audio quality, without repeating the same ASR veto.
+                    if (reviewed_hearing and report["transcript"] == reviewed_hearing
+                            and isinstance(report["quality"]["level_above_floor_db"], (float, int))):
+                        return {"quality": report["quality"], "reviewed": True}
+                    raise DomainError("studio_transcript_mismatch", 422)
+            except (ValueError, KeyError, TypeError):
+                raise DomainError("studio_check", 422) from None
         if not response.is_success:
             raise DomainError("studio_check" if response.status_code == 422 else "voice_unavailable", 422)
         try:
@@ -586,11 +599,16 @@ class Studio:
             return self.status(owner=True)
 
     def assess(self, row, wav, text):
+        reviewed = (row.get("training") and not row.get("excluded")
+                    and row.get("dictation", {}).get("reference") == text
+                    and row["training"].get("sha") == hashlib.sha256(wav).hexdigest())
         result = self.upstream("profiles/takes/check", {
-            "language": "es-ES" if row["lang"] == "es" else "en", "clip": clip_body(wav, text)})
+            "language": "es-ES" if row["lang"] == "es" else "en", "clip": clip_body(wav, text)},
+            reviewed_hearing=row.get("heard") if reviewed else None)
         quality = result["quality"]
         row.update(voice_score=round(quality["level_above_floor_db"], 1), transcript=text, wpm=rate(wav, text))
         row.pop("issue", None)
+        return not result.get("reviewed", False)
 
     def speech(self, text: str, lang: str, grant: VoiceGrant | None = None):
         body = {"text": text, "lang": "es-ES" if lang == "es" else "en", "wait": True}
@@ -633,11 +651,11 @@ class Studio:
                     row.setdefault("heard", "")
                 elif row["transcript"]:
                     row.setdefault("heard", row["transcript"])
-                self.assess(row, wav, text)
+                guided = self.assess(row, wav, text)
                 saved = self.upstream("profiles/create", {
                     "language": "es-ES" if row["lang"] == "es" else "en",
                     "name": "Hyde " + row["mood"] + " " + key[:8],
-                    "clips": [clip_body(wav, text)], "guided": True, "allowed_apps": ["hyde"],
+                    "clips": [clip_body(wav, text)], "guided": guided, "allowed_apps": ["hyde"],
                     "consent": {"source": "own_voice", "who": "Voice owner", "confirmed": True,
                                 "purpose": "private voice rehearsal and playback in Hyde"},
                 })
