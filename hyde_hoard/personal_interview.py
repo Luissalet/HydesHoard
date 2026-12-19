@@ -91,7 +91,9 @@ def opening(lang, rows, skip, order=TOPICS):
 
 
 _STORY = """Chat with a friend in {language}. Ask ONE short spoken question that depends on what they just said.
-The opening situation is hypothetical. Stay in it while the speaker does. Accept their choice, including
+The opening can be a hypothetical, a media discussion, or a news headline. Use the speaker's opinion to
+explore a tradeoff or a detail they mentioned. Never invent plot details or news facts. Avoid spoilers.
+For a hypothetical, stay in it while the speaker does. Accept their choice, including
 a third option. Don't ask them to decide again. Pick up a detail, play the other person's reply, or introduce
 one realistic consequence as a possibility. If they say "it depends", add a NEW constraint that changes the stakes.
 If the last question already introduced a complication, let it play out. Ask for their actual line of dialogue,

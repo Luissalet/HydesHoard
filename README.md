@@ -27,6 +27,10 @@ Review the recording alongside the transcript under **My takes**. The last butto
 
 Open **Dorian interview** from Studio or visit `/#interview`. The guide uses coverage from the local personal archive and recent takes to suggest a situation or a choice. Reply in your own words, take a third option or tell a real story. The Hub model receives the opening situation, the last question and your reply as text to follow the thread. Select **Another situation** before recording, while listening or during the countdown to change subjects without closing the camera. Offline prompts are available when Dorian is closed. Under **My takes**, review the card text and topic, confirm these are your words and click **Propose to Dorian**. Start Dorian from the Hub if needed. The personal archive receives a private card for review containing your checked answer, topic and source reference. The question, video and audio stay in Hyde. Deleting a take leaves its card in Dorian. Chat still uses the demo persona.
 
+In an interview, **Topic** mixes situations, watched films, shows with watched episodes, finished books and [El País](https://elpais.com/info/rss/) headlines from the past 48 hours. Pick one category to stay on it. **Another question** changes the prompt. News shows the date and source link before recording. An unavailable source falls back to a situation.
+
+Sources are optional. Set up `interview-sources.json` in Hyde's private data directory with a boolean `news` and optional `watch` and `book` entries. Each entry contains a project reference in `project` and a profile UUID in `owner`. The local Supabase CLI must be signed in with query access to those projects. Hyde requests only titles for the configured profile and keeps them in memory for up to six hours. News refreshes on demand after fifteen minutes. The private UI asks the Hub model for a question about the headline.
+
 On Windows, `HYDE_AVATAR_CPU_LIMIT` restricts the GPU avatar worker to the specified number of available logical processors and lowers its priority. With this setting, startup allows up to six minutes.
 
 ### Fine-tune intonation

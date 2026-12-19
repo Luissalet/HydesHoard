@@ -6,6 +6,7 @@ from typing import Literal, get_args
 from pydantic import Field
 
 from .errors import DomainError
+from .interview_sources import Interest
 from .models import Language, StrictModel
 from .personal_interview import continue_story, opening
 
@@ -22,6 +23,7 @@ class Guide(StrictModel):
 
 
 class FollowUp(Guide):
+    interest: Interest = "mix"
     previous: str | None = Field(default=None, pattern="^[a-f0-9]{32}$")
     scene: str | None = Field(default=None, max_length=260)
 

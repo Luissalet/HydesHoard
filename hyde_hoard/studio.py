@@ -27,6 +27,7 @@ from pydantic import Field, ValidationError
 from .avatar_engine import AvatarEngine
 from . import dictation, motion_preview, prosody
 from .errors import DomainError
+from .interview_sources import InterviewSources
 from .learning import Learning, describe
 from .hoard_link.atomic import read_json, write_bytes_atomic
 from .models import StrictModel, Language
@@ -217,6 +218,7 @@ class Studio:
         self.examples = prosody.Examples(self.root)
         self.voice, self.model = voice, model
         self.interview = PersonalInterview()
+        self.interests = InterviewSources(data_dir)
         self.engine = engine if isinstance(engine, AvatarEngine) and engine.primary != "numbered" else None
         self.original = self.engine.reference if self.engine else None
         self.lock = RLock()
@@ -373,6 +375,7 @@ class Studio:
                     row["prosody"]["eligible"] = prosody.matching(row)
             result.update(takes=rows, active=self.active(), test_text=TEST_TEXT)
         result["prosody"] = prosody.summarize(rows)
+        result["interview_sources"] = self.interests.configured()
         result.update(dictation=dictation.summary(rows), vocabulary=self.voice.use_vocabulary,
                       learning=self.learning.status(rows))
         return result
@@ -392,6 +395,9 @@ class Studio:
         result = suggest(request, rows, self.model, last)
         if request.mode == "profile" and isinstance(request, FollowUp) and not result["follow_up"]:
             result.update(self.interview.question(request.lang, rows, request.skip))
+            extra = self.interests.question(request.interest, request.lang, rows, request.skip, self.model)
+            if extra:
+                result.update(extra)
         if request.mode == "profile":
             result["mood"] = "neutral"
         return result

@@ -120,6 +120,10 @@ mcp-token
 !/hyde_hoard/static/icon-192.png
 !/hyde_hoard/static/icon-512.png
 
+# Owner-only interview configuration and CLI state
+interview-sources.json
+supabase/.temp/
+
 # Bundles of exported material
 *.[zZ][iI][pP]
 *.7[zZ]

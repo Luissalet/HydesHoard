@@ -50,6 +50,8 @@ export function mountStudio(root, lang, api, sync) {
   const $ = id => root.querySelector("#st-" + id);
   const options = obj => Object.entries(obj).map(([v, s]) => `<option value="${v}">${s}</option>`).join("");
   const sections = {takes:t("Mis tomas","My takes"), learn:t("Aprendizaje","Learning")};
+  const interests = {mix:t("Variado","Mixed"),situation:t("Situaciones","Situations"),movie:t("Películas","Movies"),
+    show:t("Series","Series"),book:t("Libros","Books"),news:t("Actualidad","News")};
   root.innerHTML = `
     <nav class="st-rail" aria-label="${t("Estudio","Studio")}">
       <div class="st-sessions">
@@ -72,6 +74,7 @@ export function mountStudio(root, lang, api, sync) {
         <h1 id="studio-title"></h1>
         <div id="st-sessionTools">
           <label>${t("Emoción","Emotion")}<select id="st-mood"><option value="">${t("Alternar","Rotate")}</option>${options(moods)}</select></label>
+          <label hidden>${t("Tema","Topic")}<select id="st-interest">${options(interests)}</select></label>
         </div>
         <span class="muted" id="st-total" hidden></span>
       </div>
@@ -86,6 +89,7 @@ export function mountStudio(root, lang, api, sync) {
           <div class="st-script">
             <div class="st-prompt" aria-live="polite">
               <strong id="st-role"></strong><p id="st-text"></p>
+              <p id="st-source" hidden><a target="_blank" rel="noopener noreferrer"></a></p>
               <button type="button" id="st-skip">${icon("skip")}<span id="st-skipText"></span></button>
             </div>
             <div id="st-exercise" hidden></div>
@@ -235,7 +239,7 @@ export function mountStudio(root, lang, api, sync) {
         </div>
       </section>
     </div>`;
-  let current, scene, library, selected, recorder, stream, context, speech, meter, timer, audioURL;
+  let current, scene, source, library, selected, recorder, stream, context, speech, meter, timer, audioURL;
   let closed = false, epoch = 0, skip = 0, turn = 0, phase = "off", busy = false;
   const active = token => !closed && token === epoch;
   const message = err => errors[err.message] || t("No se pudo completar la operación. Vuelve a intentarlo.","Could not complete the operation. Please try again.");
@@ -300,7 +304,10 @@ export function mountStudio(root, lang, api, sync) {
     $("stop").textContent = recording ? t("Descartar y salir","Discard and leave") : t("Salir","Leave");
     const interview = $("mode").value==="profile";
     const canSkip = off || ready || (interview && (next==="guide" || next==="count") && !!current);
-    $("skipText").textContent=interview ? t("Otra situación","Another situation") : t("Otra propuesta","Another prompt");
+    const mixed=library?.interview_sources?.length && $("interest").value!=="situation";
+    $("skipText").textContent=interview ? (mixed ? t("Otra pregunta","Another question") : t("Otra situación","Another situation")) : t("Otra propuesta","Another prompt");
+    $("interest").disabled=!(off || ready) || busy;
+    $("source").hidden=!interview || !source?.link || !(off || ready);
     $("skip").hidden = !canSkip || $("mode").value==="prosody";
     const locked=!off || busy || !library;
     for (const button of sessions) button.disabled=locked;
@@ -338,8 +345,8 @@ export function mountStudio(root, lang, api, sync) {
         "New videos are included in local gesture training. You can exclude them in My takes. ") : "") +
       (mode === "face" ? t("Solo vídeo, sin micrófono.","Video only, no microphone.") :
       t("Cada turno termina al hacer una pausa o a los 24 s. ","Video and voice until a pause or 24 seconds. ") +
-      (mode === "profile" ? t("El modelo del Hub recibe la situación inicial, la última pregunta y tu respuesta en texto. ",
-        "The Hub model receives the opening situation, the last question and your reply as text. ") :
+      (mode === "profile" ? t("El modelo del Hub recibe el tema inicial, la última pregunta y tu respuesta en texto. ",
+        "The Hub model receives the opening topic, the last question and your reply as text. ") :
       mode === "call" ? t("El modelo del Hub recibe el texto de tu última respuesta para repreguntar. ",
         "The Hub model receives your last answer as text for a follow-up. ") : "") +
       (mode === "profile" ? t("Tú eliges qué respuestas proponer a tu archivo personal en Mis tomas.",
@@ -349,6 +356,11 @@ export function mountStudio(root, lang, api, sync) {
     const mode = $("mode").value;
     privacy();
     $("start").disabled = true;
+    if (mode==="profile" && !previous) {
+      $("role").textContent=t("Preparando la pregunta…","Preparing a question…");
+      $("text").textContent="";
+      $("source").hidden=true;
+    }
     const exercise=pitch.prompt();
     if (mode==="prosody") {
       current=exercise;
@@ -357,13 +369,27 @@ export function mountStudio(root, lang, api, sync) {
       return;
     }
     const prompt = await api(url+"/guide","POST",{mode, mood:$("mood").value || null, skip, lang, previous,
+      interest:mode==="profile" ? $("interest").value : "mix",
       scene:mode==="profile" && previous ? scene : null});
     if (!active(token)) return;
-    if (!prompt.follow_up) scene=mode==="profile" ? prompt.text : null;
+    if (!prompt.follow_up) {
+      scene=mode==="profile" ? prompt.text : null;
+      source=mode==="profile" && prompt.source ? prompt : null;
+    }
     current = prompt;
     $("role").textContent = mode === "profile"
       ? (current.follow_up ? t("Tu turno","Your turn") : t("¿Qué harías tú?","What would you do?"))
       : moods[current.mood] + " · " + role[mode];
+    if (source) {
+      $("role").textContent=interests[source.source];
+      if (source.link) {
+        $("role").textContent+=" · El País · "+source.date;
+        const link=$("source").querySelector("a");
+        link.textContent=t("Leer en El País","Read in El País");
+        link.href=source.link;
+      }
+    }
+    if (prompt.unavailable) $("role").textContent=interests[prompt.unavailable]+t(" sin datos · Situación alternativa"," unavailable · Alternative situation");
     if (mode === "profile" && current.connected === false) $("role").textContent += t(" · Dorian sin conexión"," · Dorian offline");
     $("text").textContent = current.text;
     if (phase === "off" || phase === "ready") renderPhase(phase);
@@ -373,6 +399,7 @@ export function mountStudio(root, lang, api, sync) {
     if (changeMode) {
       $("auto").checked = ["call","profile"].includes($("mode").value);
       $("mood").parentElement.hidden = $("mode").value === "profile";
+      $("interest").parentElement.hidden = $("mode").value !== "profile" || !library?.interview_sources?.length;
     }
     const token = ++epoch;
     current = null;
@@ -818,6 +845,7 @@ export function mountStudio(root, lang, api, sync) {
     resetGuide(true);
   }
   $("mode").onchange=changeSession;
+  $("interest").onchange=()=>{ skip=0; resetGuide(false); };
   $("mood").onchange = () => { skip=0; resetGuide(false); };
   $("stop").onclick = stop;
   $("finish").onclick = () => {
@@ -919,6 +947,9 @@ export function mountStudio(root, lang, api, sync) {
   privacy();
   refresh().then(()=>{
     if (closed) return;
+    for (const option of $("interest").options) {
+      option.hidden=!(["mix","situation"].includes(option.value) || library.interview_sources?.includes(option.value));
+    }
     if (location.hash==="#prosody") $("tune").click();
     else if (location.hash==="#interview") $("session-profile").click();
     else resetGuide(false);
