@@ -388,8 +388,6 @@ class Studio:
         last = self.get(previous) if previous and request.mode in ("call", "profile") else None
         if last and (last["mode"] != request.mode or last["lang"] != request.lang):
             last = None
-        if request.mode == "profile" and last and last.get("follow_up"):
-            last = None  # One follow-up before moving on to a different topic.
         rows = self.rows()
         result = suggest(request, rows, self.model, last)
         if request.mode == "profile" and isinstance(request, FollowUp) and not result["follow_up"]:

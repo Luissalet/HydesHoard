@@ -7,7 +7,7 @@ from pydantic import Field
 
 from .errors import DomainError
 from .models import Language, StrictModel
-from .personal_interview import PROMPTS, TOPICS
+from .personal_interview import continue_story, opening
 
 Mood = Literal["neutral", "joy", "surprise", "concern", "anger", "calm"]
 Mode = Literal["call", "read", "dialogue", "face", "profile"]
@@ -208,12 +208,15 @@ def suggest(guide: Guide, takes: list[dict], model=None, previous=None) -> dict:
         text = SCENES[lang][(index + variant) % len(MOODS)][0]
     result = {"mode": mode, "lang": lang, "mood": mood, "text": text, "follow_up": False}
     if mode == "profile":
-        position = (len(rows) + guide.skip) % len(TOPICS)
-        result.update(topic=TOPICS[position], text=PROMPTS[lang][position])
-    if mode in ("call", "profile") and model and previous and previous["transcript"]:
+        q = continue_story(model, previous, lang) if previous and not guide.skip else None
+        if q:
+            result.update(topic=previous["topic"], text=q, follow_up=True)
+        else:
+            result.update(opening(lang, rows, guide.skip))
+        return result
+    if mode == "call" and model and previous and previous["transcript"]:
         language = "Spanish (Spain)" if lang == "es" else "English"
-        purpose = ("explore one specific experience, preference or reason in their own words, without roleplay"
-                   if mode == "profile" else f"invite a {mood} response")
+        purpose = f"invite a {mood} response"
         try:
             draft = model.draft([
                 {"role": "system", "content": (
@@ -226,8 +229,6 @@ def suggest(guide: Guide, takes: list[dict], model=None, previous=None) -> dict:
             q = draft.get("question")
             if isinstance(q, str) and 3 <= len(q.strip()) <= 220:
                 result.update(text=q.strip(), follow_up=True)
-                if mode == "profile":
-                    result["topic"] = previous["topic"]
         except DomainError:
             pass
     return result

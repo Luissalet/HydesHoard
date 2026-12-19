@@ -86,7 +86,7 @@ export function mountStudio(root, lang, api, sync) {
           <div class="st-script">
             <div class="st-prompt" aria-live="polite">
               <strong id="st-role"></strong><p id="st-text"></p>
-              <button type="button" id="st-skip">${icon("skip")}${t("Otra propuesta","Another prompt")}</button>
+              <button type="button" id="st-skip">${icon("skip")}<span id="st-skipText"></span></button>
             </div>
             <div id="st-exercise" hidden></div>
           </div>
@@ -298,13 +298,17 @@ export function mountStudio(root, lang, api, sync) {
     $("finish").classList.toggle("primary",$("start").hidden);
     $("auto").disabled = $("say").disabled = !(off || ready) || busy;
     $("stop").textContent = recording ? t("Descartar y salir","Discard and leave") : t("Salir","Leave");
-    $("skip").hidden = !(off || ready) || $("mode").value==="prosody";
+    const interview = $("mode").value==="profile";
+    const canSkip = off || ready || (interview && (next==="guide" || next==="count") && !!current);
+    $("skipText").textContent=interview ? t("Otra historia","Another story") : t("Otra propuesta","Another prompt");
+    $("skip").hidden = !canSkip || $("mode").value==="prosody";
     const locked=!off || busy || !library;
     for (const button of sessions) button.disabled=locked;
     $("mode").disabled=$("takesNav").disabled=$("trainingNav").disabled=locked;
     root.setAttribute("aria-busy",String(busy));
     $("exercise").inert = !off || busy;
-    $("mood").disabled = $("skip").disabled = !(off || ready);
+    $("mood").disabled = !(off || ready);
+    $("skip").disabled = !canSkip;
     $("review").inert = $("shelf").inert = !off || busy;
     $("vocab").disabled = $("pace").disabled = !off || busy;
     $("resetVoice").disabled = $("resetImage").disabled = !off || busy;
@@ -334,7 +338,9 @@ export function mountStudio(root, lang, api, sync) {
         "New videos are included in local gesture training. You can exclude them in My takes. ") : "") +
       (mode === "face" ? t("Solo vídeo, sin micrófono.","Video only, no microphone.") :
       t("Cada turno termina al hacer una pausa o a los 24 s. ","Video and voice until a pause or 24 seconds. ") +
-      (["call","profile"].includes(mode) ? t("El modelo del Hub recibe el texto de tu última respuesta para repreguntar. ",
+      (mode === "profile" ? t("El modelo del Hub recibe la última pregunta y tu respuesta en texto para seguir la historia. ",
+        "The Hub model receives the last question and answer as text to continue the story. ") :
+      mode === "call" ? t("El modelo del Hub recibe el texto de tu última respuesta para repreguntar. ",
         "The Hub model receives your last answer as text for a follow-up. ") : "") +
       (mode === "profile" ? t("Tú eliges qué respuestas proponer a tu archivo personal en Mis tomas.",
         "Choose answers to propose to your personal archive in My takes.") : ""));
@@ -353,7 +359,9 @@ export function mountStudio(root, lang, api, sync) {
     const prompt = await api(url+"/guide","POST",{mode, mood:$("mood").value || null, skip, lang, previous});
     if (!active(token)) return;
     current = prompt;
-    $("role").textContent = (mode === "profile" ? topics[current.topic] : moods[current.mood]) + " · " + role[mode];
+    $("role").textContent = mode === "profile"
+      ? (current.follow_up ? t("Sigue la historia","Keep going") : t("Anécdotas y diálogos","Stories and dialogue"))
+      : moods[current.mood] + " · " + role[mode];
     if (mode === "profile" && current.connected === false) $("role").textContent += t(" · Dorian sin conexión"," · Dorian offline");
     $("text").textContent = current.text;
     if (phase === "off" || phase === "ready") renderPhase(phase);
@@ -426,7 +434,7 @@ export function mountStudio(root, lang, api, sync) {
       speech.buffer = audio;
       speech.connect(context.destination);
       await new Promise(resolve => { speech.onended = resolve; speech.start(); });
-      speech = null;
+      if (active(token)) speech = null;
     } catch {
       if (active(token)) inform(t("Guía sin audio. Sigue el texto en pantalla.","Guide audio unavailable. Follow the text on screen."));
     }
@@ -455,11 +463,18 @@ export function mountStudio(root, lang, api, sync) {
       if (!silent) finishOnPause(context,rec,1800);
     });
   }
-  async function run() {
+  async function run(newStory=false) {
     const token = ++epoch;
-    turn = 0;
+    if (!newStory) turn = 0;
     inform();
     try {
+      if (newStory) {
+        speech?.stop();
+        speech=null;
+        current=null;
+        renderPhase("guide",t("Buscando otra historia…","Finding another story…"));
+        await guide(token);
+      }
       while (active(token)) {
         renderPhase("guide",t("Guía · escucha antes de responder","Guide · listen before replying"));
         await ask(token);
@@ -498,6 +513,7 @@ export function mountStudio(root, lang, api, sync) {
           view("takes");
           return;
         }
+        if (row.mode==="profile") current=null;
         renderPhase("guide",t("Toma guardada. Preparando el siguiente turno…","Take saved. Preparing the next turn…"));
         await guide(token,["call","profile"].includes(row.mode) ? row.id : null);
       }
@@ -806,7 +822,11 @@ export function mountStudio(root, lang, api, sync) {
     $("auto").checked=false;
     if (recorder?.state==="recording") recorder.stop();
   };
-  $("skip").onclick = () => { skip++; resetGuide(false); };
+  $("skip").onclick = () => {
+    skip++;
+    if (phase==="guide" || phase==="count") void run(true);
+    else resetGuide(false);
+  };
   $("own").onchange = () => { $("audition").disabled = !$("own").checked; };
   $("boost").onclick = () => operation(async()=>{
     const result = await api(url+"/dictation/quiet","POST",{id:selected.id});
@@ -898,6 +918,7 @@ export function mountStudio(root, lang, api, sync) {
   refresh().then(()=>{
     if (closed) return;
     if (location.hash==="#prosody") $("tune").click();
+    else if (location.hash==="#interview") $("session-profile").click();
     else resetGuide(false);
   }).catch(err=>{ if (!closed) inform(message(err),true); });
   return {stop,close() {

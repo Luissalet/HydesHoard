@@ -29,6 +29,12 @@ GRANT = {"app_id": "hyde", "profile_id": "e" * 32, "key": "x" * 43}
 
 class Interview:
     def draft(self, messages, schema, **options):
+        if messages[-1]["content"].startswith("{"):
+            exchange = json.loads(messages[-1]["content"])
+            assert exchange["answer"] == "The telescope."
+            if exchange["question"] == "Who spotted the telescope?":
+                return {"question": "What did they say when they saw it?"}
+            return {"question": "Who spotted the telescope?"}
         assert messages[-1]["content"] == "The telescope."
         return {"question": "Which planet did you see?"}
 
@@ -269,6 +275,35 @@ def test_rehearsal_private_voice_rollback_and_persistence(tmp_path, clip):
     assert not list((tmp_path / "studio").glob(key+"*"))
 
 
+def test_story_openings_and_private_context(tmp_path):
+    app = make_app(tmp_path)
+    client = connect(app)
+    url = "/api/studio/guide"
+    args = {"mode": "profile", "lang": "es"}
+    prompts = [client.post(url, headers=OWNER, json={**args, "skip": n}).raise_for_status().json()["text"]
+               for n in range(21)]
+    assert len(set(prompts)) == 21 and all("¿" in q for q in prompts)
+    assert "What changed your mind?" not in prompts
+    result = client.post("/api/agent/call", headers=AGENT, json={
+        "name": "hyde_studio_guide", "arguments": args}).raise_for_status().json()
+    assert result["text"] in prompts and "connected" not in result
+
+    class Story:
+        def draft(self, messages, schema, **options):
+            assert json.loads(messages[-1]["content"]) == {"question": prompts[0], "answer": "Se cayó el cartel."}
+            return {"question": "¿Cómo te sentiste cuando cayó el cartel?"}
+
+    studio = app.state.studio
+    studio.model = Story()
+    key = "a"*32
+    studio_module.private(studio.path(key, ".take.json"), dict(id=key, mode="profile", topic="criterion",
+        lang="es", question=prompts[0], mood="neutral", transcript="Se cayó el papel.",
+        dictation={"reference": "Se cayó el cartel."}, created="1", follow_up=True))
+    result = client.post(url, headers=OWNER, json={**args, "previous": key}).raise_for_status().json()
+    assert not result["follow_up"] and result["text"] in prompts[1:]
+    assert client.post(url, headers=AGENT, json={**args, "previous": key}).status_code == 401
+
+
 def test_dorian_owner_interview(tmp_path, clip):
     pending = []
 
@@ -292,7 +327,10 @@ def test_dorian_owner_interview(tmp_path, clip):
     second = client.post(path+"&follow_up=true", headers={**OWNER, "X-Interview-Prompt": follow["text"]},
                          content=clip).raise_for_status().json()
     next_q = client.post("/api/studio/guide", headers=OWNER, json={**start, "previous": second["id"]}).json()
-    assert next_q["topic"] != "criterion" and not next_q["follow_up"]
+    assert next_q["topic"] == "criterion" and next_q["follow_up"]
+    assert next_q["text"] != follow["text"]
+    different = client.post("/api/studio/guide", headers=OWNER, json={**start, "previous": second["id"], "skip": 1})
+    assert different.json()["topic"] != "criterion" and not different.json()["follow_up"]
     body = {"id": row["id"], "topic": "memory", "text": "My words only."}
     endpoint = "/api/studio/dorian"
     assert client.post(endpoint, headers=OWNER, json=body).status_code == 422
@@ -428,8 +466,22 @@ def test_camera_call_in_browser(tmp_path):
             page = browser.new_page(locale="es-ES")
             errors = []
             page.on("pageerror", lambda exc: errors.append(str(exc)))
-            page.goto(BASE)
-            page.click("#nav-studio")
+            page.goto(BASE+"/#interview")
+            page.wait_for_function("document.querySelector('#st-mode')?.value==='profile' && !document.querySelector('#st-start').disabled")
+            assert page.is_checked("#st-auto") and page.is_checked("#st-say")
+            assert page.inner_text("#st-skip") == "Otra historia"
+            assert page.evaluate("!document.querySelector('#st-video').srcObject")
+            first_question = page.inner_text("#st-text")
+            page.uncheck("#st-say")
+            page.click("#st-start")
+            page.wait_for_function("document.querySelector('#st-startLabel').textContent==='Empezar a grabar'")
+            page.click("#st-start")
+            page.wait_for_selector("#studio[data-phase=count]")
+            page.click("#st-skip")
+            page.wait_for_function("q => document.querySelector('#st-text').textContent !== q", arg=first_question)
+            page.wait_for_selector("#st-badge.st-live")
+            page.click("#st-stop")
+            assert page.inner_text("#st-count") in ("", "0")
             page.click("#st-tune")
             assert page.locator("#st-phrase").is_visible()
             assert page.locator("#st-start").is_disabled()
@@ -505,7 +557,7 @@ def test_camera_call_in_browser(tmp_path):
             page.wait_for_selector("#st-repeat:not(:empty)")
             assert "The telescope." in page.inner_text("#st-repeat")
             page.click("#st-session-profile")
-            page.wait_for_function("document.querySelector('#st-text').textContent === 'What changed your mind?'")
+            page.wait_for_function("q => document.querySelector('#st-text').textContent === q", arg=first_question)
             page.uncheck("#st-auto")
             page.click("#st-start")
             page.wait_for_function("document.querySelector('#st-start').textContent === 'Empezar a grabar'")
