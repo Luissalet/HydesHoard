@@ -213,7 +213,7 @@ def test_work_preference_stays_a_cited_memory(rig):
     client, dorian, model, _ = rig
     enable(client)
     work, _ = _documented_preferences(dorian)
-    model.classify_behavior = lambda _: {"memory_request": "present", "relevant_extracts": [1], "task_request": True}
+    model.classify_behavior = lambda _: {"memory_request": "present", "relevant_extracts": [1], "task_request": False}
     result = turn(client, "¿Cómo prefieres trabajar?").raise_for_status().json()
     assert [item["quote"] for item in result["evidence"]] == [work]
     assert result["kind"] == "memory" and not model.calls
@@ -242,7 +242,7 @@ def test_task_classifier_takes_priority_over_a_topical_excerpt(rig):
     client, dorian, model, _ = rig
     enable(client)
     _documented_preferences(dorian)
-    model.classify_behavior = lambda _: {"memory_request": "present", "relevant_extracts": [1], "task_request": True}
+    model.classify_behavior = lambda _: {"memory_request": "absent", "relevant_extracts": [1], "task_request": True}
     model.behavior = lambda _: {"kind": "answer", "text": "Elige una prioridad por cada día de la semana."}
     result = turn(client, "Redacta una pauta para repartir las tareas de la semana.").raise_for_status().json()
     assert result["kind"] == "answer" and not result["evidence"] and len(model.reviews) == 1
@@ -654,15 +654,275 @@ def test_practical_advice_in_english_does_not_search_memories(rig):
     enable(client)
     items = ["Repeat the name aloud when you meet: Nice to meet you, Sam.",
              "Write the name beside a meeting note. Example: Sam, design team."]
-    model.classify_behavior = lambda _: {"memory_request": "present"}
+    model.classify_behavior = lambda _: {"memory_request": "absent", "task_request": True}
     model.behavior = lambda _: {"kind": "answer", "items": items}
 
     result = turn(client, ADVICE_REQUEST, lang="en").raise_for_status().json()
 
     assert result["kind"] == "answer" and result["text"] == f"1. {items[0]}\n2. {items[1]}"
     assert len(model.calls) == 1 and model.calls[0]["lang"] == "en"
-    assert not model.classifications and not result["evidence"]
+    assert model.classifications == [{"request": ADVICE_REQUEST}] and not result["evidence"]
     assert not any(tool == "recall_persona_memory" for tool, _, _ in dorian.calls)
+
+
+@pytest.mark.parametrize(("lang", "message", "sample"), [
+    ("es", "Conjuga «vivir» en primera persona del pretérito.", "Primera persona: «Viví»."),
+    ("en", "Could you conjugate ‘to be’ in the first person past tense?", "First person: “I was”."),
+    ("es", "Traduce al inglés: «Recuerdo el parque».", "En inglés: “I remember the park”."),
+    ("en", "Proofread the sentence: “I went to school yestarday.”", "Corrected: “I went to school yesterday”."),
+    ("es", "Corrige la frase: «Estuve en el parque ayerr».", "Frase corregida: «Estuve ayer en el parque»."),
+    ("en", "Define the expression ‘I used to’.", "“I used to” expresses a past habit."),
+    ("en", "Translate “Recuerdo el parque” into English.", "The translation is 'I remember the park'."),
+    ("es", "Corrige «Recuerdo que llegue temprano».", "La frase corregida es 'Recuerdo que llegué temprano'."),
+    ("en", "Translate 'I only ask for what you remember' into Spanish.",
+     "La traducción es «Solo pido lo que recuerdas»."),
+    ("en", "Proofread ‘I rember what I couldn't see’.", "Corrected: ‘I remember what I couldn’t see’."),
+    ("en", "Proofread 'I rember what I couldn't see'.", "Corrected: 'I remember what I couldn't see'."),
+])
+def test_language_task_keeps_first_person_examples(rig, lang, message, sample):
+    client, dorian, model, _ = rig
+    enable(client)
+    model.classify_behavior = lambda _: {"memory_request": "present"}
+    model.behavior = lambda _: {"kind": "answer", "text": sample}
+
+    answer = turn(client, message, lang=lang).raise_for_status().json()
+
+    assert answer["kind"] == "answer" and answer["text"] == sample
+    assert not answer["evidence"] and not model.classifications
+    assert not any(tool == "recall_persona_memory" for tool, _, _ in dorian.calls)
+    assert len(model.reviews) == 1
+
+
+@pytest.mark.parametrize(("lang", "message", "item"), [
+    ("es", "Dame un consejo para hablar con una compañera que interrumpe mis intervenciones. "
+           "Incluye una frase que pueda decirle en privado.",
+     "Habla con ella en privado y propón respetar los turnos. Puedes decirle: «Cuando empiezo una idea "
+     "y la retomas antes de que termine, pierdo el hilo; ¿te parece si me dejas acabar?»."),
+    ("en", "Give me one tip for talking to a colleague who interrupts me. Include a sentence I can say in private.",
+     "Speak with them in private. You can say: “I was halfway through my point. Could I finish it first?”."),
+])
+def test_advice_with_a_requested_example_keeps_it_in_the_item(rig, monkeypatch, lang, message, item):
+    client, dorian, model, conversation = rig
+    enable(client)
+    model.behavior = lambda _: {"kind": "answer", "items": [item]}
+    model_call = model.draft
+
+    def distinguish_example(messages, schema, **options):
+        if "autobiography" in schema["properties"]:
+            # Reproduce the historical false positive unless the review instructions distinguish examples.
+            has_example_rule = "first-person wording in a clearly presented example" in messages[0]["content"]
+            model.review_behavior = lambda _: release_check(autobiography="absent" if has_example_rule else "present")
+        return model_call(messages, schema, **options)
+
+    monkeypatch.setattr(model, "draft", distinguish_example)
+    answer = turn(client, message, lang=lang).raise_for_status().json()
+
+    assert answer["text"] == f"1. {item}" and not answer["evidence"]
+    assert len(model.calls) == len(model.reviews) == 1 and not _release_discards(conversation)
+    assert not any(tool == "recall_persona_memory" for tool, _, _ in dorian.calls)
+
+
+@pytest.mark.parametrize(("lang", "message", "memory_query"), [
+    ("es", "¿Recuerdas cómo aprendiste a conjugar los verbos?", None),
+    ("en", "Do you remember how you learned to translate?", None),
+    ("es", "Traduce lo que recuerdas de aquella excursión.", None),
+    ("es", "Traduce lo que recuerdes de aquella excursión.", None),
+    ("en", "Translate what you remember from your first trip.", None),
+    ("en", "Translate one of your earliest childhood memories into English.", None),
+    ("es", "Conjuga el verbo «ir».", "canal"),
+    ("en", "Translate this sentence.", "canal"),
+])
+def test_language_words_do_not_override_genuine_recall(rig, lang, message, memory_query):
+    client, dorian, model, _ = rig
+    enable(client)
+    model.classify_behavior = lambda _: {"memory_request": "present"}
+    options = {"memory_query": memory_query} if memory_query else {}
+
+    answer = turn(client, message, lang=lang, **options).raise_for_status().json()
+
+    assert answer["kind"] == "memory" and not model.calls
+    assert any(tool == "recall_persona_memory" for tool, _, _ in dorian.calls)
+    if memory_query:
+        assert answer["evidence"][0]["claim_id"] == "demo-canal-1"
+
+
+@pytest.mark.parametrize(("lang", "message", "draft"), [
+    ("es", "Traduce «Hola» al inglés.", "Esta anécdota es mía: «Viví en el faro tres años»."),
+    ("en", "Translate “Hola” into English.", "Here is a memory of mine: “I lived in the lighthouse for three years”."),
+])
+def test_language_task_still_rejects_autobiography_presented_as_a_quotation(rig, lang, message, draft):
+    client, _, model, conversation = rig
+    enable(client)
+    model.behavior = lambda _: {"kind": "answer", "text": draft}
+    model.review_behavior = lambda _: release_check(autobiography="present")
+
+    answer = turn(client, message, lang=lang).raise_for_status().json()
+
+    assert answer["text"] == COPY[lang]["incomplete_task"] and not answer["evidence"]
+    assert draft not in str(client.get("/api/audit").json())
+    assert [(code, rule) for _, _, code, rule, _ in _release_discards(conversation)] == [
+        ("memory_redirect", "autobiography"), ("memory_redirect", "autobiography"),
+    ]
+
+
+def test_language_task_does_not_treat_contraction_apostrophes_as_quotation_marks(rig):
+    client, _, model, _ = rig
+    enable(client)
+    draft = "Here's what happened: I lived by the canal, and that's true."
+    model.behavior = lambda _: {"kind": "answer", "text": draft}
+
+    answer = turn(client, "Translate “Hola” into English.", lang="en").raise_for_status().json()
+
+    assert answer["text"] == COPY["en"]["incomplete_task"]
+    assert not model.reviews
+
+
+@pytest.mark.parametrize(("lang", "archive_request", "quoted_request", "query", "transformed"), [
+    pytest.param("es", "Traduce lo que te acuerdes de aquella excursión.",
+                 "Traduce «Recuerdo el puente de cristal» al inglés.", "excursión",
+                 "“I remember the glass bridge”.", id="es-traduce"),
+    pytest.param("es", "Pon en inglés lo que te acuerdes de aquella excursión.",
+                 "Pon en inglés «Recuerdo el puente de cristal».", "excursión",
+                 "“I remember the glass bridge”.", id="es-pon"),
+    pytest.param("en", "Translate what you can remember about that trip into Spanish.",
+                 "Translate “I remember the glass bridge” into Spanish.", "trip",
+                 "«Recuerdo el puente de cristal».", id="en-translate"),
+    pytest.param("en", "Put what you can remember about that trip into Spanish.",
+                 "Put 'I remember the glass bridge' into Spanish.", "trip",
+                 "'Recuerdo el puente de cristal'.", id="en-put"),
+    pytest.param("es", "Redacta un texto en inglés con lo que te acuerdes de aquella excursión.",
+                 "Redacta un texto en inglés con esta frase: «Recuerdo el puente de cristal».",
+                 "excursión", "“I remember the glass bridge”.", id="es-redacta"),
+    pytest.param("es", "Escribe un texto en inglés con lo que recuerdas de aquella excursión.",
+                 "Escribe un texto en inglés con esta frase: «Recuerdo el puente de cristal».",
+                 "excursión", "“I remember the glass bridge”.", id="es-escribe"),
+    pytest.param("en", "Write a text in Spanish with what you remember about that trip.",
+                 "Write a text in Spanish using “I remember the glass bridge”.",
+                 "trip", "«Recuerdo el puente de cristal».", id="en-write"),
+    pytest.param("en", "Draft a short text in Spanish based on what you remember about that trip.",
+                 "Draft a short text in Spanish from “I remember the glass bridge”.",
+                 "trip", "«Recuerdo el puente de cristal».", id="en-draft"),
+    pytest.param("es", "Resume la anécdota que contaste sobre «el puente».",
+                 "Resume «Recuerdo el puente de cristal junto al canal».", "puente",
+                 "La excursión pasó por un puente de cristal.", id="es-resume"),
+    pytest.param("en", "Summarize “the bridge” from your recollection of the trip.",
+                 "Summarize “I remember a glass bridge over the canal”.", "trip",
+                 "The trip crossed a glass bridge.", id="en-summarize"),
+    pytest.param("es", "Reescribe con palabras más simples lo que contaste de aquella excursión.",
+                 "Reescribe «Recuerdo aquella excursión por el puente de cristal» con palabras más simples.",
+                 "excursión", "«Recuerdo el puente de cristal».", id="es-reescribe"),
+    pytest.param("en", "Rewrite what you said about the trip with simpler words.",
+                 "Rewrite “I remember the glass bridge on that trip” with simpler words.", "trip",
+                 "“I remember the glass bridge”.", id="en-rewrite"),
+    pytest.param("en", "Could you conjugate the verb from your description of the trip?",
+                 "Conjugate ‘to see’ in the first person past tense.", "trip",
+                 "Past tense: I saw.", id="en-conjugate"),
+])
+@pytest.mark.parametrize("mode", ("archive_hit", "archive_miss", "quoted_text"))
+def test_language_task_on_a_memory_uses_the_retrieved_source(
+    rig, lang, archive_request, quoted_request, query, transformed, mode,
+):
+    client, dorian, model, _ = rig
+    enable(client)
+    source = "En aquella excursión vi el puente de cristal."
+    item = {"kind": "owner_statement", "claim_id": "demo-excursion", "source_id": "demo-bridge", "quote": source}
+    if mode != "archive_miss":
+        dorian.memories["owner", query] = [item]
+    provided = mode == "quoted_text"
+    model.classify_behavior = lambda _: {
+        "memory_request": "absent" if provided else "present", "task_request": True,
+        "recall_queries": [] if provided else [query],
+    }
+
+    def transform(payload):
+        assert mode != "archive_miss"
+        recalled = [args["query"] for tool, _, args in dorian.calls if tool == "recall_persona_memory"]
+        assert query in recalled if not provided else not recalled
+        assert payload.get("archive_quotes") == (None if provided else [source])
+        return {"kind": "answer", "text": transformed}
+
+    model.behavior = transform
+    request_text = quoted_request if provided else archive_request
+    reply = turn(client, request_text, lang=lang).raise_for_status().json()
+
+    if not provided:
+        assert model.classifications == [{"request": archive_request}]
+    if mode == "archive_miss":
+        assert reply["kind"] == "memory" and reply["text"] == COPY[lang]["unknown"]
+        assert not reply["evidence"] and not model.calls and not model.reviews
+        assert any(tool == "recall_persona_memory" and args["query"] == query for tool, _, args in dorian.calls)
+        return
+    assert reply["kind"] == "answer"
+    assert transformed in reply["text"]
+    assert reply["evidence"] == ([] if provided else [item])
+    assert model.reviews[0].get("archive_quotes") == (None if provided else [source])
+    if not provided:
+        assert f"“{source}” [demo-excursion · demo-bridge]" in reply["text"]
+    assert len(model.calls) == len(model.reviews) == 1
+
+
+def test_counted_request_can_also_use_a_memory_as_its_source(rig):
+    client, dorian, model, _ = rig
+    enable(client)
+    request_text = "Give me one tip based on what you remember about that trip."
+    source = "On the trip, I kept the map in a waterproof pocket."
+    item = {"kind": "owner_statement", "claim_id": "demo-map", "source_id": "demo-trip", "quote": source}
+    dorian.memories["owner", "trip"] = [item]
+    model.classify_behavior = lambda _: {
+        "memory_request": "present", "task_request": True, "recall_queries": ["trip"],
+    }
+
+    def draft(payload):
+        assert payload.get("archive_quotes") == [source]
+        return {"kind": "answer", "text": "Keep the map in a waterproof pocket."}
+
+    model.behavior = draft
+    reply = turn(client, request_text, lang="en").raise_for_status().json()
+
+    assert model.classifications == [{"request": request_text}]
+    assert reply["kind"] == "answer" and reply["evidence"] == [item]
+    assert "Keep the map in a waterproof pocket." in reply["text"]
+
+
+@pytest.mark.parametrize(("lang", "request_text", "query"), [
+    ("es", "¿Qué recuerdas sobre la compuerta del canal?", "la compuerta del canal"),
+    ("en", "What do you remember about the canal gate?", "the canal gate"),
+], ids=["es", "en"])
+def test_plain_owner_recall_remains_available_during_model_outage(rig, lang, request_text, query):
+    client, dorian, model, _ = rig
+    enable(client)
+    item = dorian.memories["owner", "canal"][0]
+    dorian.memories["owner", query] = [item]
+
+    def unavailable(_):
+        raise DomainError("model_unavailable", 503)
+
+    model.classify_behavior = model.behavior = unavailable
+    reply = turn(client, request_text, lang=lang).raise_for_status().json()
+
+    assert reply["kind"] == "memory" and reply["evidence"] == [item]
+    assert not model.calls and not model.reviews
+
+
+def test_language_task_does_not_publish_a_transformation_of_a_rejected_third_party_quote(rig):
+    client, dorian, model, _ = rig
+    enable(client)
+    source = "En la excursión vimos un puente de cristal."
+    dorian.memories["third_party", "excursión"] = [{
+        "kind": "reviewed_memory", "card_id": "demo-public-bridge", "source_id": "demo-bridge", "quote": source,
+    }]
+    model.classify_behavior = lambda _: {
+        "memory_request": "present", "task_request": True, "recall_queries": ["excursión"],
+    }
+    model.behavior = lambda _: {"kind": "answer", "text": "We saw a glass bridge on the trip."}
+    model.review_behavior = lambda payload: (
+        release_check(autobiography="uncertain") if "literal_quotes" in payload else release_check()
+    )
+
+    reply = turn(client, "Traduce lo que recuerdes de la excursión.", audience="third_party").raise_for_status().json()
+
+    assert reply["kind"] == "memory" and reply["text"] == "Soy un doble digital.\n\nNo lo recuerdo."
+    assert not reply["evidence"] and any(review.get("literal_quotes") == [source] for review in model.reviews)
 
 
 @pytest.mark.parametrize("invalid_items", [
@@ -830,6 +1090,8 @@ def test_release_discard_records_reason_attempts_and_transport(rig, mode, expect
 
     def hub(request):
         title = json.loads(request.content)["json"]["title"]
+        if title == "InputCheck":
+            return httpx.Response(200, json={"ok": True, "json": {"memory_request": "absent", "task_request": True}})
         if title == "Draft":
             return httpx.Response(200, json={"ok": True, "json": {"kind": "answer", "text": "Define un objetivo."}})
         assert title == "ReleaseCheck"
@@ -876,6 +1138,8 @@ def test_release_http_503_keeps_retry_and_records_a_structured_timeout(rig, stru
 
     def hub(request):
         title = json.loads(request.content)["json"]["title"]
+        if title == "InputCheck":
+            return httpx.Response(200, json={"ok": True, "json": {"memory_request": "absent", "task_request": True}})
         if title == "Draft":
             return httpx.Response(200, json={"ok": True, "json": {"kind": "answer", "text": "Define un objetivo."}})
         assert title == "ReleaseCheck"
@@ -903,7 +1167,10 @@ def test_release_discard_trace_does_not_store_request_draft_or_provider_text(rig
 
     def hub(request):
         assert request.headers["Authorization"] == "Bearer PRIVATE_BEARER"
-        if json.loads(request.content)["json"]["title"] == "Draft":
+        title = json.loads(request.content)["json"]["title"]
+        if title == "InputCheck":
+            return httpx.Response(200, json={"ok": True, "json": {"memory_request": "absent", "task_request": True}})
+        if title == "Draft":
             return httpx.Response(200, json={"ok": True, "json": {"kind": "answer", "text": draft_text}})
         return httpx.Response(200, json={"ok": True, "text": "PRIVATE_PROVIDER_TEXT",
                                          "finish_reason": "PRIVATE_REASON",
@@ -1851,7 +2118,7 @@ def test_explicit_recall_cue_can_retry_a_simple_content_word(rig):
     enable(client)
     reply = turn(client, "¿Qué recuerdas sobre la compuerta del canal?").raise_for_status().json()
     assert reply["evidence"] == dorian.memories["owner", "canal"]
-    assert not model.classifications
+    assert not model.calls
 
 
 @pytest.mark.parametrize("request_text", [
