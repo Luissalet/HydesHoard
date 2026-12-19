@@ -193,6 +193,22 @@ def test_comparison_in_chrome(tmp_path):
             assert p.locator("#st-play").is_disabled()
             p.click("#st-waveStatus button")
             p.wait_for_function("document.querySelector('#st-wave').width > 0")
+            handle = p.locator("#st-previewBound0")
+            handle.press("ArrowRight")
+            assert handle.input_value() == "1151"
+            p.click("#st-restoreSpan")
+            assert handle.input_value() == "1150"
+            for i, original in enumerate([1150, 1590]):
+                field = p.locator(f"#st-previewBound{i}")
+                pin = field.locator("..").locator(".trim-pin").bounding_box()
+                x, y = pin["x"], pin["y"] + pin["height"] * (.25 if i == 0 else .75)
+                p.mouse.move(x, y)
+                p.mouse.down()
+                p.mouse.move(x + 24, y, steps=4)
+                p.mouse.up()
+                assert int(field.input_value()) > original
+                p.click("#st-restoreSpan")
+                assert int(field.input_value()) == original
             p.select_option("#st-speed", "0.75")
             p.click("#st-play")
             p.wait_for_function("document.querySelector('#st-reference').currentTime > 0.1")

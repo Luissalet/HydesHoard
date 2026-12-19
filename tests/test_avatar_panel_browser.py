@@ -53,7 +53,7 @@ def test_panel_shows_warming_until_ready_and_offers_the_numbered_fallback():
         playwright.expect(choice).to_be_disabled()
         playwright.expect(button).to_have_text("Apagar avatar")
         assert [option.text_content() for option in choice.locator("option").all()] == [
-            "avatar_ditto", "Motor de prueba (fotogramas numerados)"]
+            "Ditto", "Motor de prueba (fotogramas numerados)"]
         replies["poll"] = {"state": "running", "warm_seconds": 80.5, **ENGINE}
         playwright.expect(state).to_have_text("Motor listo", timeout=10_000)
         assert polls

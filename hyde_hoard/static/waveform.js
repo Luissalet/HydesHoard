@@ -1,3 +1,4 @@
+import { bindHandles } from "./trim.js";
 import { icon } from "./studio-icons.js";
 
 function clock(ms, precise=false) {
@@ -14,42 +15,65 @@ function draw(canvas,samples,duration,[a,b]) {
   const c=canvas.getContext("2d");
   c.scale(ratio,ratio);
   const left=a*width/duration, right=b*width/duration;
+  const styles=getComputedStyle(canvas);
+  const gold=styles.getPropertyValue("--hoard-accent").trim();
   const bottom=height-24, centre=bottom/2;
-  c.fillStyle="#a88aff25";
+  c.fillStyle=styles.getPropertyValue("--selection").trim();
   c.fillRect(left,0,right-left,bottom);
   const step=[500,1000,2000,5000,10000,30000].find(n=>n*width/duration>=60) || 60000;
-  c.font='11px Consolas, monospace';
+  c.font='12px "Source Sans 3", sans-serif';
   for(let ms=0;ms<duration;ms+=step/5) {
     const x=Math.round(ms*width/duration), major=ms%step===0;
-    c.fillStyle=major?"#ffffff14":"#ffffff25";
+    c.fillStyle=major?"#c4d2e013":"#c4d2e035";
     c.fillRect(x,major?0:bottom-4,1,major?bottom:4);
     if (major && x<width-21) {
-      c.fillStyle="#a2a3ae";
+      c.fillStyle="#a4afba";
       c.textAlign=x===0?"left":"center";
       c.fillText(clock(ms)+(step<1000?(ms%1000?".5":".0"):""),x,height-5);
     }
   }
-  const count=Math.floor(width/3);
-  const peaks=new Float32Array(count);
+  const count=Math.max(1,Math.floor(width/2.45));
+  const peaks=new Float32Array(count), energy=new Float32Array(count);
   let max=.001;
   for (let i=0;i<samples.length;i++) {
     const bin=Math.floor(i*count/samples.length);
     peaks[bin]=Math.max(peaks[bin],Math.abs(samples[i]));
+    energy[bin]+=samples[i]*samples[i];
     max=Math.max(max,peaks[bin]);
   }
-  for(let i=0;i<count;i++) {
-    const x=(i+.5)*width/count, size=Math.max(1,centre*.9*Math.sqrt(peaks[i]/max));
-    c.fillStyle=x>=left && x<right?"#c5adff":"#85899a";
-    c.fillRect(x-1,centre-size,2,size*2);
+  c.lineWidth=1.55;
+  c.lineCap="round";
+  function bar(x,size,color) {
+    c.strokeStyle=color;
+    c.beginPath();
+    c.moveTo(x,centre-size);
+    c.lineTo(x,centre+size);
+    c.stroke();
   }
-  c.fillStyle="#ba9cfa";
-  for(const x of [left,right]) c.fillRect(Math.min(width-1,x),0,1,bottom);
+  for(let i=0;i<count;i++) {
+    const x=(i+.5)*width/count, selected=x>=left && x<right;
+    const peak=centre*.91*(peaks[i]/max)**.68;
+    const inner=centre*.91*Math.sqrt(energy[i]*count/samples.length)/max;
+    bar(x,Math.max(.4,peak),selected?gold:"#8495a7");
+    if (inner>1) bar(x,Math.min(inner*1.35,peak),selected?"#fff0cc":"#b3c2cf");
+  }
 }
 
 export function waveform($,t,inform) {
   const audio=$("reference"), seek=$("seek"), canvas=$("wave"), toggle=$("play");
   let id, request, samples, duration=0, bounds=[0,0], frame, end, objectURL;
   const paint=()=>draw(canvas,samples,duration,bounds);
+  function select(region) {
+    bounds=[...region];
+    $("adjusted").hidden=true;
+    bindHandles($,"preview",bounds,duration,()=>{
+      audio.pause();
+      $("adjusted").hidden=false;
+      paint();
+    });
+    $("restoreSpan").onclick=()=>{ audio.pause(); select(region); };
+    paint();
+  }
   const observer=new ResizeObserver(paint);
   observer.observe(canvas);
   function update() {
@@ -96,6 +120,7 @@ export function waveform($,t,inform) {
     audio.load();
     if (objectURL) URL.revokeObjectURL(objectURL);
     id=objectURL=samples=null;
+    $("auditionBounds").hidden=true;
     canvas.width=0;
   }
   async function load(example,src) {
@@ -121,6 +146,7 @@ export function waveform($,t,inform) {
       if (signal.aborted) return;
       samples=buffer.getChannelData(0);
       $("waveStatus").textContent="";
+      $("auditionBounds").hidden=false;
       paint();
     } catch {
       if (signal.aborted) return;
@@ -136,7 +162,7 @@ export function waveform($,t,inform) {
   }
   return {
     load,
-    select(region){ bounds=region; paint(); },
+    select,
     close(){
       observer.disconnect();
       audio.onplay=audio.onpause=audio.onseeked=null;

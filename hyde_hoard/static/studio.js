@@ -1,3 +1,4 @@
+import { replayControls } from "./replay.js";
 import { icon } from "./studio-icons.js";
 import { finishOnPause } from "./voice.js";
 import { learningPanel } from "./learning.js";
@@ -241,6 +242,7 @@ export function mountStudio(root, lang, api, sync) {
     $("alert").textContent = text;
     $("alert").dataset.error = String(error);
   };
+  replayControls($("replay"), t, inform);
   const sessions = root.querySelectorAll("[data-session]");
   $("mode").value="call";
   function view(name) {
@@ -643,6 +645,7 @@ export function mountStudio(root, lang, api, sync) {
     $("replay").removeAttribute("src");
     if (!row) return;
     for (const b of $("list").children) b.setAttribute("aria-pressed",String(b.dataset.id === row.id));
+    $("replay").dataset.seconds=row.seconds;
     $("replay").src = url+"/takes/"+row.id;
     showDictation(row);
     $("testline").textContent = t("Frase de prueba · ","Test phrase · ") + library.test_text[row.lang];

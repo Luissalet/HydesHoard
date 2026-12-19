@@ -14,6 +14,9 @@ const paths = {
   skip: "M4 10a8 8 0 0 1 14-3l2 3m0-6v6h-6m6 4a8 8 0 0 1-14 3l-2-3m0 6v-6h6",
   play: "M7 4l13 8-13 8z",
   pause: "M6 5h3v14H6zM15 5h3v14h-3z",
+  muted: "M3 9h4l5-4v14l-5-4H3zM16 9l6 6m-6 0 6-6",
+  expand: "M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5",
+  controls: "M3 7h3m5 0h10M3 17h10m5 0h3M6 5h5v4H6zM13 15h5v4h-5z",
   volume: "M3 9h4l5-4v14l-5-4H3zM16 8q4 4 0 8m3-11q6 7 0 14",
   stack: "M3 6h12M3 12h9M3 18h11m2-6h6m-3-3v6",
 };

@@ -1,3 +1,4 @@
+import { handles, bindHandles } from "./trim.js";
 import { icon } from "./studio-icons.js";
 import { waveform } from "./waveform.js";
 
@@ -109,12 +110,13 @@ export function prosodyPanel($,t,lang,api,operation,refresh,renderLibrary,inform
     </div>
     <div id="st-practice">
       <div id="st-words"></div>
-      <p class="st-hint">${t("Elige una palabra y lee la frase completa con tu entonación habitual.","Choose a word and read the full sentence in your usual voice.")}</p>
+      <p class="st-hint">${t("Selecciona una palabra y lee la frase completa con tu entonación habitual.","Choose a word and read the full sentence in your usual voice.")}</p>
       <div class="st-player">
         <audio id="st-reference" preload="auto"></audio>
         <div class="st-timeline">
           <canvas id="st-wave" aria-hidden="true"></canvas>
           <div id="st-cursor"></div>
+          <div class="st-trims" id="st-auditionBounds" role="group" aria-label="${t("Fragmento de escucha","Listening selection")}" hidden>${handles("preview",t)}</div>
           <span id="st-waveStatus" role="status"></span>
           <input type="range" id="st-seek" min="0" step="1" value="0" aria-label="${t("Posición en la frase","Position in sentence")}">
         </div>
@@ -131,24 +133,27 @@ export function prosodyPanel($,t,lang,api,operation,refresh,renderLibrary,inform
             <button id="st-contexts" type="button">${icon("stack")}${t("Otras frases","More sentences")}</button>
           </div>
         </div>
+        <div id="st-adjusted" hidden><span>${t("Recorte de escucha","Listening selection")}</span>
+          <button type="button" id="st-restoreSpan">${icon("skip")}${t("Restablecer","Reset")}</button>
+        </div>
       </div>
     </div>`;
   comparison.innerHTML=`
     <div class="st-field-head"><h3 id="st-compareWord"></h3>
       <button id="st-rehearse">${t("Repetir toma","Retake")}</button></div>
     <p id="st-cueLine"></p>
-    <p class="muted">${t("La línea indica el tono estimado y las barras, el volumen. Ajusta el inicio y el fin de la palabra en cada pista.",
-      "The line shows estimated pitch and the bars show volume. Set the word boundaries on each track.")}</p>
+    <p class="muted">${t("La línea indica el tono estimado y las barras, el volumen. Mueve los tiradores para ajustar la palabra en cada pista.",
+      "The line shows estimated pitch and the bars show volume. Drag the handles to adjust each selection.")}</p>
     <div id="st-plots">${["original","recording"].map((key,i)=>`
       <div class="st-signal">
         <div class="st-field-head"><strong>${i?t("Tu toma","Your take"):t("Avatar","Avatar")}</strong><output id="st-${key}Meter"></output></div>
-        <canvas id="st-${key}Chart" width="900" height="144" aria-hidden="true"></canvas>
+        <div class="st-chart">
+          <canvas id="st-${key}Chart" width="900" height="200" aria-hidden="true"></canvas>
+          <div class="st-trims" role="group" aria-label="${i?t("Tu toma","Your take"):t("Avatar","Avatar")}">${handles(key,t)}</div>
+        </div>
         <p class="muted" id="st-${key}Trend"></p>
-        <div class="st-trims">${[t("Inicio","Start"),t("Fin","End")].map((label,n)=>`
-          <label>${label} <span id="st-${key}Time${n}"></span>
-          <input type="range" min="0" step="1" id="st-${key}Bound${n}"></label>`).join("")}</div>
-        <div class="st-buttons"><button id="st-${key}Word">${t("Oír palabra","Play word")}</button>
-          <button id="st-${key}Line">${t("Oír frase","Play sentence")}</button></div>
+        <div class="st-buttons"><button id="st-${key}Word">${icon("volume")}${t("Oír palabra","Play word")}</button>
+          <button id="st-${key}Line">${icon("play")}${t("Oír frase","Play sentence")}</button></div>
       </div>`).join("")}</div>
     <div class="st-buttons" id="st-listenPair">
       <button id="st-alternate" class="primary">${t("Avatar y después yo","Avatar then me")}</button>
@@ -335,21 +340,12 @@ export function prosodyPanel($,t,lang,api,operation,refresh,renderLibrary,inform
         Math.abs(change)<.6 ? t("Tono inicial y final similares.","Similar starting and ending pitch.") :
         (change>0 ? t("El tono sube unos ","Pitch rises about "):t("El tono baja unos ","Pitch drops about "))+
         notes+(notes==="1"?t(" semitono."," semitone."):t(" semitonos."," semitones."));
-      for (let i=0;i<2;i++) {
-        $(key+"Bound"+i).value=bounds[i];
-        $(key+"Time"+i).textContent=(bounds[i]/1000).toFixed(2)+" s";
-      }
     }
-    for (let i=0;i<2;i++) {
-      const field=$(key+"Bound"+i);
-      field.max=length;
-      field.oninput=()=>{
-        bounds[i]=i ? Math.max(bounds[0]+80,+field.value) : Math.min(bounds[1]-80,+field.value);
-        redraw();
-        $("keepBounds").disabled=false;
-        $("cueStatus").textContent=t("Recortes sin guardar. El audio original se conserva.","Unsaved boundaries. Original audio is preserved.");
-      };
-    }
+    bindHandles($,key,bounds,length,()=>{
+      redraw();
+      $("keepBounds").disabled=false;
+      $("cueStatus").textContent=t("Recortes sin guardar. El audio original se conserva.","Unsaved boundaries. Original audio is preserved.");
+    });
     redraw();
     $(key+"Word").onclick=()=>play([track]);
     $(key+"Line").onclick=()=>play([track],true);

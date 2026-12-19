@@ -359,7 +359,8 @@ function refreshSwitch() {
       select.replaceChildren(...choices.map((name, index) => {
         const option = document.createElement("option");
         option.value = index === 0 ? "primary" : "numbered";
-        option.textContent = name === "numbered" ? tr("avatarChoiceNumbered") : name;
+        option.textContent = name === "numbered" ? tr("avatarChoiceNumbered") :
+          name === "avatar_ditto" ? "Ditto" : name;
         return option;
       }));
     }
