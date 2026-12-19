@@ -558,6 +558,9 @@ def make_handler(worker: Worker, engine_name: str):
             path = self.path.split("?", 1)[0]
             if not worker.authorized(self.headers.get("Authorization", "")):
                 raise Failure("unauthorized", 401)
+            if method == "POST" and path == "/api/shutdown":
+                self.reply(200, {"state": "stopping"})
+                return self.server.shutdown()
             if method == "GET" and path == "/api/health":
                 return self.reply(200, {"service": "hyde-avatar-worker", "engine": engine_name,
                                         "busy": worker.busy(),

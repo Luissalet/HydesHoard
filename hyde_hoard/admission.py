@@ -80,6 +80,7 @@ class Admission:
         self.last = self.candidate = None
         self.since = 0.
         self.idle_snapshot = None
+        self.training_uuid = None
 
     def hub(self, action="", **data):
         url = "http://127.0.0.1:8810/api/lease" + action
@@ -151,16 +152,20 @@ class Admission:
             return None
         self.candidate = None
         uuid, index = card
-        result = self.hub("/request", owner="hyde", purpose="interruptible speech training",
-                          vram_mb=RESERVE_MB, gpu=index, ttl_s=120, wait=False, pid=os.getpid())
-        lease = result["lease_id"]
-        current = (uuid, index, lease)
+        # A manual start can arrive between requesting the reservation and launching the trainer.
+        self.training_uuid = uuid
+        current = None
         try:
+            result = self.hub("/request", owner="hyde", purpose="interruptible training",
+                              vram_mb=RESERVE_MB, gpu=index, ttl_s=120, wait=False, pid=os.getpid())
+            current = (uuid, index, result["lease_id"])
             if (result.get("state") == "granted" and result.get("gpu") == index
                     and eligible(self.hub(), telemetry(), self.allowed, current)):
                 return current
         except Exception:
-            self.release(current)
+            self.training_uuid = None
+            if current:
+                self.release(current)
             raise
         self.release(current)
         return None
@@ -170,4 +175,8 @@ class Admission:
         return answer.get("state") == "granted" and answer.get("gpu") == current[1]
 
     def release(self, current):
-        self.hub("/release", lease_id=current[2])
+        try:
+            self.hub("/release", lease_id=current[2])
+        finally:
+            if current[0] == self.training_uuid:
+                self.training_uuid = None

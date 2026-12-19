@@ -71,11 +71,14 @@ def frames(client, job_id):
 def test_worker_requires_its_token_and_numbers_frames_by_source_sample(worker):
     with remote(worker, "wrong") as client:
         assert client.get("/health").status_code == 401
+        assert client.post("/shutdown", json={}).status_code == 401
     with remote(worker) as client:
         assert client.get("/health").json()["format"] == "png"
+        assert client.get("/health").json()["busy"] is False
         job = client.post("/avatar/jobs", json={"job_id": "b" * 32, "avatar_id": "demo", "playback_id": "p1",
                                                  "sample_rate": 8000}).json()
         assert job == {"job_id": "b" * 32, "state": "open"}
+        assert client.get("/health").json()["busy"] is True
         assert client.post(f"/avatar/jobs/{'b' * 32}/chunks", json=chunk(0, 0)).json()["next_offset_samples"] == 640
         assert client.post(f"/avatar/jobs/{'b' * 32}/chunks", json=chunk(0, 0)).json()["duplicate"] is True
         gap = client.post(f"/avatar/jobs/{'b' * 32}/chunks", json=chunk(2, 640))
@@ -83,6 +86,7 @@ def test_worker_requires_its_token_and_numbers_frames_by_source_sample(worker):
         assert client.post(f"/avatar/jobs/{'b' * 32}/chunks", json=chunk(1, 640)).status_code == 200
         assert client.post(f"/avatar/jobs/{'b' * 32}/input-end", json={}).json() == {"state": "complete"}
         events = frames(client, "b" * 32)
+        assert client.get("/health").json()["busy"] is False
     assert [item["type"] for item in events] == ["start", "frame", "frame", "frame", "frame", "end"]
     assert [item["sample"] for item in events[1:-1]] == [0, 320, 640, 960]
     assert base64.b64decode(events[1]["data_base64"]).startswith(b"\x89PNG")

@@ -146,6 +146,31 @@ def test_handoff_and_recovery(rig, event):
     assert rig.calls[-1] == "/bind-process"
 
 
+@pytest.mark.parametrize("same", [True, False])
+def test_start_after_training_was_admitted_with_engine_off(rig, same):
+    queue, gate, engine = rig.queue, rig.gate, rig.engine
+    gate.available = lambda: (UUID, 2)
+    assert gate.reserve() is None
+    gate.since -= 91
+    if not same:
+        engine.gpu = "GPU-other"
+
+    def run(kind, batch, current):
+        assert gate.training_uuid == current[0] == UUID
+        result = engine.start()
+        assert result["state"] == ("returning" if same else "failed")
+        assert queue.changed.is_set() == same
+        assert not rig.workers
+
+    queue.run = run
+    assert queue.tick() == (3 if same else 2)
+    assert gate.training_uuid is None
+    assert len(rig.workers) == int(same)
+    if same:
+        assert engine.status()["state"] == "running"
+        assert rig.calls.index("/release") < rig.calls.index("/bind-process")
+
+
 def test_stop_overrides_return_and_foreground_wins_probe_race(rig):
     idle(rig)
     engine = rig.engine

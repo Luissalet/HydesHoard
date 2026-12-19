@@ -239,6 +239,10 @@ class AvatarEngine:
                     return self.status_locked()
             else:
                 self._use_locked()
+                if (wanted != "numbered" and self.gate and self.gpu and self.gate.training_uuid == self.gpu
+                        and self.state in ("stopped", "failed")):
+                    self.state, self.reason, self.lent_at = "returning", None, time.monotonic()
+                    self.wake.set()
                 if self.state == "returning" and wanted == self.primary:
                     return self.status_locked()
                 self.lent_at = None
@@ -297,6 +301,17 @@ class AvatarEngine:
 
     def _finish_retirement(self, process, finished: threading.Event) -> None:
         try:
+            # Ask the interpreter itself to exit first. On Windows the Popen PID can be its venv
+            # launcher, which holds the Hub lease until the interpreter has actually exited.
+            if self.token and self.port and process.poll() is None:
+                try:
+                    with httpx.Client(timeout=1, trust_env=False, transport=self.transport) as client:
+                        res = client.post(f"http://127.0.0.1:{self.port}/api/shutdown",
+                                          headers={"Authorization": f"Bearer {self.token}"}, json={})
+                    if res.status_code == 200:
+                        process.wait(timeout=3)
+                except (httpx.HTTPError, OSError, subprocess.TimeoutExpired):
+                    pass
             self._terminate(process)
         finally:
             with self.lock:
