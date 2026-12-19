@@ -20,6 +20,7 @@ from .avatar import AvatarLink
 from .avatar_engine import AvatarEngine, MisconfiguredEngine
 from .cadence import Cadence
 from .clients import DorianTools
+from .activity import BrowserTurn
 from .conversation import Audit, Conversation, TurnTiming
 from .demo import style_demo
 from .demo_setup import DemoSetup
@@ -165,7 +166,9 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
         return {"service": SERVICE, "version": __version__, "name": display_name()}
 
     def status() -> dict:
+        activity = studio.interests.chat_sources()
         return {
+            **({"activity_sources": activity} if activity else {}),
             "name": display_name(), **conversation.status(), "voice": voice.status(),
             "demo_setup": demo_setup.status(),
             **({"avatar": {"enabled": True, **({"engine": avatar_engine.status()} if avatar_engine else {})}}
@@ -226,21 +229,35 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
                 receipt[key] = f"http://127.0.0.1:{port}" + receipt[key]
         return receipt
 
+    def activity_for(data, channel):
+        if not isinstance(data, BrowserTurn) or not data.activity:
+            return None
+        if channel != "browser" or data.audience != "owner":
+            raise DomainError("owner_session_required", 403)
+        return studio.interests
+
+    @app.post("/api/activity/refresh", dependencies=[Depends(owner)])
+    def refresh_activity():
+        studio.interests.sync(refresh=True)
+        return {"activity_sources": studio.interests.chat_sources()}
+
     def deliver(data: Turn, channel: str) -> dict:
+        activity = activity_for(data, channel)
         if studio.learning.renderer and channel == "browser":
             studio.learning.renderer.foreground()
         timing = TurnTiming(conversation.audit)
-        result = conversation.reply(data, timing)
+        result = conversation.reply(data, timing, activity=activity)
         if data.speak:
             result["voice"] = voice_links(voice.queue(data, result, channel, timing=timing), channel)
         return result
 
     @app.post("/api/reply", dependencies=[Depends(owner)])
-    def reply(data: Turn):
+    def reply(data: BrowserTurn):
         return deliver(data, "browser")
 
     @app.post("/api/reply/live")
-    async def live_reply(data: Turn, channel: str = Depends(voice_channel)):
+    async def live_reply(data: BrowserTurn, channel: str = Depends(voice_channel)):
+        activity = activity_for(data, channel)
         if studio.learning.renderer and channel == "browser":
             await run_in_threadpool(studio.learning.renderer.foreground)
         timing = TurnTiming(conversation.audit)
@@ -252,7 +269,8 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
 
         async def prepare():
             try:
-                result = await run_in_threadpool(conversation.reply, data, timing, notify if data.speak else None)
+                result = await run_in_threadpool(conversation.reply, data, timing, notify if data.speak else None,
+                                                 activity=activity)
                 await events.put(("reply", result))
             except DomainError as error:
                 await events.put(("error", {"code": error.code, "status": error.status}))
@@ -392,7 +410,8 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
         "hyde_studio_guide": (Guide, studio.guide, True,
                               "Suggest a reading, dialogue, expression or interview prompt. Never starts capture."),
         "hyde_status": (NoArguments, lambda _: status(), True,
-                        "Read the owner switch, demo setup and voice availability. "
+                        "Read the owner switch, demo setup, voice availability and optional activity_sources "
+                        "(category names only, private activity chat is restricted to the owner browser). "
                         "voice.dictation_pause_ms is the browser's end-of-turn pause (0 means manual). "
                         "voice.cadence_playback reports the owner's reply speed and pause_ms, or null. "
                         "voice.lip_sync and lip_sync_available report mouth animation preference and support."),

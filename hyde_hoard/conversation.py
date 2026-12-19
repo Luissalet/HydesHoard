@@ -17,6 +17,7 @@ from uuid import uuid4
 from jsonschema import Draft202012Validator
 from pydantic import ValidationError
 
+from .activity import activity_answer
 from .clients import HubModel, ReleaseModelCall
 from .errors import DomainError
 from .models import (
@@ -1177,14 +1178,44 @@ class Conversation:
             evidence = self._verify_facts(turn, evidence, generation, timing)
         return Draft(kind="memory", text=""), evidence
 
+    def _activity_reply(self, turn, timing, sources, generation):
+        if turn.audience != "owner" or not sources.chat_sources():
+            raise DomainError("activity_unavailable", 403)
+        revision = sources.revision
+
+        def check():
+            self._check(generation)
+            if sources.sync() != revision:
+                raise DomainError("activity_unavailable", 409)
+
+        with timing.measure("recall"):
+            kind, text, refs, generated = activity_answer(turn, sources, self.model.draft, check)
+        normalized = _normalized_output(generated)
+        if generated and (_contradicts_disclosure(generated, normalized) or _PERSONAL_RECOLLECTION.search(normalized)
+                          or _contains_citation_marker(generated)):
+            raise DomainError("invalid_reply", 502)
+        if kind in ("opinion", "inference"):
+            text = COPY[turn.lang][kind] + "\n\n" + text
+        check()
+        with self._lock:
+            self._check(generation)
+            record = {"id": timing.id, "at": datetime.now(timezone.utc).isoformat(), "audience": "owner",
+                      "lang": turn.lang, "kind": kind, "text": text, "disclosed": False,
+                      "audio_policy": dict(AUDIO_POLICY), "evidence": [], "persona_sources": [],
+                      "activity": refs}
+            timing.publish(record)
+            return record
+
     def reply(self, turn: Turn, timing: TurnTiming | None = None,
-              on_lead: Callable[[str], None] | None = None) -> dict:
+              on_lead: Callable[[str], None] | None = None, *, activity=None) -> dict:
         timing = timing if timing is not None else TurnTiming(self.audit)
         with self._lock:
             generation = self._generation
             self._check(generation)
         if on_lead:
             on_lead("disclosure" if turn.audience == "third_party" else "acknowledgement")
+        if activity is not None:
+            return self._activity_reply(turn, timing, activity, generation)
         with timing.measure("persona"):
             sheet = self._sheet(turn, generation)
         normalized = _normalized_output(turn.message).strip("¿?¡!. ")

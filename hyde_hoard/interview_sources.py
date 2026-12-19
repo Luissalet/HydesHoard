@@ -25,11 +25,14 @@ Interest = Literal["mix", "situation", "movie", "show", "book", "news"]
 FEED = "https://feeds.elpais.com/mrss-s/pages/ep/site/elpais.com/portada"
 SOURCES = ("movie", "show", "book", "news")
 QUERIES = {
-    "movie": """select title from public.app_movies where profile_id='{owner}' and watched_at is not null
+    "movie": """select title, watched_at as activity_date, is_favorite = 1 as favorite
+                from public.app_movies where profile_id='{owner}' and watched_at is not null
                 order by watched_at desc, title limit 5000""",
-    "show": """select title from public.app_shows where profile_id='{owner}' and watched_episodes > 0
+    "show": """select title, last_watched_at as activity_date, is_favorite = 1 as favorite, watched_episodes
+               from public.app_shows where profile_id='{owner}' and watched_episodes > 0
                order by last_watched_at desc nulls last, title limit 5000""",
-    "book": """select b.title from public.user_books u join public.books b on b.id=u.book_id
+    "book": """select b.title, u.date_finished as activity_date, u.favorite, u.personal_rating
+               from public.user_books u join public.books b on b.id=u.book_id
                where u.user_id='{owner}' and u.reading_status='read'
                order by u.date_finished desc nulls last, u.updated_at desc, b.title limit 5000""",
 }
@@ -54,7 +57,23 @@ def catalogue(kind, account):
     # Interactive and non-interactive CLI builds return different JSON envelopes.
     payload = json.loads(result.stdout)
     rows = payload if isinstance(payload, list) else payload["rows"]
-    return [{"title": row["title"]} for row in rows if isinstance(row.get("title"), str)]
+    items = []
+    for row in rows:
+        if not isinstance(row.get("title"), str):
+            continue
+        item = {"title": row["title"]}
+        date = str(row.get("activity_date", ""))[:10]
+        if re.fullmatch(r"\d{4}-\d\d-\d\d", date):
+            item["date"] = date
+        if row.get("favorite") is True:
+            item["favorite"] = True
+        if kind == "show" and type(row.get("watched_episodes")) is int:
+            item["episodes"] = row["watched_episodes"]
+        rating = row.get("personal_rating")
+        if kind == "book" and type(rating) is int and 0 <= rating <= 100:
+            item["rating"] = rating / 10
+        items.append(item)
+    return items
 
 
 def headlines(now):
@@ -172,18 +191,41 @@ def news_question(model, title, lang, fallback):
 
 class InterviewSources:
     def __init__(self, data_dir: Path):
-        config = read_json(data_dir / "interview-sources.json", {})
-        self.config = config if isinstance(config, dict) else {}
+        self.path = data_dir / "interview-sources.json"
+        self.config = {}
         self.cache = {}
         self.lock = Lock()
+        self.revision = 0
+        self.sync()
+
+    def sync(self, *, refresh=False):
+        with self.lock:
+            config = read_json(self.path, {})
+            config = config if isinstance(config, dict) else {}
+            if refresh or self.config != config:
+                self.config = config
+                self.cache.clear()
+                self.revision += 1
+            return self.revision
+
+    def chat_sources(self):
+        self.sync()
+        return self.configured() if self.config.get("chat") is True else []
 
     def configured(self):
         return [k for k in SOURCES if self.config.get("watch" if k in ("movie", "show") else k)]
 
     def load(self, kind):
-        now = time.time()
+        return self.snapshot(kind)[0] or []
+
+    def snapshot(self, kind):
+        self.sync()
         with self.lock:
+            now = time.time()
+            if kind not in self.configured():
+                return None, None
             until, items = self.cache.get(kind, (0, []))
+            ttl = 300 if self.config.get("chat") is True else 900 if kind == "news" else 6 * 3600
             if until <= now:
                 try:
                     if kind == "news":
@@ -192,14 +234,18 @@ class InterviewSources:
                         account = self.config["book" if kind == "book" else "watch"]
                         items = catalogue(kind, account)
                     items = [i for i in items if 0 < len(i["title"].strip()) <= 135 and i["title"].isprintable()]
-                    until = now + (900 if kind == "news" else 6 * 3600)
+                    until = now + ttl
                 except (OSError, ValueError, TypeError, AttributeError, KeyError, subprocess.SubprocessError,
                         httpx.HTTPError, ElementTree.ParseError):
-                    until, items = now + 60, []
+                    until, items = now + 30, None
                 self.cache[kind] = (until, items)
-        return [item for item in items if kind != "news" or 0 <= now - item["published"] <= 48 * 3600]
+        if items is None:
+            return None, None
+        current = [item for item in items if kind != "news" or 0 <= now - item["published"] <= 48 * 3600]
+        return current, datetime.fromtimestamp(until - ttl, timezone.utc).isoformat()
 
     def question(self, interest, lang, rows, skip, model=None):
+        self.sync()
         enabled = self.configured()
         if not enabled or interest == "situation":
             return None

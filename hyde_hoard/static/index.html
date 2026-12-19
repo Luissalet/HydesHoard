@@ -36,7 +36,16 @@
     <section id="chat" aria-labelledby="chat-title">
       <div class="section-head">
         <h1 id="chat-title" data-copy="chat"></h1>
-        <span data-copy="demoOnly" class="muted"></span>
+        <span id="demo-label" data-copy="demoOnly" class="muted"></span>
+        <div id="chat-sources" hidden>
+          <label><span class="muted" data-copy="chatSource"></span>
+            <select id="chat-source">
+              <option value="activity" data-copy="myActivity"></option>
+              <option value="demo" data-copy="demoOnly"></option>
+            </select>
+          </label>
+          <button type="button" class="quiet" id="activity-refresh" data-copy="refreshActivity"></button>
+        </div>
       </div>
       <div id="demo-help" hidden>
         <p id="demo-status" class="notice" role="status"></p>

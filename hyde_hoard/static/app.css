@@ -236,6 +236,13 @@ input[type=checkbox]:enabled:hover { border-color: var(--hoard-accent-strong); }
   padding: clamp(1.4rem,4vw,3rem) clamp(1rem, 4vw, 3.25rem);
 }
 .section-head { justify-content: space-between; margin-block-end: 1.5rem; }
+#chat-sources:not([hidden]), #chat-sources label {
+  display: flex; align-items: center; flex-wrap: wrap; gap: .55rem;
+}
+#chat-sources { font-size: .9rem; }
+#activity-refresh { padding: .3rem .6rem; }
+.turn .activity-source { font-size: .85rem; margin-top: .5rem; }
+.turn .activity-source a { color: var(--hoard-accent); overflow-wrap: anywhere; }
 h1, h2, h3, p { margin-block-start: 0; }
 h1, h2, h3 { text-wrap: balance; }
 h1 { margin: 0; font: 450 clamp(1.94rem,3vw,2.52rem)/1.12 var(--hoard-font-serif); letter-spacing: -.024em; }

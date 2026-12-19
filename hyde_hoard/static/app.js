@@ -18,6 +18,12 @@ const COPY = {
     avatarReason_worker_exited: "el proceso se cerró", avatarReason_startup_timeout: "no respondió a tiempo",
     chat: "Conversación", trial: "Ensayo de estilo", audit: "Registro", language: "Idioma", nav: "Secciones",
     demoOnly: "Archivo de demostración", enabled: "Doble activo", disabled: "Doble apagado",
+    myActivity: "Mi actividad", chatSource: "Contexto", refreshActivity: "Actualizar",
+    activityNote: "Consulta tus historiales y titulares recientes. Las respuestas quedan en el registro local.",
+    activityStart: "Pregúntame por una peli, un libro o una noticia de hoy.",
+    activityRefreshed: "La próxima consulta traerá los datos actualizados.",
+    activity_unavailable: "La conexión a tus fuentes ha cambiado. Recarga la página para continuar.",
+    activity_movie: "WatchHoard · Películas", activity_show: "WatchHoard · Series", activity_book: "BookHoard", activity_news: "El País",
     enable: "Activar", disable: "Apagar", audience: "Audiencia", owner: "Solo para mí", thirdParty: "Terceros",
     audienceChanged: "Solo ves la conversación de esta audiencia. Vuelve a la anterior para recuperarla.",
     intent: "Tipo de respuesta", auto: "Automático", answer: "Respuesta", memory: "Recuerdo",
@@ -115,6 +121,12 @@ const COPY = {
     avatarReason_worker_exited: "the process closed", avatarReason_startup_timeout: "it did not answer in time",
     chat: "Conversation", trial: "Style trial", audit: "Activity log", language: "Language", nav: "Sections",
     demoOnly: "Demo archive", enabled: "Double on", disabled: "Double off",
+    myActivity: "My activity", chatSource: "Context", refreshActivity: "Refresh",
+    activityNote: "Uses your history and recent headlines. Answers are saved in the local activity log.",
+    activityStart: "Ask me about a film, a book or today's news.",
+    activityRefreshed: "The next query will fetch fresh data.",
+    activity_unavailable: "Your sources have changed. Reload the page to continue.",
+    activity_movie: "WatchHoard · Movies", activity_show: "WatchHoard · Series", activity_book: "BookHoard", activity_news: "El País",
     enable: "Turn on", disable: "Turn off", audience: "Audience", owner: "Just me", thirdParty: "Third parties",
     audienceChanged: "You are viewing this audience’s conversation. Switch back to return to the previous conversation.",
     intent: "Reply type", auto: "Automatic", answer: "Answer", memory: "Memory",
@@ -201,8 +213,8 @@ const COPY = {
 const state = {
   lang: new URLSearchParams(location.search).get("lang") === "en" ? "en" : "es",
   enabled: false, sessionReady: false, switching: false, sending: false,
-  panel: "chat", messages: { owner: [], third_party: [] },
-  unsent: { owner: [], third_party: [] }, restoredDraft: null,
+  panel: "chat", messages: { owner: [], third_party: [], activity: [] },
+  unsent: { owner: [], third_party: [], activity: [] }, restoredDraft: null, hasActivity: false,
   trial: null, review: {}, pair: 0, trialBusy: false, audit: [],
   voice: null, avatarEnabled: false, avatarEngine: null, avatarBusy: false, savingVoice: false, playback: null, microphone: null, dictating: false,
   demoSetup: null, demoBusy: false, pendingDemoTurn: null,
@@ -287,6 +299,14 @@ function references(label, rows, format) {
   return details;
 }
 
+function activityChat() {
+  return state.hasActivity && $("audience").value === "owner" && $("chat-source").value === "activity";
+}
+
+function threadKey(turn) {
+  return turn ? (turn.activity ? "activity" : turn.audience) : (activityChat() ? "activity" : $("audience").value);
+}
+
 function replyNode(reply, prompt) {
   const item = node("article", undefined, "turn");
   if (prompt) item.append(node("p", `${tr("you")} · ${prompt}`, "prompt"));
@@ -301,6 +321,19 @@ function replyNode(reply, prompt) {
   if (reply.persona_sources.length) {
     item.append(references("personaSources", reply.persona_sources, (ref) => `${ref.card_id} · ${ref.source_id}`));
   }
+  for (const ref of reply.activity || []) {
+    const time = new Date(ref.checked_at).toLocaleString(state.lang, { dateStyle: "short", timeStyle: "short" });
+    const line = node("p", tr("activity_" + ref.source) + " · " + time, "muted activity-source");
+    for (const article of ref.links) {
+      if (!article.link.startsWith("https://elpais.com/")) continue;
+      const link = node("a", article.title);
+      link.href = article.link;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      line.append(document.createElement("br"), link);
+    }
+    item.append(line);
+  }
   return item;
 }
 
@@ -313,7 +346,11 @@ function refreshSwitch() {
   $("enable").setAttribute("aria-pressed", String(state.enabled));
   $("send").disabled = !state.enabled || state.sending || state.dictating || state.demoBusy;
   $("send").textContent = tr(state.sending ? "sending" : "send");
-  $("composer-note").textContent = tr($("audience").value === "third_party" ? "thirdNote" : "ownerNote");
+  $("composer-note").textContent = tr(activityChat() ? "activityNote" : $("audience").value === "third_party" ? "thirdNote" : "ownerNote");
+  $("chat-sources").hidden = !state.hasActivity || $("audience").value !== "owner";
+  $("demo-label").hidden = !$("chat-sources").hidden;
+  $("activity-refresh").hidden = !activityChat();
+  $("activity-refresh").disabled = $("chat-source").disabled = state.sending || state.dictating || state.demoBusy;
   $("voice-enabled").disabled = $("voice-profile").disabled = !state.voice || state.savingVoice;
   $("voice-ack").disabled = !state.voice || state.savingVoice;
   $("dictation-pause").disabled = !state.voice || state.savingVoice || state.dictating;
@@ -379,7 +416,7 @@ function refreshSwitch() {
 function renderDemoSetup() {
   const status = state.demoSetup?.state;
   const action = demoActions[status];
-  $("demo-help").hidden = !demoMessages[status];
+  $("demo-help").hidden = activityChat() || !demoMessages[status];
   notice("demo-status", demoMessages[status]);
   $("demo-action").hidden = !action;
   $("demo-action").disabled = state.demoBusy || state.sending || state.dictating;
@@ -766,7 +803,7 @@ async function toggleMicrophone() {
 
 function renderUnsentDrafts() {
   const container = $("unsent-drafts");
-  const drafts = state.unsent[$("audience").value];
+  const drafts = state.unsent[threadKey()];
   container.hidden = drafts.length === 0;
   container.replaceChildren(...drafts.map((submission, index) => {
     const details = node("details");
@@ -787,8 +824,8 @@ function renderUnsentDrafts() {
 }
 
 function renderChat() {
-  const messages = state.messages[$("audience").value];
-  const empty = node("p", tr(state.enabled ? "start" : "off"), "muted empty");
+  const messages = state.messages[threadKey()];
+  const empty = node("p", tr(state.enabled ? (activityChat() ? "activityStart" : "start") : "off"), "muted empty");
   $("turns").replaceChildren(...(messages.length ? messages.map(({ reply, prompt }) => replyNode(reply, prompt)) : [empty]));
   renderUnsentDrafts();
   refreshSwitch();
@@ -1006,6 +1043,20 @@ document.querySelectorAll("[data-panel]").forEach((item) => {
 $("nav-chat").setAttribute("aria-pressed", "true");
 $("nav-trial").setAttribute("aria-pressed", "false");
 $("nav-audit").setAttribute("aria-pressed", "false");
+$("chat-source").addEventListener("change", () => {
+  stopVoice();
+  notice("chat-status");
+  renderChat();
+});
+$("activity-refresh").addEventListener("click", async () => {
+  $("activity-refresh").disabled = true;
+  try {
+    const result = await api("/api/activity/refresh", "POST");
+    if (!result.activity_sources.length) throw new Error("activity_unavailable");
+    notice("chat-status", "activityRefreshed");
+  } catch (error) { notice("chat-status", error.message, true); }
+  finally { refreshSwitch(); }
+});
 $("audience").addEventListener("change", () => {
   stopVoice();
   renderChat();
@@ -1139,8 +1190,9 @@ $("composer").addEventListener("submit", (event) => {
   input.value = "";
   input.focus();
   const turn = { message, audience: $("audience").value, intent: $("intent").value, lang: state.lang };
-  const previous = state.messages[turn.audience].at(-1);
-  if (previous?.reply.kind === "answer" && !previous.reply.evidence.length) {
+  if (activityChat()) turn.activity = true;
+  const previous = state.messages[threadKey(turn)].at(-1);
+  if (previous && (turn.activity || previous.reply.kind === "answer") && !previous.reply.evidence.length) {
     turn.previous = { request: previous.prompt, answer: previous.reply.text };
   }
   void sendTurn({ turn, draft });
@@ -1163,7 +1215,7 @@ async function sendTurn(submission) {
   let delivered = false;
   const showReply = (reply) => {
     delivered = true;
-    state.messages[audience].push({ prompt: message, reply });
+    state.messages[threadKey(turn)].push({ prompt: message, reply });
     notice("chat-status");
     renderChat();
   };
@@ -1174,11 +1226,11 @@ async function sendTurn(submission) {
   } catch (error) {
     if (!delivered) {
       const input = $("message");
-      if ($("audience").value === audience && input.value === "") {
+      if (threadKey() === threadKey(turn) && input.value === "") {
         input.value = draft;
         state.restoredDraft = submission;
       } else {
-        state.unsent[audience].push(submission);
+        state.unsent[threadKey(turn)].push(submission);
       }
     }
     const code = error.message;
@@ -1221,6 +1273,7 @@ try {
   const session = await api("/api/session");
   document.title = $("brand").textContent = session.name;
   state.enabled = session.enabled;
+  state.hasActivity = Boolean(session.activity_sources?.length);
   state.voice = session.voice;
   engineRequest += 1;
   state.demoSetup = session.demo_setup;
