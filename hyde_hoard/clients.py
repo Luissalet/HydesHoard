@@ -1,5 +1,6 @@
 """Local transports with separate credentials and no service autostart."""
 
+from collections.abc import Callable
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -183,7 +184,8 @@ class HubModel:
     client: httpx.Client | None = None
 
     def draft(self, messages: list[dict], schema: dict, *, timeout_s: float = 38,
-              max_tokens: int = 450, effort: str | None = None, call: ReleaseModelCall | None = None) -> dict:
+              max_tokens: int = 450, effort: str | None = None, call: ReleaseModelCall | None = None,
+              observe_draft: Callable[[object], None] | None = None) -> dict:
         try:
             url = local_url(self.base_url)
             origin = urlsplit(url)
@@ -221,9 +223,11 @@ class HubModel:
                 call.read_completion(data)
             if not isinstance(data, dict) or data.get("ok") is not True:
                 raise ValueError("model failed")
+            draft = data.get("json")
+            if observe_draft is not None:
+                observe_draft(draft)
             if data.get("completed") is False or data.get("finish_reason") in ("length", "max_tokens"):
                 raise DomainError("invalid_reply", 502)
-            draft = data.get("json")
             if not isinstance(draft, dict):
                 raise DomainError("invalid_reply", 502)
             return draft

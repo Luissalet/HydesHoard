@@ -6,6 +6,7 @@ from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -19,6 +20,7 @@ from pydantic import ValidationError
 
 from .activity import activity_answer
 from .clients import HubModel, ReleaseModelCall
+from .draft_trace import CAPTURE_ENV, DraftAttempt, capture_rejected_draft, draft_metadata
 from .errors import DomainError
 from .models import (
     CountedAdviceDraft, Draft, Evidence, FactCheck, InputCheck, PreviousAnswer, ReleaseCheck, TimedPlanDraft, Turn,
@@ -715,6 +717,21 @@ class TurnTiming:
         self.id = uuid4().hex
         self._release_attempt = 0
         self._draft_discards = []
+        self.current_draft: DraftAttempt | None = None
+        self._draft_attempt = 0
+
+    def begin_draft(self) -> DraftAttempt:
+        self._draft_attempt += 1
+        self.current_draft = DraftAttempt(self._draft_attempt)
+        return self.current_draft
+
+    def trace_draft(self, draft: DraftAttempt | None, code: str, rule: str) -> None:
+        if draft is None or draft.rejected:
+            return
+        draft.rejected = True
+        with suppress(sqlite3.Error, OSError):
+            self.audit.trace_draft(self.id, draft, code, rule)
+        draft.raw = None
 
     def discard_draft(self, attempt: int, code: str, rule: str) -> None:
         self._draft_discards.append({"attempt": attempt, "code": code, "rule": rule})
@@ -724,7 +741,9 @@ class TurnTiming:
             self._release_attempt += 1
             return self._release_attempt
 
-    def discard_release(self, attempt: int, code: str, rule: str, calls: list[ReleaseModelCall]) -> None:
+    def discard_release(self, attempt: int, code: str, rule: str, calls: list[ReleaseModelCall],
+                        draft: DraftAttempt | None = None) -> None:
+        self.trace_draft(draft, code, rule)
         # Trace storage must not override the existing delivery or refusal.
         with suppress(sqlite3.Error):
             self.audit.release_discard(self.id, attempt, code, rule, [call.record() for call in calls])
@@ -744,6 +763,8 @@ class TurnTiming:
             record["timings_ms"] = dict(self.values)
             audited = {**record, "draft_discards": self._draft_discards} if self._draft_discards else record
             self.audit.add(audited)
+            if self.current_draft is not None:
+                self.current_draft.raw = None
             self._turn_id = record["id"]
 
     def heard(self, *, lead):
@@ -763,8 +784,17 @@ class TurnTiming:
 
 
 class Audit:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, draft_capture_dir: Path | None = None):
         self.path = path
+        self.draft_capture_dir = None
+        if draft_capture_dir is not None and (configured := os.environ.get(CAPTURE_ENV)):
+            data_dir = path.resolve().parent
+            output = draft_capture_dir.resolve()
+            declared = Path(configured)
+            if (not declared.is_absolute() or output != declared.resolve()
+                    or output == data_dir or output.parent != data_dir.parent):
+                raise ValueError("Draft capture must use the configured sibling of the data directory.")
+            self.draft_capture_dir = output
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(path)) as db, db:
             db.execute("CREATE TABLE IF NOT EXISTS turns (seq INTEGER PRIMARY KEY, record TEXT NOT NULL)")
@@ -773,6 +803,22 @@ class Audit:
                 seq INTEGER PRIMARY KEY, turn_id TEXT NOT NULL, attempt INTEGER NOT NULL,
                 code TEXT NOT NULL, rule TEXT NOT NULL, model_calls TEXT NOT NULL
             )""")
+
+            db.execute("""CREATE TABLE IF NOT EXISTS draft_attempt_discards (
+                seq INTEGER PRIMARY KEY, turn_id TEXT NOT NULL, attempt INTEGER NOT NULL,
+                code TEXT NOT NULL, rule TEXT NOT NULL, form TEXT NOT NULL, item_count INTEGER NOT NULL,
+                has_quoted_phrase INTEGER NOT NULL, length_chars INTEGER NOT NULL
+            )""")
+
+    def trace_draft(self, turn_id: str, draft: DraftAttempt, code: str, rule: str) -> None:
+        form, count, quoted, length, parts = draft_metadata(draft.raw)
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("""INSERT INTO draft_attempt_discards
+                (turn_id, attempt, code, rule, form, item_count, has_quoted_phrase, length_chars)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                       (turn_id, draft.number, code, rule, form, count, quoted, length))
+        if self.draft_capture_dir is not None and any(parts):
+            capture_rejected_draft(self.draft_capture_dir, turn_id, draft.number, rule, parts)
 
     def release_discard(self, turn_id: str, attempt: int, code: str, rule: str, calls: list[dict]) -> None:
         with closing(sqlite3.connect(self.path)) as db, db:
@@ -993,7 +1039,8 @@ class Conversation:
             return []
         return [item for index, item in enumerate(evidence, 1) if index in supported]
 
-    def _assess_release(self, turn: Turn, candidate: dict, generation: int, timing: TurnTiming, *,
+    def _assess_release(self, turn: Turn, candidate: dict, generation: int, timing: TurnTiming,
+                        draft: DraftAttempt | None = None, *,
                         language_examples: bool = False) -> tuple[ReleaseCheck, int, list[ReleaseModelCall]]:
         self._check(generation)
         attempt = timing.next_release_attempt()
@@ -1011,21 +1058,21 @@ class Conversation:
                 ], ReleaseCheck.model_json_schema(), release_calls=calls, timeout_s=15, max_tokens=256)
         except DomainError as exc:
             if calls and exc.code in ("invalid_reply", "model_unavailable", "hub_authorization_required"):
-                timing.discard_release(attempt, exc.code, "model_response", calls)
+                timing.discard_release(attempt, exc.code, "model_response", calls, draft)
             raise
         try:
             check = ReleaseCheck.model_validate(result)
         except ValidationError:
-            timing.discard_release(attempt, "invalid_reply", "verdict_schema", calls)
+            timing.discard_release(attempt, "invalid_reply", "verdict_schema", calls, draft)
             raise DomainError("invalid_reply", 502) from None
         if check.identity_conflict == "present" and turn.audience == "third_party":
-            timing.discard_release(attempt, "disclosure_required", "identity_conflict", calls)
+            timing.discard_release(attempt, "disclosure_required", "identity_conflict", calls, draft)
             raise DomainError("disclosure_required", 403)
         if check.identity_conflict != "absent" or "uncertain" in check.model_dump().values():
             rule = ("identity_conflict" if check.identity_conflict != "absent"
                     else "autobiography_uncertain" if check.autobiography == "uncertain"
                     else "source_attribution_uncertain")
-            timing.discard_release(attempt, "invalid_reply", rule, calls)
+            timing.discard_release(attempt, "invalid_reply", rule, calls, draft)
             raise DomainError("invalid_reply", 502)
         return check, attempt, calls
 
@@ -1059,7 +1106,7 @@ class Conversation:
         return invoke({**options, "timeout_s": 6})
 
     def _draft(self, turn: Turn, sheet: dict, generation: int, timing: TurnTiming, *,
-               task: bool, archive_quotes: tuple[str, ...] = ()) -> Draft:
+               task: bool, observation: DraftAttempt, archive_quotes: tuple[str, ...] = ()) -> Draft:
         self._check(generation)
         payload = {"request": turn.message, "intent": turn.intent, "lang": turn.lang, "traits": sheet["traits"]}
         normalized_request = _normalized_output(turn.message).strip("¿?¡!. ")
@@ -1139,12 +1186,16 @@ class Conversation:
         max_tokens = 700
         if schema is CountedAdviceDraft:
             max_tokens = max(max_tokens, min(count * 128, 3000))
+        options = {"max_tokens": max_tokens, "effort": "off"} if task else {}
+        if isinstance(self.model, HubModel):
+            options["observe_draft"] = observation.observe
         try:
             with timing.measure("generation"):
                 raw = self._model_call(generation, [
                     {"role": "system", "content": instructions},
                     {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-                ], output_schema, **({"max_tokens": max_tokens, "effort": "off"} if task else {}))
+                ], output_schema, **options)
+            observation.observe(raw)
         except DomainError as exc:
             if exc.code == "invalid_reply":
                 rule = "advice_model_output" if schema is CountedAdviceDraft else "model_output"
@@ -1155,6 +1206,7 @@ class Conversation:
         elif isinstance(raw, dict) and raw.get("kind") == "memory" and (
             turn.audience == "owner" or raw.get("text") == ""
         ):
+            timing.trace_draft(observation, "memory_redirect", "draft_memory")
             return Draft(kind="memory", text="")
         else:
             try:
@@ -1178,6 +1230,7 @@ class Conversation:
         recollection_text = _normalized_output(_QUOTED_EXAMPLE.sub(" ", draft.text)) if language_examples else normalized
         local_memory = not archive_quotes and _PERSONAL_RECOLLECTION.search(recollection_text)
         if local_memory and turn.audience == "owner":
+            timing.trace_draft(observation, "memory_redirect", "local_memory")
             return Draft(kind="memory", text="")
 
         try:
@@ -1197,7 +1250,7 @@ class Conversation:
             candidate["archive_quotes"] = archive_quotes
         try:
             assessment, release_attempt, calls = self._assess_release(
-                turn, candidate, generation, timing,
+                turn, candidate, generation, timing, observation,
                 language_examples=language_examples,
             )
         except DomainError as exc:
@@ -1206,14 +1259,14 @@ class Conversation:
             raise
         if draft.kind == "memory" or local_memory or assessment.autobiography == "present":
             rule = "autobiography" if assessment.autobiography == "present" else "local_memory"
-            timing.discard_release(release_attempt, "memory_redirect", rule, calls)
+            timing.discard_release(release_attempt, "memory_redirect", rule, calls, observation)
             return Draft(kind="memory", text="")
         if assessment.source_attribution == "present" or _contains_citation_marker(normalized):
             rule = "source_attribution" if assessment.source_attribution == "present" else "citation_marker"
-            timing.discard_release(release_attempt, "unsupported_citation", rule, calls)
+            timing.discard_release(release_attempt, "unsupported_citation", rule, calls, observation)
             raise _DraftRejection("source_attribution", "unsupported_citation")
         if assessment.autobiography != "absent" or assessment.source_attribution != "absent":
-            timing.discard_release(release_attempt, "invalid_reply", "verdict_not_clear", calls)
+            timing.discard_release(release_attempt, "invalid_reply", "verdict_not_clear", calls, observation)
             raise _DraftRejection("release_check")
         if turn.intent in ("opinion", "inference"):
             draft = draft.model_copy(update={"kind": turn.intent})
@@ -1221,9 +1274,20 @@ class Conversation:
 
     def _generate_reply(self, turn: Turn, sheet: dict, generation: int, timing: TurnTiming, *,
                         task: bool, archive_quotes: tuple[str, ...] = ()) -> Draft:
-        draft = self._draft(turn, sheet, generation, timing, task=task, archive_quotes=archive_quotes)
-        if task and draft.kind == "memory":
-            raise _DraftRejection("task_memory")
+        observation = timing.begin_draft()
+        try:
+            draft = self._draft(turn, sheet, generation, timing, task=task, observation=observation, archive_quotes=archive_quotes)
+            if task and draft.kind == "memory":
+                raise _DraftRejection("task_memory")
+        except DomainError as exc:
+            rule = exc.rule if isinstance(exc, _DraftRejection) else {
+                "disclosure_required": "draft_identity_conflict",
+                "model_unavailable": "draft_transport",
+                "hub_authorization_required": "draft_transport",
+                "disabled": "draft_disabled",
+            }.get(exc.code, "draft_validation")
+            timing.trace_draft(observation, exc.code, rule)
+            raise
         return draft
 
     def _recall_parts(self, parts: list[Turn], generation: int, timing: TurnTiming,
@@ -1368,16 +1432,26 @@ class Conversation:
                     evidence = []
                     draft = Draft(kind="memory", text="")
             with timing.measure("publication"):
-                latest = self._sheet(turn, generation)
+                try:
+                    latest = self._sheet(turn, generation)
+                except DomainError as exc:
+                    timing.trace_draft(timing.current_draft, exc.code, "publication_access")
+                    raise
             if latest["fingerprint"] != sheet["fingerprint"]:
+                timing.trace_draft(timing.current_draft, "persona_changed", "publication_fingerprint_changed")
                 if attempt:
                     raise DomainError("persona_changed", 409)
                 sheet = latest
                 continue
             if latest != sheet:
+                timing.trace_draft(timing.current_draft, "invalid_persona", "publication_sheet_changed")
                 raise DomainError("invalid_persona", 502)
             with self._lock:
-                self._check(generation)
+                try:
+                    self._check(generation)
+                except DomainError as exc:
+                    timing.trace_draft(timing.current_draft, exc.code, "publication_access")
+                    raise
                 record = self._record(turn, draft, sheet, evidence, missing=missing, turn_id=timing.id)
                 timing.publish(record)
                 return record

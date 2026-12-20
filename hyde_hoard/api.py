@@ -24,6 +24,7 @@ from .activity import BrowserTurn
 from .conversation import Audit, Conversation, TurnTiming
 from .demo import style_demo
 from .demo_setup import DemoSetup
+from .draft_trace import CAPTURE_ENV, isolated_capture_dir
 from .errors import DomainError
 from .rehearsal import Guide
 from .prosody import Drill, drill
@@ -73,7 +74,11 @@ class AvatarEngineAction(StrictModel):
 def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=None, token: str | None = None,
                token_file: Path | None = None, voice: Voice | None = None,
                demo_setup: DemoSetup | None = None, avatar: AvatarLink | None = None,
-               avatar_engine: AvatarEngine | None = None) -> FastAPI:
+               avatar_engine: AvatarEngine | None = None, draft_capture_dir: Path | None = None) -> FastAPI:
+    if draft_capture_dir is not None and os.environ.get(CAPTURE_ENV):
+        draft_capture_dir = isolated_capture_dir(str(draft_capture_dir), data_dir, port)
+    else:
+        draft_capture_dir = None
     app = FastAPI(title=display_name(), version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
     install_guard(app, port_getter=lambda: port, strict_ports=True)
     owner_session = token_urlsafe(32)
@@ -94,7 +99,7 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
             return avatar
         return avatar_engine.link() if avatar_engine is not None else None
 
-    conversation = Conversation(dorian or DorianTools(None), model, Audit(data_dir / "audit.sqlite3"))
+    conversation = Conversation(dorian or DorianTools(None), model, Audit(data_dir / "audit.sqlite3", draft_capture_dir=draft_capture_dir))
     voice = voice if voice is not None else Voice(data_dir / "voice-settings.json")
     studio = Studio(data_dir, voice, avatar_engine, model)
     app.state.studio = studio
