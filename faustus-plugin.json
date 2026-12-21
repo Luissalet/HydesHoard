@@ -1,6 +1,7 @@
 {
   "schema": 1,
   "x-family": {
+    "isolated_instance": {"data_env": "HYDE_DATA_DIR", "port_env": "HYDE_PORT", "token_env": "HYDE_TOKEN_FILE"},
     "hosted": {"ok": false, "why": {"es": "El avatar y la voz se quedan cargados en la gráfica.", "en": "The avatar and the voice stay loaded on the graphics card."}}
   },
   "id": "hyde",
