@@ -100,12 +100,26 @@ Open **Hyde's Hoard** from the local Hub. The default local address is `http://1
 
 Start the demo archive from the local Hub, then select **Prepare the demo** in Hyde. The owner can turn on the double before or after preparing the sheet. Successful setup retries a pending turn if the double is on. To revoke the managed grant and undo access settings that Hyde can still attribute to its setup, open **Demo settings** and choose **Undo demo setup**. The synthetic examples stay in the archive.
 
-For development from a checkout with Python 3.11 or later:
+It needs Python 3.11 or later:
+
+Windows:
 
 ```powershell
+git clone https://github.com/Luissalet/HydesHoard.git
+cd HydesHoard
 python -m venv .venv
 .venv\Scripts\python -m pip install .
-.venv\Scripts\python -m hyde_hoard --no-browser
+.venv\Scripts\python -m hyde_hoard   # http://127.0.0.1:5254
+```
+
+Linux and macOS:
+
+```sh
+git clone https://github.com/Luissalet/HydesHoard.git
+cd HydesHoard
+python3 -m venv .venv
+.venv/bin/python -m pip install .
+.venv/bin/python -m hyde_hoard   # http://127.0.0.1:5254
 ```
 
 Demo setup uses `HYDE_DORIAN_DEMO_URL`, which defaults to `http://127.0.0.1:18743`. Hyde saves the managed credential in `<data_dir>/dorian-credential.json` and checks its expiry when it is used. Hyde can renew it if the demo archive still authorises access. Development and test installations can supply `HYDE_DORIAN_CREDENTIAL_FILE` with a loopback `url` and `token`. That file takes priority when it exists. Hyde leaves its permissions to the caller. The grant needs `persona.owner.read` for **Just me** and `persona.third_party.read` for **Third parties**.

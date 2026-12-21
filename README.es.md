@@ -100,12 +100,26 @@ Abre **Hyde's Hoard** desde el Hub local. La dirección local predeterminada es 
 
 Arranca el archivo de demostración desde el Hub local y pulsa **Preparar la demostración** en Hyde. Puedes activar el doble antes o después de preparar la ficha. Si la preparación acaba correctamente y el doble está activo, Hyde reintenta el turno pendiente. Para revocar el permiso gestionado y deshacer los ajustes de acceso que Hyde aún puede atribuir a su preparación, abre **Ajustes de demostración** y pulsa **Deshacer la preparación de la demostración**. Los ejemplos sintéticos se conservan en el archivo.
 
-Para desarrollar desde el código fuente con Python 3.11 o posterior:
+Necesita Python 3.11 o posterior:
+
+Windows:
 
 ```powershell
+git clone https://github.com/Luissalet/HydesHoard.git
+cd HydesHoard
 python -m venv .venv
 .venv\Scripts\python -m pip install .
-.venv\Scripts\python -m hyde_hoard --no-browser
+.venv\Scripts\python -m hyde_hoard   # http://127.0.0.1:5254
+```
+
+Linux y macOS:
+
+```sh
+git clone https://github.com/Luissalet/HydesHoard.git
+cd HydesHoard
+python3 -m venv .venv
+.venv/bin/python -m pip install .
+.venv/bin/python -m hyde_hoard   # http://127.0.0.1:5254
 ```
 
 La preparación usa `HYDE_DORIAN_DEMO_URL`, que apunta por defecto a `http://127.0.0.1:18743`. Hyde guarda la credencial que crea en `<data_dir>/dorian-credential.json` y comprueba su caducidad al usarla. Hyde puede renovarla si el archivo de demostración sigue autorizando el acceso. En desarrollo y pruebas se puede indicar `HYDE_DORIAN_CREDENTIAL_FILE` con una `url` de bucle local y un `token`. Ese fichero tiene prioridad cuando existe. Sus permisos quedan a cargo de quien lo configuró. La concesión requiere `persona.owner.read` para **Solo para mí** y `persona.third_party.read` para **Terceros**.
