@@ -1,5 +1,8 @@
 {
   "schema": 1,
+  "x-family": {
+    "hosted": {"ok": false, "why": {"es": "El avatar y la voz se quedan cargados en la gráfica.", "en": "The avatar and the voice stay loaded on the graphics card."}}
+  },
   "id": "hyde",
   "name": "Hyde's Hoard",
   "purpose": "Local written and spoken conversations and blind style review with audience-scoped demo evidence.",
