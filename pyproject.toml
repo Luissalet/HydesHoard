@@ -22,7 +22,7 @@ hyde = "hyde_hoard.__main__:main"
 include = ["hyde_hoard*"]
 
 [tool.setuptools.package-data]
-hyde_hoard = ["static/*", "persona-sheet.v1.schema.json", "hoard_link/_data/*.json", "hoard_link/ui/hoard-theme.css", "hoard_link/VENDORED.txt", "hoard_link/LICENSE"]
+hyde_hoard = ["static/*", "persona-sheet.v1.schema.json", "hoard_link/_data/*.json", "hoard_link/ui/*", "hoard_link/ui/fonts/*", "hoard_link/VENDORED.txt", "hoard_link/LICENSE"]
 
 [tool.setuptools.data-files]
 "share/hyde" = ["faustus-plugin.json", "app-icon.png"]

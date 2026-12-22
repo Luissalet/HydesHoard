@@ -86,7 +86,7 @@ function graph(canvas, points, bounds, length, t) {
   const median=notes=>notes.slice().sort((a,b)=>a-b)[Math.floor(notes.length/2)];
   const n=Math.floor(pitched.length/3);
   const change=n>=3 ? 12*Math.log2(median(pitched.slice(-n))/median(pitched.slice(0,n))) : null;
-  const meter=(bounds[1]-bounds[0])+" ms · "+(pitched.length>=3 ? Math.round(median(pitched))+" Hz" :
+  const meter=(bounds[1]-bounds[0])+" ms, "+(pitched.length>=3 ? Math.round(median(pitched))+" Hz" :
     t("Tono no detectado","Pitch not detected"));
   return {meter,change};
 }
@@ -210,7 +210,7 @@ export function prosodyPanel($,t,lang,api,operation,refresh,renderLibrary,inform
       const region=focus===example.word && example.region;
       player.select(region || estimate(text,focus,example.duration));
       $("excerpt").textContent=t("Oír «","Play “")+label+t("»","”")+
-        (focus===example.word && example.region ? "" : t(" · aprox."," · approx."));
+        (focus===example.word && example.region ? "" : t(", aprox.",", approx."));
       $("drills").replaceChildren();
     };
     updateWord();

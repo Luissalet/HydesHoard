@@ -18,6 +18,16 @@ Hyde is a local browser app for trying a digital double in writing and by voice.
 - **Blind style review.** Open **Style trial** and choose **Start demo trial** to compare synthetic A/B pairs. Rate catchphrases, turns of phrase, rhythm, humour and register. You can abstain on any dimension or on a whole pair if you recognise its authorship. The reference and double slots are revealed after submission, with separate rating and abstention counts for each dimension.
 - **Style judgments for Dorian's Hoard.** From a reflection card, Dorian sends `compare_style_pair`: the owner's literal excerpts and two replies by reference. Hyde reads the two replies (Dorian's own items and the request's Atlas files through Dorian's family route), asks the common model which reply is closer to the excerpts (`left`, `right` or `tie`, with a short reason), files the judgment as a JSON file in the request's Atlas project and returns a receipt with that exact file revision, the choice, the reason and the file's digest. It answers `pending` at once and works in the background; `family_delivery_get` returns the same receipt for the same request id, also after a restart.
 
+### Scripts
+
+**Scripts** (`/#scripts`) prepares what you are going to say in front of the camera. Paste a text, open a document (TXT, Markdown, HTML, PDF, DOCX, ODT, RTF, EPUB or PPTX) or receive it from another app: the notes of a presentation, a chapter, a saved page. Headings are sections, and what goes in brackets is a direction that is not said. Each paragraph shows when it starts, at the pace measured in your takes or 150 words a minute, and the panel says how much is missing or left over for the length you want.
+
+**Rehearse** opens a teleprompter beside the lens. With **Follow my voice** the text moves with what you say: skip a paragraph, go back or improvise, and it finds the place. With **Steady pace** it moves by itself. Space starts and pauses, the arrows change sentence, and the text can be made bigger or mirrored for a glass. The camera is only shown. Neither picture nor sound is recorded; Boltagon recognises each phrase, and Hyde keeps the words and the measurements on this computer.
+
+When you finish, the script shows which sentences you said as written, which in other words, which you skipped and which you repeated, with the pace, the pauses, the fillers and how long each section lasted against what was expected. **Use what I said** changes a sentence of the script for the one that came out. Changes can be undone.
+
+An agent can read a script and the measurements of its rehearsals, but not the words that were heard, and propose a shorter version: each change appears in its paragraph, to be kept or discarded.
+
 ### Voice and expression studio
 
 Open **Studio** or `/#studio` with FFmpeg on the server and a WebM recording browser. **Set up camera** opens a preview. **Start recording** starts a spoken prompt and a countdown. A red indicator marks each recording. Video call is a local rehearsal with a voice guide. It sends the last transcript to the shared model for one follow-up, falling back to local questions. Other modes offer readings, emotional dialogues and silent facial exercises.
@@ -146,6 +156,9 @@ The manifest registers the app as `hyde`. Its stdio MCP bridge, `mcp_server.py`,
 | `hyde_trial_read` | Read a blind packet or its reveal after the owner submits scores. |
 | `hyde_trial_undo` | Discard a packet using its undo token. |
 | `compare_style_pair` | Receive Dorian's style comparison (envelope `v`, `request_id`, `flow_id`, `origin`, `scope`, `project`, `payload` with `prompt`, `examples` and `variants`). Returns a pending, done or failed receipt. |
+| `script_create` / `script_list` / `script_get` | Keep a text or a document as a script, search scripts, and read one by blocks with its times and the measurements of its rehearsals. |
+| `script_edit` / `script_export` | Change a script by blocks, with undo, or return it as Markdown or text. |
+| `proposal_open` / `proposal_ready` / `proposal_decide` | Propose changes to a script, so the person keeps or discards each one. |
 | `family_delivery_get` | Read the receipt of a style comparison by `request_id`; `missing` for an unknown id. |
 
 For direct HTTP integration, use `GET /api/health` for readiness, `GET /api/agent/tools` for the tool catalogue and `POST /api/agent/call` with the app bearer credential to invoke a tool. The owner controls the switch, reviews the activity log and submits blind scores in the browser. See the [agent contract](FAUSTUS.md).

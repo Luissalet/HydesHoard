@@ -31,7 +31,7 @@ def test_composer_keeps_sent_and_next_drafts_separate():
                 })
             else:
                 assets = {"/": "index.html", "/static/app.js": "app.js", "/static/voice.js": "voice.js",
-                          "/static/avatar.js": "avatar.js", "/static/app.css": "app.css"}
+                          "/static/avatar.js": "avatar.js", "/static/studio-icons.js": "studio-icons.js", "/static/app.css": "app.css"}
                 if url.path in assets:
                     route.fulfill(path=STATIC / assets[url.path])
                 else:
@@ -71,7 +71,7 @@ def test_composer_keeps_sent_and_next_drafts_separate():
         success("Respuesta al segundo.")
         playwright.expect(box).to_have_value("")
         assert sent == ["Primero", "Segundo"]
-        assert page.locator("#turns .prompt").all_text_contents() == ["Tú · Primero", "Tú · Segundo"]
+        assert page.locator("#turns .prompt").all_text_contents() == ["Primero", "Segundo"]
 
         submit("  Recuperar si falla  ")
         failure()
@@ -95,7 +95,7 @@ def test_voice_grant_import_keeps_default_and_clears_the_key():
     grant = {"profile_id": profile_id, "app_id": "hyde", "key": key}
     settings = {"enabled": False, "profiles": ["default"], "voice_profile": "default", "acknowledge": True}
     assets = {"/": "index.html", "/static/app.js": "app.js", "/static/voice.js": "voice.js",
-              "/static/avatar.js": "avatar.js", "/static/app.css": "app.css"}
+              "/static/avatar.js": "avatar.js", "/static/studio-icons.js": "studio-icons.js", "/static/app.css": "app.css"}
 
     with playwright.sync_playwright() as agent:
         browser = agent.chromium.launch(channel="chrome", headless=True, args=["--mute-audio", "--disable-gpu"])
@@ -163,7 +163,7 @@ def test_voice_grant_file_import_uses_the_same_checks_and_never_keeps_the_key(tm
     grant_file.write_text(body, encoding="utf-8")
     settings = {"enabled": False, "profiles": ["default"], "voice_profile": "default", "acknowledge": True}
     assets = {"/": "index.html", "/static/app.js": "app.js", "/static/voice.js": "voice.js",
-              "/static/avatar.js": "avatar.js", "/static/app.css": "app.css"}
+              "/static/avatar.js": "avatar.js", "/static/studio-icons.js": "studio-icons.js", "/static/app.css": "app.css"}
     with playwright.sync_playwright() as agent:
         browser = agent.chromium.launch(channel="chrome", headless=True, args=["--mute-audio", "--disable-gpu"])
         try:
@@ -229,7 +229,7 @@ def test_voice_grant_files_latest_choice_wins_and_keys_never_reach_the_page(tmp_
     keys = [other["key"]] + [grant["key"] for grant in grants.values()]
     settings = {"enabled": False, "profiles": ["default"], "voice_profile": "default", "acknowledge": True}
     assets = {"/": "index.html", "/static/app.js": "app.js", "/static/voice.js": "voice.js",
-              "/static/avatar.js": "avatar.js", "/static/app.css": "app.css"}
+              "/static/avatar.js": "avatar.js", "/static/studio-icons.js": "studio-icons.js", "/static/app.css": "app.css"}
     with playwright.sync_playwright() as agent:
         browser = agent.chromium.launch(channel="chrome", headless=True, args=["--mute-audio", "--disable-gpu"])
         try:
@@ -281,7 +281,7 @@ def test_a_slow_grant_file_never_overrides_a_grant_pasted_after_choosing_it(tmp_
     grant_file.write_text(json.dumps(slow), encoding="utf-8")
     settings = {"enabled": False, "profiles": ["default"], "voice_profile": "default", "acknowledge": True}
     assets = {"/": "index.html", "/static/app.js": "app.js", "/static/voice.js": "voice.js",
-              "/static/avatar.js": "avatar.js", "/static/app.css": "app.css"}
+              "/static/avatar.js": "avatar.js", "/static/studio-icons.js": "studio-icons.js", "/static/app.css": "app.css"}
     with playwright.sync_playwright() as agent:
         browser = agent.chromium.launch(channel="chrome", headless=True, args=["--mute-audio", "--disable-gpu"])
         try:

@@ -35,6 +35,15 @@ The table lists Hyde's own tools. If skills are installed on the app's shelf, th
 
 The audit of a delivered reply is append-only. Trial data and reveal keys live in separate in-memory state. Scores summarize each dimension's human judgments and exclude abstentions from the denominator. Older audit entries have no policy field. Synthetic style trials report ratings and abstentions.
 
+## Scripts
+
+A script is a text to say in front of the camera, with the address `hoard://hyde/script/{id}`. Any text or document of the family can become one, and it goes out as Markdown or plain text.
+
+- `script_create` takes `text` or a document `path`, with optional `title`, `lang`, `target_s` (seconds it should last) and `source`. Headings are sections; a line in `[brackets]` is a direction that is not said.
+- `script_get` returns `blocks` (`id`, `kind`: `say`, `heading` or `cue`, `text`, `at_ms`, `ms`), `seconds`, `target_s` and `tries`. Each try has `seconds`, `wpm`, the sentences `said`, `changed`, `skipped`, `repeated` and `unread`, `fillers`, `pauses`, `sections` with real and expected times, and `sentences` by block and index. What was heard stays with the owner and is never returned to agents.
+- `script_edit` works by block: `edit`, `add`, `remove`, `rewrite`, `settings`, `undo`, `delete`, `restore`. Pass `revision` to detect a concurrent change.
+- To shorten or improve a script, read the last try, call `proposal_open` with the address and the request, use `script_edit` as usual and finish with `proposal_ready`. A sentence that was skipped or repeated in every rehearsal is a good candidate.
+
 ## Guided rehearsal
 
 - `hyde_studio_status` returns counts by expression, duration, available pace estimates, idle selections and media support. `hyde_studio_guide` takes optional `lang`, `mode` (call, profile, read, dialogue, face), `mood` (neutral, joy, surprise, concern, anger, calm) and `skip`. Both are read-only. Neither exposes take IDs, transcripts, grants or media.

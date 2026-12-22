@@ -71,17 +71,17 @@ export function learningPanel($, t, api, selected, renderLibrary, inform, messag
       meter.max = row.goal;
       meter.value = row.seconds;
       $("time-"+key).textContent = duration(row.seconds) + " / " + Math.ceil(row.goal/60) + " min";
-      const count = key === "motion" ? row.count + t(" con voz · "," with speech · ") + row.gestures +
+      const count = key === "motion" ? row.count + t(" con voz, "," with speech, ") + row.gestures +
         t(" gestos"," gestures") + (row.rejected ? ", " + row.rejected + t(" descartados"," rejected") : "") :
         row.count + t(" tomas"," takes");
       $("count-"+key).textContent = count +
-        (row.active && row.enabled !== false ? t(", personalizado",", personalized") : t(" · Modelo base"," · Base model")) +
+        (row.active && row.enabled !== false ? t(", personalizado",", personalized") : t(", modelo base",", base model")) +
         (!row.diverse && row.seconds >= row.goal ? t(", graba frases distintas",", record more distinct phrases") : "");
       const metric = x => key === "asr" ? (x*100).toFixed(1)+"%" : x.toFixed(4);
       const measure = key === "motion" ? t("Error de movimiento","Motion error") :
         key === "asr" ? t("Error de palabras","Word error") : t("Distancia vocal","Voice distance");
       $("eval-"+key).textContent = check ? measure +
-        " · " + metric(check.before) + " → " + metric(check.after) + ", " + check.tested +
+        ", " + metric(check.before) + " → " + metric(check.after) + ", " + check.tested +
         t(" pruebas"," tests") + (check.improved ? t(", aplicado",", applied") : t(", sin cambio",", unchanged")) : "";
     }
     if (lent || returning || (!data.paused && (data.asr.ready || data.voice.ready || data.motion?.ready || data.running))) {

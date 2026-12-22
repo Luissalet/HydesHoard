@@ -18,6 +18,16 @@ Hyde es una aplicación local de navegador para probar un doble digital por escr
 - **Evaluación de estilo a ciegas.** Abre **Ensayo de estilo** y pulsa **Iniciar ensayo demo** para comparar parejas sintéticas A/B. Puntúa muletillas, giros, ritmo, humor y registro. Puedes abstenerte en cada criterio o en toda la pareja si reconoces la autoría. Al enviar la evaluación se revela qué texto era la referencia y cuál el del doble, con el recuento de puntuaciones y abstenciones de cada criterio.
 - **Juicios de estilo para Dorian's Hoard.** Desde una ficha del reflejo, Dorian envía `compare_style_pair`: los extractos literales de la persona titular y dos respuestas por referencia. Hyde lee las dos respuestas (los elementos de Dorian y los archivos de Atlas del envío a través de la ruta de familia de Dorian), pregunta al modelo común cuál se acerca más a los extractos (`left`, `right` o `tie`, con un motivo breve), guarda el juicio como archivo JSON en el proyecto de Atlas del envío y devuelve un recibo con esa revisión exacta del archivo, la elección, el motivo y la huella del archivo. Responde `pending` al momento y trabaja en segundo plano; `family_delivery_get` devuelve el mismo recibo para la misma clave de envío, también tras un reinicio.
 
+### Guiones
+
+**Guiones** (`/#scripts`) prepara lo que vas a decir ante la cámara. Pega un texto, abre un documento (TXT, Markdown, HTML, PDF, DOCX, ODT, RTF, EPUB o PPTX) o recíbelo de otra aplicación: las notas de una presentación, un capítulo, una página guardada. Los títulos son apartados y lo que va entre corchetes es una indicación que no se dice. Cada párrafo lleva el instante en el que empieza, con tu ritmo medido en las tomas o 150 palabras por minuto, y el panel dice cuánto falta o cuánto sobra para la duración que quieres.
+
+**Ensayar** abre un teleprompter junto al objetivo. Con **Sigue mi voz**, el texto avanza con lo que dices: puedes saltarte un párrafo, volver atrás o improvisar, y encuentra el sitio. Con **A ritmo fijo** avanza solo. Espacio empieza y pausa, las flechas cambian de frase, y se puede ampliar la letra o reflejar el texto para un cristal. La cámara solo se enseña. No se graba ni la imagen ni el sonido; Boltagon reconoce cada frase y Hyde guarda las palabras y las medidas en este equipo.
+
+Al terminar, el guion enseña qué frases dijiste igual, cuáles con otras palabras, cuáles saltaste y cuáles repetiste, con el ritmo, las pausas, las muletillas y lo que duró cada apartado frente a lo previsto. **Usar lo que dije** cambia una frase del guion por la que te salió. Los cambios se deshacen.
+
+Un agente puede leer un guion y las medidas de sus ensayos, pero no las palabras que se oyeron, y proponer una versión más corta: cada cambio aparece en su párrafo para conservarlo o descartarlo.
+
 ### Estudio de voz y gestos
 
 Abre **Estudio** o `/#studio`. Necesitas FFmpeg en el servidor y un navegador que grabe WebM. **Preparar cámara** abre una vista previa. **Empezar a grabar** inicia la guía y la cuenta atrás. El indicador rojo identifica cada grabación. La videollamada es un ensayo local con un guía de voz. Usa el texto de tu última respuesta para pedir una repregunta al modelo común. Si no responde, la guía continúa con preguntas locales. También puedes leer, contestar diálogos con distintas emociones y grabar gestos sin micrófono.
@@ -146,6 +156,9 @@ El manifiesto registra la aplicación como `hyde`. Su puente MCP por stdio, `mcp
 | `hyde_trial_read` | Consulta la evaluación a ciegas o el resultado revelado tras el envío de las puntuaciones. |
 | `hyde_trial_undo` | Descarta una evaluación con su token para deshacerla. |
 | `compare_style_pair` | Recibe la comparación de estilo de Dorian (sobre `v`, `request_id`, `flow_id`, `origin`, `scope`, `project`, `payload` con `prompt`, `examples` y `variants`). Devuelve un recibo pendiente, hecho o fallido. |
+| `script_create` / `script_list` / `script_get` | Guarda un texto o un documento como guion, busca guiones y lee uno por bloques con sus tiempos y las medidas de sus ensayos. |
+| `script_edit` / `script_export` | Cambia un guion por bloques, con deshacer, o lo devuelve como Markdown o texto. |
+| `proposal_open` / `proposal_ready` / `proposal_decide` | Propone cambios en un guion para que la persona conserve o descarte cada uno. |
 | `family_delivery_get` | Consulta el recibo de una comparación de estilo por `request_id`; `missing` si la clave no existe. |
 
 Para integrar por HTTP, usa `GET /api/health` para comprobar que la aplicación responde, `GET /api/agent/tools` para consultar el catálogo y `POST /api/agent/call` con la credencial de la aplicación como bearer para invocar una herramienta. La persona titular controla el interruptor, consulta la actividad y envía las puntuaciones en el navegador. Consulta el [contrato para agentes](FAUSTUS.md).

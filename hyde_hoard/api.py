@@ -28,7 +28,12 @@ from .draft_trace import CAPTURE_ENV, isolated_capture_dir
 from .errors import DomainError
 from .rehearsal import Guide
 from .prosody import Drill, drill
+from .script_api import Rehearsals, install_materials, script_proposals, script_routes, script_tools
+from .scripts import ScriptLibrary
 from .studio import Studio, register_studio
+from .hoard_link import fam_gestures, fam_open
+from .hoard_link.agentkit import AppError, call_tool, tool_catalog
+from .hoard_link.fam_proposals import install_fastapi as install_proposals
 from .hoard_link.guard import install_guard
 from .hoard_link.tokens import read_or_create_token
 from .hoard_link import family
@@ -48,6 +53,8 @@ class AgentCall(StrictModel):
     reason: str | None = None
     agent: str | None = None
     session: str | None = None
+    mode: str | None = None
+    proposal: str | None = None
 
 
 class TrialRef(StrictModel):
@@ -109,10 +116,18 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
     style_pairs = StylePairs(data_dir, model)
     app.state.conversation = conversation
     app.state.style_pairs = style_pairs
+    scripts = ScriptLibrary(data_dir, rates=lambda: studio.rates)
+    shared_tools = script_tools(scripts)
+    proposals = script_proposals(data_dir, scripts, shared_tools)
+    app.state.scripts = scripts
 
     @app.exception_handler(DomainError)
     async def domain_failure(_: Request, error: DomainError):
         return JSONResponse({"error": error.code, "code": error.code}, status_code=error.status)
+
+    @app.exception_handler(AppError)
+    async def shared_failure(_: Request, error: AppError):
+        return JSONResponse(error.to_dict(), status_code=error.status)
 
     @app.exception_handler(RequestValidationError)
     async def invalid_fields(_: Request, error: RequestValidationError):
@@ -138,6 +153,7 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
             raise DomainError("request_header_required", 403)
 
     register_studio(app, owner, studio)
+    app.include_router(script_routes(scripts, Rehearsals(scripts, voice), owner))
 
     def agent(request: Request) -> None:
         given = request.headers.get("Authorization", "")
@@ -443,12 +459,28 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
             {"name": name, "description": description, "inputSchema": schema.model_json_schema(),
              "annotations": {"readOnlyHint": read_only, "openWorldHint": False}}
             for name, (schema, _, read_only, description) in tools.items()
-        ], "instructions": "This app is demo only. The owner controls the conversation switch and blind scoring in the UI."}
+        ] + tool_catalog(shared_tools) + proposals.catalog(),
+            "instructions": "The double only uses the demo archive. The owner controls the conversation switch and blind scoring in the UI. "
+                            "Scripts are texts to rehearse: read the last rehearsal with script_get and open a proposal before changing one."}
 
     @app.post("/api/agent/call", dependencies=[Depends(agent)])
-    def tools_call(data: AgentCall):
+    def tools_call(data: AgentCall, request: Request):
         if data.tool is not None and data.tool != data.name:
             raise DomainError("invalid_fields", 422)
+        who = request.headers.get("x-agent-id") or data.agent or data.caller or ""
+        session = request.headers.get("x-agent-session") or data.session or ""
+        if proposals.has_tool(data.name):
+            return proposals.call_tool(data.name, data.arguments, agent=who, session=session)
+        shared = next((tool for tool in shared_tools if tool.name == data.name), None)
+        if shared is not None:
+            arguments = dict(data.arguments)
+            try:
+                apart = proposals.plan(shared.name, arguments, write=not shared.annotations.get("readOnlyHint"), agent=who, session=session,
+                                       mode=data.mode or request.headers.get("x-hoard-mode") or "",
+                                       proposal=data.proposal or request.headers.get("x-hoard-proposal") or "", reason=data.reason or "")
+                return apart() if apart is not None else call_tool(shared_tools, None, shared.name, arguments)
+            except ValidationError:
+                raise DomainError("invalid_fields", 422) from None
         if data.name not in tools:
             raise DomainError("tool_not_found", 404)
         schema, action, _, _ = tools[data.name]
@@ -458,4 +490,8 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
             raise DomainError("invalid_fields", 422) from None
         return action(arguments)
 
+    install_materials(app, scripts)
+    install_proposals(app, proposals)
+    fam_open.install_fastapi(app)
+    fam_gestures.install_fastapi(app, app_id="hyde", root=manifest_path().parent)
     return app
