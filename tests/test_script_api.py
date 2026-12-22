@@ -109,3 +109,27 @@ def test_a_document_becomes_a_script(client, tmp_path):
 def test_the_shared_catalogue_keeps_the_tools_of_the_double(client):
     names = {item["name"] for item in client.get("/api/agent/tools").json()["tools"]}
     assert {"hyde_status", "hyde_reply", "script_create", "script_edit", "script_get", "proposal_open"} <= names
+
+
+def pdf(*lines):
+    """A PDF of one page, written by hand."""
+    drawn = ("BT /F1 12 Tf 60 760 Td 16 TL " + " T* ".join(f"({line}) Tj" for line in lines) + " ET").encode()
+    parts = [b"<< /Type /Catalog /Pages 2 0 R >>", b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+             b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>",
+             b"<< /Length %d >>\nstream\n%s\nendstream" % (len(drawn), drawn), b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"]
+    out, at = b"%PDF-1.4\n", []
+    for n, part in enumerate(parts, 1):
+        at.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (n, part)
+    table = len(out)
+    out += b"xref\n0 6\n0000000000 65535 f \n" + b"".join(b"%010d 00000 n \n" % n for n in at)
+    return out + b"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % table
+
+
+def test_a_pdf_becomes_a_script(tmp_path):
+    from hyde_hoard.script_api import read_document
+
+    file = tmp_path / "Charla.pdf"
+    file.write_bytes(pdf("Buenos dias a todos y gracias por venir esta tarde.", "Hoy os cuento como se seca un muro de adobe."))
+    title, text = read_document(file)
+    assert title == "Charla" and "Buenos dias a todos" in text and "muro de adobe" in text
