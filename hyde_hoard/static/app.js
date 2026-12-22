@@ -1,12 +1,9 @@
 import { createAvatarPanel, createLipPortrait, VIDEO_LEAD_MS, VIDEO_WAIT_MS } from "./avatar.js";
 import { finishOnPause, playSpeech, readEvents } from "./voice.js";
-import { icon } from "./studio-icons.js";
 
 const $ = (id) => document.getElementById(id);
 const COPY = {
   es: {
-    scripts: "Guiones", voicePart: "Voz", themeSwitch: "Tema claro u oscuro", side: "Lista y ajustes", info: "Datos del guion", back: "Volver",
-    scripts: "Guiones", trialNav: "Estilo", voicePart: "Voz", themeSwitch: "Tema claro u oscuro", side: "Lista y ajustes", info: "Datos del guion", back: "Volver",
     studio: "Estudio", studioError: "No se ha podido abrir el estudio.",
     avatarTitle: "Avatar", avatarWaiting: "Esperando vídeo",
     avatarStart: "Encender avatar", avatarStop: "Apagar avatar", avatar_stopped: "Motor apagado",
@@ -26,7 +23,7 @@ const COPY = {
     activityStart: "Pregúntame por una peli, un libro o una noticia de hoy.",
     activityRefreshed: "La próxima consulta traerá los datos actualizados.",
     activity_unavailable: "La conexión a tus fuentes ha cambiado. Recarga la página para continuar.",
-    activity_movie: "Películas de WatchHoard", activity_show: "Series de WatchHoard", activity_book: "BookHoard", activity_news: "El País",
+    activity_movie: "WatchHoard · Películas", activity_show: "WatchHoard · Series", activity_book: "BookHoard", activity_news: "El País",
     enable: "Activar", disable: "Apagar", audience: "Audiencia", owner: "Solo para mí", thirdParty: "Terceros",
     audienceChanged: "Solo ves la conversación de esta audiencia. Vuelve a la anterior para recuperarla.",
     intent: "Tipo de respuesta", auto: "Automático", answer: "Respuesta", memory: "Recuerdo",
@@ -55,7 +52,7 @@ const COPY = {
     demo_archive_stopped: "El archivo de demostración (Dorian Demo) no está en marcha. Arráncalo desde el Hub y vuelve a intentarlo.",
     demo_archive_not_demo: "Hyde solo puede preparar un archivo de demostración vacío o con los ejemplos sintéticos de Dorian Demo.",
     demo_external_credential: "Hyde está configurado para usar una credencial externa de demostración.",
-    demoCredentialOverrideMissing: "No se encuentra el archivo indicado en HYDE_DORIAN_CREDENTIAL_FILE. Hyde usará la credencial guardada al preparar la demostración.",
+    demoCredentialOverrideMissing: "No se encuentra el fichero indicado en HYDE_DORIAN_CREDENTIAL_FILE. Hyde usará la credencial guardada al preparar la demostración.",
     demo_setup_undo_pending: "Termina de deshacer la preparación antes de volver a prepararla.",
     demo_setup_conflict: "No se pudo identificar la concesión de Hyde. Revisa las concesiones en Dorian Demo.",
     demo_setup_denied: "Dorian Demo ha denegado el permiso para preparar la ficha.",
@@ -110,8 +107,6 @@ const COPY = {
     voice_disabled: "La lectura en voz alta está apagada.",
   },
   en: {
-    scripts: "Scripts", voicePart: "Voice", themeSwitch: "Light or dark theme", side: "List and settings", info: "Script details", back: "Back",
-    scripts: "Scripts", trialNav: "Style", voicePart: "Voice", themeSwitch: "Light or dark theme", side: "List and settings", info: "Script details", back: "Back",
     studio: "Studio", studioError: "Could not open the studio.",
     avatarTitle: "Avatar", avatarWaiting: "Waiting for video",
     avatarStart: "Start avatar", avatarStop: "Stop avatar", avatar_stopped: "Engine off",
@@ -131,7 +126,7 @@ const COPY = {
     activityStart: "Ask me about a film, a book or today's news.",
     activityRefreshed: "The next query will fetch fresh data.",
     activity_unavailable: "Your sources have changed. Reload the page to continue.",
-    activity_movie: "WatchHoard movies", activity_show: "WatchHoard series", activity_book: "BookHoard", activity_news: "El País",
+    activity_movie: "WatchHoard · Movies", activity_show: "WatchHoard · Series", activity_book: "BookHoard", activity_news: "El País",
     enable: "Turn on", disable: "Turn off", audience: "Audience", owner: "Just me", thirdParty: "Third parties",
     audienceChanged: "You are viewing this audience’s conversation. Switch back to return to the previous conversation.",
     intent: "Reply type", auto: "Automatic", answer: "Answer", memory: "Memory",
@@ -315,7 +310,7 @@ function threadKey(turn) {
 
 function replyNode(reply, prompt) {
   const item = node("article", undefined, "turn");
-  if (prompt) item.append(node("p", prompt, "prompt"));
+  if (prompt) item.append(node("p", `${tr("you")} · ${prompt}`, "prompt"));
   let shown = reply.display_text ?? reply.text;
   if (!reply.display_text) {
     for (const ref of reply.evidence) shown = shown.replace(` [${ref.claim_id || ref.card_id} · ${ref.source_id}]`, "");
@@ -329,7 +324,7 @@ function replyNode(reply, prompt) {
   }
   for (const ref of reply.activity || []) {
     const time = new Date(ref.checked_at).toLocaleString(state.lang, { dateStyle: "short", timeStyle: "short" });
-    const line = node("p", `${tr("activity_" + ref.source)}, ${time}`, "muted activity-source");
+    const line = node("p", tr("activity_" + ref.source) + " · " + time, "muted activity-source");
     for (const article of ref.links) {
       if (!article.link.startsWith("https://elpais.com/")) continue;
       const link = node("a", article.title);
@@ -344,7 +339,6 @@ function replyNode(reply, prompt) {
 }
 
 function refreshSwitch() {
-  $("nav-scripts").disabled = !state.sessionReady || state.dictating || state.sending;
   $("nav-studio").disabled = !state.sessionReady || state.dictating || state.sending || state.avatarBusy;
   $("state-label").textContent = tr(state.enabled ? "enabled" : "disabled");
   $("state-label").dataset.active = state.enabled;
@@ -511,7 +505,7 @@ function renderVoiceSettings() {
   $("remove-cadence").hidden = !cadence;
   $("cadence-summary").textContent = cadence && playback
     ? [`${cadence.words_per_minute.toLocaleString(state.lang)} ${tr("cadenceRate")}`,
-       `${playback.speed.toLocaleString(state.lang)}×`, `${tr("cadencePause")} ${playback.pause_ms} ms`].join(", ")
+       `${playback.speed.toLocaleString(state.lang)}×`, `${tr("cadencePause")} ${playback.pause_ms} ms`].join(" · ")
     : tr("noCadence");
   $("voice-profile").value = state.voice.voice_profile === "default" ? "default" : "own_voice";
 }
@@ -819,7 +813,7 @@ function renderUnsentDrafts() {
   container.hidden = drafts.length === 0;
   container.replaceChildren(...drafts.map((submission, index) => {
     const details = node("details");
-    const restore = node("button", tr("restoreDraft"), "h-btn h-btn-s");
+    const restore = node("button", tr("restoreDraft"), "quiet");
     restore.type = "button";
     restore.addEventListener("click", () => {
       const input = $("message");
@@ -855,11 +849,11 @@ function renderAudit() {
   const items = state.audit.map((reply) => {
     const item = replyNode(reply);
     const date = new Date(reply.at).toLocaleString(state.lang === "en" ? "en-GB" : "es-ES");
-    item.prepend(node("p", `${date}. ${tr(reply.audience === "third_party" ? "thirdParty" : "owner")}, ${tr(reply.kind).toLowerCase()}`, "muted"));
+    item.prepend(node("p", `${date} · ${tr(reply.audience === "third_party" ? "thirdParty" : "owner")} · ${tr(reply.kind)}`, "muted"));
     const timings = Object.entries(reply.timings_ms ?? {}).filter(([, ms]) => ms !== null);
     if (timings.length) {
       item.append(references("turnTimings", timings,
-        ([key, ms]) => `${tr(`timing_${key}`)}: ${ms.toLocaleString(state.lang)} ms`));
+        ([key, ms]) => `${tr(`timing_${key}`)} · ${ms.toLocaleString(state.lang)} ms`));
     }
     return item;
   });
@@ -884,8 +878,8 @@ function compare(pair) {
   return grid;
 }
 
-function button(label, action, style = "") {
-  const item = node("button", tr(label), style === "primary" ? "h-btn h-btn-1" : "h-btn");
+function button(label, action, style = "quiet") {
+  const item = node("button", tr(label), style);
   item.type = "button";
   item.disabled = state.trialBusy;
   item.addEventListener("click", action);
@@ -932,7 +926,7 @@ function revealed(trial) {
     const details = node("details", undefined, "reveal");
     const owner = trial.reveal[pair.prompt_id].toUpperCase();
     const replica = owner === "A" ? "B" : "A";
-    details.append(node("summary", `${pair.prompt_id}: ${tr("ownerSlot").toLowerCase()} ${owner}, ${tr("replicaSlot").toLowerCase()} ${replica}`), compare(pair));
+    details.append(node("summary", `${pair.prompt_id} · ${tr("ownerSlot")} ${owner} · ${tr("replicaSlot")} ${replica}`), compare(pair));
     result.append(details);
   }
   result.append(button("discard", discardTrial));
@@ -958,14 +952,14 @@ function renderTrial() {
   if (trial.status === "revealed") { $("trial-body").replaceChildren(revealed(trial)); return; }
   const pair = trial.pairs[state.pair];
   const review = state.review[pair.prompt_id] ??= { dimensions: {}, identity_known: false };
-  const caption = node("p", `${tr("pair")} ${state.pair + 1}/${trial.pairs.length}. ${tr(pair.context)}, ${pair.prompt_id}`, "muted");
+  const caption = node("p", `${tr("pair")} ${state.pair + 1}/${trial.pairs.length} · ${pair.prompt_id} · ${tr(pair.context)}`, "muted");
   const card = node("div", undefined, "comparison");
   card.append(compare(pair));
   const controls = node("div", undefined, "trial-controls");
   const grading = node("div", undefined, "grading");
   for (const dim of trial.rubric) {
     const label = node("label", tr(dim));
-    const select = node("select", undefined, "h-sel");
+    const select = node("select");
     select.dataset.dimension = dim;
     for (const grade of ["abstain", "match", "partial", "no_match"]) {
       const item = node("option", tr(grade));
@@ -979,7 +973,7 @@ function renderTrial() {
     grading.append(label);
   }
   const known = node("label");
-  const checkbox = node("input", undefined, "h-cas");
+  const checkbox = node("input");
   checkbox.type = "checkbox";
   checkbox.checked = review.identity_known;
   checkbox.disabled = state.trialBusy;
@@ -1004,7 +998,6 @@ function localize() {
   document.querySelectorAll("[data-copy]").forEach((el) => { el.textContent = tr(el.dataset.copy); });
   document.querySelector("nav").setAttribute("aria-label", tr("nav"));
   $("message").placeholder = tr("message");
-  for (const [id, key] of [["theme", "themeSwitch"], ["show-side", "side"], ["show-info", "info"]]) { $(id).title = tr(key); $(id).setAttribute("aria-label", tr(key)); }
   renderVoiceSettings();
   renderChat();
   renderTrial();
@@ -1038,97 +1031,30 @@ async function showStudio() {
   }
 }
 
-let scripts;
-let scriptsRequest = 0;
-async function showScripts() {
-  const request = ++scriptsRequest;
-  scripts?.close();
-  scripts = null;
-  const { mountScripts } = await import("./scripts.js");
-  if (request !== scriptsRequest || state.panel !== "scripts") return;
-  scripts = mountScripts({ side: $("scripts-side"), page: $("scripts"), info: $("scripts-info"), lang: state.lang, api, onInfo: () => look(null) });
-}
-
-/** On a phone one column is seen at a time: what is open, its list or its details. */
-function look(column) {
-  column ? $("app").dataset.ve = column : delete $("app").dataset.ve;
-  $("show-side").innerHTML = icon(column === "lateral" ? "back" : "stack");
-}
-$("show-side").onclick = () => look($("app").dataset.ve === "lateral" ? null : "lateral");
-$("show-info").onclick = () => look($("app").dataset.ve === "inspector" ? null : "inspector");
-$("show-info").innerHTML = icon("controls");
-$("theme").innerHTML = icon("theme");
-for (const item of document.querySelectorAll("[data-icon]")) item.innerHTML = icon(item.dataset.icon);
-$("theme").onclick = () => {
-  const light = document.documentElement.dataset.theme !== "light";
-  light ? document.documentElement.dataset.theme = "light" : delete document.documentElement.dataset.theme;
-  localStorage.setItem("hyde.theme", light ? "light" : "dark");
-};
-
 $("lang").value = state.lang;
 $("lang").addEventListener("change", () => {
   state.lang = $("lang").value;
   localize();
   if (state.panel === "studio") void showStudio();
-  if (state.panel === "scripts") void showScripts();
 });
-const PANELS = ["chat", "scripts", "studio", "trial", "audit"];
-const COLUMNS = { chat: "inspector", scripts: "" };
-function openPanel(panel) {
-  if (panel === state.panel) return;
-  if (["studio", "scripts"].includes(panel) && (state.dictating || state.sending)) return;
-  if (state.panel === "studio") {
-    studioRequest++;
-    studio?.close();
-    studio = null;
-  }
-  if (state.panel === "scripts") {
-    scriptsRequest++;
-    scripts?.close();
-    scripts = null;
-  }
-  state.panel = panel;
-  $("app").dataset.panel = panel;
-  $("app").dataset.sin = COLUMNS[panel] ?? "lateral inspector";
-  for (const name of PANELS) {
-    $(name).hidden = name !== panel;
-    $("nav-" + name).setAttribute("aria-pressed", String(name === panel));
-  }
-  for (const part of document.querySelectorAll("[data-part]")) part.hidden = part.dataset.part !== panel;
-  $("show-side").hidden = !(panel in COLUMNS);
-  $("show-info").hidden = panel !== "scripts";
-  look(null);
-  if (panel === "audit") readAudit();
-  if (panel === "studio") void showStudio();
-  if (panel === "scripts") {
-    stopVoice();
-    if (!location.hash.startsWith("#scripts")) history.replaceState(null, "", "#scripts");
-    void showScripts();
-  } else if (location.hash.startsWith("#scripts")) history.replaceState(null, "", location.pathname + location.search);
-}
-document.querySelectorAll("nav [data-panel]").forEach((item) => {
-  item.addEventListener("click", () => openPanel(item.dataset.panel));
+document.querySelectorAll("[data-panel]").forEach((item) => {
+  item.addEventListener("click", () => {
+    if (item.dataset.panel === "studio" && (state.dictating || state.sending || state.panel === "studio")) return;
+    if (state.panel === "studio") {
+      studioRequest++;
+      studio?.close();
+      studio = null;
+    }
+    state.panel = item.dataset.panel;
+    for (const panel of ["chat", "trial", "audit", "studio"]) {
+      $(panel).hidden = panel !== state.panel;
+      $("nav-" + panel).setAttribute("aria-pressed", String(panel === state.panel));
+    }
+    if (state.panel === "audit") readAudit();
+    if (state.panel === "studio") void showStudio();
+  });
 });
-addEventListener("hashchange", () => { if (location.hash.startsWith("#scripts") && state.sessionReady) openPanel("scripts"); });
-
-const word = (key) => ({ es: COPY.es[key], en: COPY.en[key] });
-window.hoardGestures = Object.assign(window.hoardGestures || {}, {
-  ctrlK: true,
-  open: (thing) => { location.hash = `#scripts/${thing.id}`; },
-  actions: () => [
-    { id: "new-script", title: { es: "Guion nuevo", en: "New script" }, icon: "plus", run: () => { location.hash = "#scripts/new"; } },
-    { id: "rehearse", title: { es: "Ensayar este guion", en: "Rehearse this script" }, icon: "video", keys: "E", when: () => Boolean(scripts?.current()), run: () => scripts.rehearse() },
-    { id: "undo-script", title: { es: "Deshacer el último cambio", en: "Undo the last change" }, icon: "previous", when: () => Boolean(scripts?.current()?.can_undo), run: () => scripts.undo() },
-    ...PANELS.map((panel) => ({ id: "go-" + panel, title: word(panel), icon: "arrow", run: () => openPanel(panel) })),
-  ],
-});
-document.addEventListener("keydown", (event) => {
-  if (event.key.toLowerCase() !== "e" || event.ctrlKey || event.metaKey || event.altKey || event.target.closest?.("input, textarea, select, [contenteditable], .prompter")) return;
-  if (scripts?.current()) { event.preventDefault(); scripts.rehearse(); }
-});
-look(null);
 $("nav-chat").setAttribute("aria-pressed", "true");
-$("nav-scripts").setAttribute("aria-pressed", "false");
 $("nav-trial").setAttribute("aria-pressed", "false");
 $("nav-audit").setAttribute("aria-pressed", "false");
 $("chat-source").addEventListener("change", () => {
@@ -1360,8 +1286,7 @@ $("audit-refresh").addEventListener("click", readAudit);
 localize();
 try {
   const session = await api("/api/session");
-  document.title = session.name;
-  $("brand").textContent = session.name.replace(/['’]s Hoard$/, "");
+  document.title = $("brand").textContent = session.name;
   state.enabled = session.enabled;
   state.hasActivity = Boolean(session.activity_sources?.length);
   state.voice = session.voice;
@@ -1373,9 +1298,6 @@ try {
   if (["#studio", "#prosody", "#interview"].includes(location.hash)) {
     refreshSwitch();
     $("nav-studio").click();
-  } else if (location.hash.startsWith("#scripts")) {
-    refreshSwitch();
-    openPanel("scripts");
   }
   renderVoiceSettings();
   renderChat();

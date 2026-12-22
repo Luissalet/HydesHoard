@@ -18,14 +18,6 @@ const paths = {
   expand: "M3 9V4h5m8 0h5v5M3 15v5h5m8 0h5v-5",
   controls: "M3 7h3m5 0h10M3 17h10m5 0h3M6 5h5v4H6zM13 15h5v4h-5z",
   volume: "M3 9h4l5-4v14l-5-4H3zM16 8q4 4 0 8m3-11q6 7 0 14",
-  chat: "M5 5h14q2 0 2 2v8q0 2-2 2h-8l-5 4v-4H5q-2 0-2-2V7q0-2 2-2Z",
-  theme: "M12 3a9 9 0 1 0 0 18zM12 3a9 9 0 0 1 0 18",
-  back: "M9 7 4 12l5 5M4 12h11q5 0 5 5",
-  close: "m6 6 12 12M18 6 6 18",
-  dots: "M5 12h.01M12 12h.01M19 12h.01",
-  bigger: "M3 19 8 6l5 13M5 15h6M18 9v7m-3.500-3.500h7",
-  smaller: "M3 19 8 6l5 13M5 15h6M14.500 12.500h7",
-  mirror: "M12 4v16M9 7l-6 10h6zM15 7l6 10h-6z",
   stack: "M3 6h12M3 12h9M3 18h11m2-6h6m-3-3v6",
 };
 

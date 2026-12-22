@@ -2,125 +2,64 @@
 <html lang="es" data-hoard-app="hyde">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title></title>
   <link rel="icon" href="/app-icon.png" type="image/png">
-  <script src="/static/first-paint.js"></script>
   <link rel="stylesheet" href="/hoard-theme.css">
   <link rel="stylesheet" href="/static/app.css">
   <link rel="stylesheet" href="/static/studio.css">
-  <link rel="stylesheet" href="/static/scripts.css">
 </head>
-<body class="h">
-<div class="h-app" id="app" data-panel="chat" data-sin="inspector">
-  <header class="h-barra h-arriba app-bar">
-    <button id="show-side" class="h-btn h-btn-0 h-btn-i only-small" type="button"></button>
-    <a id="brand" class="brand" href="/"></a>
-    <span class="h-crece"></span>
-    <span id="state-label" class="state" role="status"></span>
-    <button id="enable" class="h-btn" type="button" disabled></button>
-    <label class="language">
-      <span class="sr-only" data-copy="language"></span>
-      <select id="lang" class="h-sel">
-        <option value="es">ES</option>
-        <option value="en">EN</option>
-      </select>
-    </label>
-    <button id="show-info" class="h-btn h-btn-0 h-btn-i only-small" type="button" hidden></button>
-    <button id="theme" class="h-btn h-btn-0 h-btn-i" type="button"></button>
-  </header>
-  <nav class="places" aria-label="Secciones">
-    <button id="nav-chat" type="button" data-panel="chat"><i data-icon="chat"></i><span data-copy="chat"></span></button>
-    <button id="nav-scripts" type="button" data-panel="scripts" disabled><i data-icon="read"></i><span data-copy="scripts"></span></button>
-    <button id="nav-studio" type="button" data-panel="studio" aria-pressed="false" disabled><i data-icon="call"></i><span data-copy="studio"></span></button>
-    <button id="nav-trial" type="button" data-panel="trial"><i data-icon="stack"></i><span data-copy="trialNav"></span></button>
-    <button id="nav-audit" type="button" data-panel="audit"><i data-icon="takes"></i><span data-copy="audit"></span></button>
-  </nav>
-
-  <aside class="h-lateral h-panel" id="side">
-    <div data-part="chat" class="side-part">
-      <label class="h-dato"><span data-copy="audience"></span>
-        <select id="audience" class="h-sel">
-          <option value="owner" data-copy="owner"></option>
-          <option value="third_party" data-copy="thirdParty"></option>
-        </select>
-      </label>
-      <p id="audience-status" class="notice" role="status"></p>
-      <div id="chat-sources" hidden>
-        <label class="h-dato"><span data-copy="chatSource"></span>
-          <select id="chat-source" class="h-sel">
-            <option value="activity" data-copy="myActivity"></option>
-            <option value="demo" data-copy="demoOnly"></option>
+<body>
+  <header class="app-bar">
+    <div class="top">
+      <a id="brand" class="brand" href="/"></a>
+      <div class="top-actions">
+        <span id="state-label" class="state" role="status"></span>
+        <button id="enable" class="quiet" type="button" disabled></button>
+        <label class="language">
+          <span class="sr-only" data-copy="language"></span>
+          <select id="lang">
+            <option value="es">ES</option>
+            <option value="en">EN</option>
           </select>
         </label>
-        <button type="button" class="h-btn h-btn-s" id="activity-refresh" data-copy="refreshActivity"></button>
       </div>
-      <label class="h-dato"><span data-copy="intent"></span>
-        <select id="intent" class="h-sel">
-          <option value="auto" data-copy="auto"></option>
-          <option value="answer" data-copy="answer"></option>
-          <option value="memory" data-copy="memory"></option>
-          <option value="opinion" data-copy="opinion"></option>
-          <option value="inference" data-copy="inference"></option>
-        </select>
-      </label>
-      <h2 class="part" data-copy="voicePart"></h2>
-      <label class="switch"><span data-copy="voice"></span><input id="voice-enabled" class="h-int" type="checkbox" role="switch" disabled></label>
-      <label class="switch" id="lip-option"><span data-copy="lipSync"></span><input id="lip-sync" class="h-int" type="checkbox" role="switch" disabled></label>
-      <label class="switch"><span data-copy="voiceAck"></span><input id="voice-ack" class="h-int" type="checkbox" checked disabled></label>
-      <label class="h-dato"><span data-copy="voiceProfile"></span>
-        <select id="voice-profile" class="h-sel" disabled>
-          <option value="default" data-copy="voiceDefault"></option>
-          <option value="own_voice" data-copy="voiceOwn"></option>
-        </select>
-      </label>
-      <label class="h-dato"><span data-copy="dictationEnd"></span>
-        <select id="dictation-pause" class="h-sel" disabled>
-          <option value="0" data-copy="manualEnd"></option>
-          <option value="1200" data-copy="shortPause"></option>
-          <option value="2400" data-copy="longPause"></option>
-        </select>
-      </label>
-      <p id="cadence-summary" class="side-note" role="status"></p>
-      <div class="side-buttons">
-        <button id="import-cadence" class="h-btn h-btn-s" type="button" data-copy="importCadence" disabled></button>
-        <input id="cadence-file" type="file" accept=".json,application/json" hidden>
-        <button id="remove-cadence" class="h-btn h-btn-0 h-btn-s" type="button" data-copy="removeCadence" hidden></button>
-      </div>
-      <details class="voice-setup">
-        <summary data-copy="voiceSetup"></summary>
-        <label for="voice-grant" class="side-note" data-copy="voiceGrant"></label>
-        <input id="voice-grant" class="h-campo" type="password" autocomplete="off" maxlength="8192">
-        <div class="side-buttons">
-          <button id="save-voice-grant" class="h-btn h-btn-s" type="button" data-copy="voiceSaveGrant"></button>
-          <button id="import-voice-grant" class="h-btn h-btn-s" type="button" data-copy="voiceImportGrant"></button>
-          <input id="voice-grant-file" type="file" accept=".json,application/json" hidden>
-        </div>
-      </details>
-      <details class="voice-setup">
-        <summary data-copy="demoSettings"></summary>
-        <div class="side-buttons"><button id="demo-undo" class="h-btn h-btn-s" data-copy="demoUndo" type="button" disabled></button></div>
-      </details>
     </div>
-    <div data-part="scripts" class="side-part" id="scripts-side" hidden></div>
-  </aside>
-
-  <main class="h-centro main">
+    <nav class="nav" aria-label="Secciones">
+      <button id="nav-chat" type="button" data-panel="chat" data-copy="chat"></button>
+      <button id="nav-studio" type="button" data-panel="studio" data-copy="studio" aria-pressed="false" disabled></button>
+      <button id="nav-trial" type="button" data-panel="trial" data-copy="trial"></button>
+      <button id="nav-audit" type="button" data-panel="audit" data-copy="audit"></button>
+    </nav>
+  </header>
+  <main class="main">
     <section id="chat" aria-labelledby="chat-title">
-      <h1 id="chat-title" class="sr-only" data-copy="chat"></h1>
-      <div id="demo-help" class="h-aviso" hidden>
-        <p id="demo-status" class="notice h-crece" role="status"></p>
-        <button id="demo-action" class="h-btn h-btn-s" type="button"></button>
+      <div class="section-head">
+        <h1 id="chat-title" data-copy="chat"></h1>
+        <span id="demo-label" data-copy="demoOnly" class="muted"></span>
+        <div id="chat-sources" hidden>
+          <label><span class="muted" data-copy="chatSource"></span>
+            <select id="chat-source">
+              <option value="activity" data-copy="myActivity"></option>
+              <option value="demo" data-copy="demoOnly"></option>
+            </select>
+          </label>
+          <button type="button" class="quiet" id="activity-refresh" data-copy="refreshActivity"></button>
+        </div>
       </div>
-      <p id="demo-credential-warning" class="h-aviso notice" role="status" data-copy="demoCredentialOverrideMissing" hidden></p>
+      <div id="demo-help" hidden>
+        <p id="demo-status" class="notice" role="status"></p>
+        <button id="demo-action" class="quiet" type="button"></button>
+      </div>
+      <p id="demo-credential-warning" class="notice" role="status" data-copy="demoCredentialOverrideMissing" hidden></p>
       <div class="chat-shell">
         <div id="chat-stage" class="chat-stage">
-          <div id="turns" class="turns h-rueda" aria-live="polite" aria-relevant="additions"></div>
+          <div id="turns" class="turns" aria-live="polite" aria-relevant="additions"></div>
           <figure id="avatar-panel" class="avatar-panel" hidden>
             <figcaption><span data-copy="avatarTitle"></span>
               <span id="avatar-engine-state" class="avatar-engine-state" hidden></span>
-              <select id="avatar-engine-choice" class="avatar-engine-choice h-sel" hidden></select>
-              <button id="avatar-engine" type="button" class="h-btn h-btn-s" hidden></button>
+              <select id="avatar-engine-choice" class="avatar-engine-choice" hidden></select>
+              <button id="avatar-engine" type="button" class="quiet" hidden></button>
             </figcaption>
             <div class="avatar-stage">
               <canvas id="lip-portrait" width="768" height="768" aria-hidden="true" hidden></canvas>
@@ -131,50 +70,109 @@
           </figure>
         </div>
         <form id="composer" class="composer">
-          <div id="unsent-drafts" hidden></div>
+          <div class="selectors">
+            <label><span data-copy="audience"></span>
+              <select id="audience">
+                <option value="owner" data-copy="owner"></option>
+                <option value="third_party" data-copy="thirdParty"></option>
+              </select>
+            </label>
+            <label><span data-copy="intent"></span>
+              <select id="intent">
+                <option value="auto" data-copy="auto"></option>
+                <option value="answer" data-copy="answer"></option>
+                <option value="memory" data-copy="memory"></option>
+                <option value="opinion" data-copy="opinion"></option>
+                <option value="inference" data-copy="inference"></option>
+              </select>
+            </label>
+          </div>
+          <p id="audience-status" class="notice" role="status"></p>
+          <div class="voice-controls">
+            <label class="voice-switch">
+              <input id="voice-enabled" type="checkbox" role="switch" disabled>
+              <span data-copy="voice"></span>
+            </label>
+            <label class="voice-profile">
+              <span data-copy="voiceProfile"></span>
+              <select id="voice-profile" disabled>
+                <option value="default" data-copy="voiceDefault"></option>
+                <option value="own_voice" data-copy="voiceOwn"></option>
+              </select>
+            </label>
+            <label class="voice-profile">
+              <span data-copy="dictationEnd"></span>
+              <select id="dictation-pause" disabled>
+                <option value="0" data-copy="manualEnd"></option>
+                <option value="1200" data-copy="shortPause"></option>
+                <option value="2400" data-copy="longPause"></option>
+              </select>
+            </label>
+            <button id="voice-stop" class="quiet" data-copy="voiceStop" type="button" hidden></button>
+            <label class="voice-switch" id="lip-option">
+              <input id="lip-sync" type="checkbox" role="switch" disabled>
+              <span data-copy="lipSync"></span>
+            </label>
+          </div>
+          <details class="voice-setup">
+            <summary data-copy="voiceSetup"></summary>
+            <label class="voice-switch">
+              <input id="voice-ack" type="checkbox" checked disabled>
+              <span data-copy="voiceAck"></span>
+            </label>
+            <label for="voice-grant" data-copy="voiceGrant"></label>
+            <div class="voice-grant-entry">
+              <input id="voice-grant" type="password" autocomplete="off" maxlength="8192">
+              <button id="save-voice-grant" class="quiet" type="button" data-copy="voiceSaveGrant"></button>
+              <button id="import-voice-grant" class="quiet" type="button" data-copy="voiceImportGrant"></button>
+              <input id="voice-grant-file" type="file" accept=".json,application/json" hidden>
+            </div>
+            <p id="cadence-summary" role="status"></p>
+            <div class="voice-grant-entry">
+              <button id="import-cadence" class="quiet" type="button" data-copy="importCadence" disabled></button>
+              <input id="cadence-file" type="file" accept=".json,application/json" hidden>
+              <button id="remove-cadence" class="quiet" type="button" data-copy="removeCadence" hidden></button>
+            </div>
+          </details>
+          <details class="voice-setup">
+            <summary data-copy="demoSettings"></summary>
+            <button id="demo-undo" class="quiet" data-copy="demoUndo" type="button" disabled></button>
+          </details>
           <label for="message" class="sr-only" data-copy="message"></label>
-          <textarea id="message" rows="2" maxlength="1000" required></textarea>
+          <textarea id="message" rows="3" maxlength="1000" required></textarea>
+          <div id="unsent-drafts" hidden></div>
           <div class="form-foot">
             <p id="composer-note" class="muted"></p>
-            <span id="demo-label" data-copy="demoOnly" class="muted" hidden></span>
-            <button id="voice-stop" class="h-btn" data-copy="voiceStop" type="button" hidden></button>
-            <button id="microphone" class="h-btn" type="button" disabled></button>
-            <button id="send" class="h-btn h-btn-1" data-copy="send" type="submit"></button>
+            <div class="composer-actions">
+              <button id="microphone" class="quiet" type="button" disabled></button>
+              <button id="send" class="primary" data-copy="send" type="submit"></button>
+            </div>
           </div>
-          <p id="chat-status" class="notice" role="status"></p>
-          <p id="voice-status" class="notice" role="status"></p>
         </form>
       </div>
+      <p id="chat-status" class="notice" role="status"></p>
+      <p id="voice-status" class="notice" role="status"></p>
     </section>
-    <section id="scripts" hidden></section>
     <section id="studio" aria-labelledby="studio-title" hidden></section>
-    <section id="trial" class="sheet" aria-labelledby="trial-title" hidden>
-      <div class="h-herr">
+    <section id="trial" aria-labelledby="trial-title" hidden>
+      <div class="section-head">
         <h1 id="trial-title" data-copy="trial"></h1>
-        <p id="trial-status" class="notice h-crece" role="status"></p>
-        <button id="trial-start" class="h-btn h-btn-1" data-copy="trialStart" type="button"></button>
+        <button id="trial-start" class="primary" data-copy="trialStart" type="button"></button>
       </div>
-      <div class="h-rueda sheet-body">
-        <p data-copy="trialBrief" class="intro"></p>
-        <div id="trial-body"></div>
-      </div>
+      <p data-copy="trialBrief" class="intro"></p>
+      <div id="trial-body"></div>
+      <p id="trial-status" class="notice" role="status"></p>
     </section>
-    <section id="audit" class="sheet" aria-labelledby="audit-title" hidden>
-      <div class="h-herr">
+    <section id="audit" aria-labelledby="audit-title" hidden>
+      <div class="section-head">
         <h1 id="audit-title" data-copy="audit"></h1>
-        <p id="audit-status" class="notice h-crece" role="status"></p>
-        <button id="audit-refresh" class="h-btn" data-copy="refresh" type="button"></button>
+        <button id="audit-refresh" class="quiet" data-copy="refresh" type="button"></button>
       </div>
-      <div class="h-rueda sheet-body">
-        <p data-copy="auditBrief" class="intro"></p>
-        <div id="audit-body"></div>
-      </div>
+      <p data-copy="auditBrief" class="intro"></p>
+      <div id="audit-body"></div>
+      <p id="audit-status" class="notice" role="status"></p>
     </section>
   </main>
-
-  <aside class="h-inspector h-panel" id="info"><div data-part="scripts" id="scripts-info" class="h-rueda pad" hidden></div></aside>
-  <footer class="h-estado h-barra h-abajo"><span id="foot"></span></footer>
-</div>
-<script src="/static/app.js" type="module"></script>
+  <script src="/static/app.js" type="module"></script>
 </body>
 </html>

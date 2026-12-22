@@ -86,7 +86,7 @@ function graph(canvas, points, bounds, length, t) {
   const median=notes=>notes.slice().sort((a,b)=>a-b)[Math.floor(notes.length/2)];
   const n=Math.floor(pitched.length/3);
   const change=n>=3 ? 12*Math.log2(median(pitched.slice(-n))/median(pitched.slice(0,n))) : null;
-  const meter=(bounds[1]-bounds[0])+" ms, "+(pitched.length>=3 ? Math.round(median(pitched))+" Hz" :
+  const meter=(bounds[1]-bounds[0])+" ms · "+(pitched.length>=3 ? Math.round(median(pitched))+" Hz" :
     t("Tono no detectado","Pitch not detected"));
   return {meter,change};
 }
@@ -104,7 +104,7 @@ export function prosodyPanel($,t,lang,api,operation,refresh,renderLibrary,inform
           <div id="st-drills"></div>
           <textarea id="st-phrase" rows="2" maxlength="180" aria-label="${t("Nueva frase","New sentence")}" placeholder="${t("Escribe entre 2 y 40 palabras","Enter 2 to 40 words")}"></textarea>
           <div class="st-buttons"><button id="st-generate">${t("Generar con Boltagon","Generate with Boltagon")}</button>
-            <button id="st-removeExample">${t("Eliminar la frase seleccionada","Delete selected phrase")}</button></div>
+            <button id="st-removeExample">${t("Borrar la frase seleccionada","Delete selected phrase")}</button></div>
         </div>
       </details>
     </div>
@@ -210,7 +210,7 @@ export function prosodyPanel($,t,lang,api,operation,refresh,renderLibrary,inform
       const region=focus===example.word && example.region;
       player.select(region || estimate(text,focus,example.duration));
       $("excerpt").textContent=t("Oír «","Play “")+label+t("»","”")+
-        (focus===example.word && example.region ? "" : t(", aprox.",", approx."));
+        (focus===example.word && example.region ? "" : t(" · aprox."," · approx."));
       $("drills").replaceChildren();
     };
     updateWord();
@@ -279,7 +279,7 @@ export function prosodyPanel($,t,lang,api,operation,refresh,renderLibrary,inform
     if (!closed) pick(entry,index>=0?index:0);
   });
   $("removeExample").onclick=()=>{
-    if (choice && confirm(t("¿Eliminar la frase y el audio generado?","Delete the sentence and generated audio?"))) {
+    if (choice && confirm(t("¿Borrar la frase y el audio generado?","Delete the sentence and generated audio?"))) {
       operation(async()=>{
         const data=await api(url+"/prosody/"+choice,"DELETE");
         if (!closed) { renderLibrary(data,selected?.id); pick(null); }
