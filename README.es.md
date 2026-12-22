@@ -118,4 +118,4 @@ Para integrar por HTTP, usa `GET /api/health` para comprobar que la aplicación 
 
 ## Panel opcional del avatar
 
-Con un motor de avatar configurado, **Solo yo** lo muestra junto a la conversación, moviéndose con la voz. Si el vídeo llega tarde o el motor falla, la respuesta se escribe y se oye igual. Los ajustes `HYDE_AVATAR_*` y el relevo externo están en [docs/FEATURES.es.md](docs/FEATURES.es.md#panel-opcional-del-avatar).
+Con un motor de avatar configurado, **Solo para mí** lo muestra junto a la conversación, moviéndose con la voz. Si el vídeo llega tarde o el motor falla, la respuesta se escribe y se oye igual. Los ajustes `HYDE_AVATAR_*` y el relevo externo están en [docs/FEATURES.es.md](docs/FEATURES.es.md#panel-opcional-del-avatar).
