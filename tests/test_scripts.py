@@ -52,6 +52,17 @@ def test_a_text_becomes_blocks_to_say_with_its_directions_apart(library):
     assert [item["text"] for item in blocks_of(library.text(made["id"]))][1:] == [item["text"] for item in made["blocks"]]
 
 
+def test_undo_brings_the_language_back_and_never_takes_the_step_of_another_window(library):
+    made = library.create("Hola a todos.\n\nEsto es una prueba.")
+    changed = library.settings(made["id"], lang="en")
+    assert library.undo(made["id"], revision=changed["revision"])["lang"] == made["lang"] == "es"
+    seen = library.view(made["id"])["revision"]
+    library.settings(made["id"], title="Lo cambia la otra ventana")
+    with pytest.raises(DomainError):
+        library.undo(made["id"], revision=seen)
+    assert library.view(made["id"])["title"] == "Lo cambia la otra ventana"
+
+
 def test_a_block_keeps_its_identity_and_every_step_is_undone(library):
     made = library.create(TEXT, target_s=60)
     first, second = made["blocks"][0]["id"], made["blocks"][2]["id"]

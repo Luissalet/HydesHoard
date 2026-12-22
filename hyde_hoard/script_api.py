@@ -376,8 +376,8 @@ def script_routes(library: ScriptLibrary, rehearsals: Rehearsals, owner) -> APIR
         return shown(script_id)
 
     @router.post("/{script_id}/undo")
-    def undo(script_id: str):
-        library.undo(script_id)
+    def undo(script_id: str, revision: int | None = None):
+        library.undo(script_id, revision=revision)
         return shown(script_id)
 
     @router.delete("/{script_id}")

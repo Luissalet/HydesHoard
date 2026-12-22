@@ -72,7 +72,7 @@ export function mountScripts({ side, page, info, lang, api, onInfo }) {
   /* ------------------------------------------------------------ text */
   const title = make("input", { className: "title-field", maxLength: 200, aria: { label: t("Título", "Title") } });
   const note = make("p", { className: "notice", role: "status" });
-  const undo = mark("back", t("Deshacer", "Undo"), () => change(() => api(`${url}/${script.id}/undo`, "POST")));
+  const undo = mark("back", t("Deshacer", "Undo"), () => change(() => api(`${url}/${script.id}/undo?revision=${script.revision}`, "POST")));
   const play = button(t("Ensayar", "Rehearse"), rehearse, "h-btn h-btn-1", { id: "script-rehearse" });
   const strip = make("div", { className: "h-aviso proposal-strip", hidden: true, role: "group" });
   const doc = make("div", { className: "script-doc", data: { look: "content" } });

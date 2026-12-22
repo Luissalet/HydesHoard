@@ -159,7 +159,7 @@ class ScriptLibrary:
             CREATE TABLE IF NOT EXISTS scripts(id TEXT PRIMARY KEY, title TEXT NOT NULL, blocks TEXT NOT NULL, lang TEXT NOT NULL,
                 target_s INTEGER, source TEXT, revision INTEGER NOT NULL DEFAULT 1, created TEXT NOT NULL, updated TEXT NOT NULL, deleted TEXT);
             CREATE TABLE IF NOT EXISTS steps(id INTEGER PRIMARY KEY, script TEXT NOT NULL, title TEXT NOT NULL, blocks TEXT NOT NULL,
-                target_s INTEGER);
+                target_s INTEGER, lang TEXT);
             CREATE TABLE IF NOT EXISTS rehearsals(id TEXT PRIMARY KEY, script TEXT NOT NULL, created TEXT NOT NULL, seconds REAL NOT NULL,
                 report TEXT NOT NULL);
             CREATE INDEX IF NOT EXISTS steps_of ON steps(script, id);
@@ -167,6 +167,8 @@ class ScriptLibrary:
         """)
         limit = (datetime.now(timezone.utc) - timedelta(days=KEPT_DAYS)).isoformat()
         with db:
+            if "lang" not in [column[1] for column in db.execute("PRAGMA table_info(steps)")]:
+                db.execute("ALTER TABLE steps ADD COLUMN lang TEXT")
             for table in ("steps", "rehearsals"):
                 db.execute(f"DELETE FROM {table} WHERE script IN (SELECT id FROM scripts WHERE deleted < ?)", (limit,))
             db.execute("DELETE FROM scripts WHERE deleted < ?", (limit,))
@@ -263,7 +265,7 @@ class ScriptLibrary:
                 raise DomainError("script_changed", 409)
             if blocks is not None and not any(item["kind"] == "say" for item in blocks):
                 raise DomainError("script_empty", 422)
-            db.execute("INSERT INTO steps(script,title,blocks,target_s) VALUES(?,?,?,?)", (row["id"], row["title"], row["blocks"], row["target_s"]))
+            db.execute("INSERT INTO steps(script,title,blocks,target_s,lang) VALUES(?,?,?,?,?)", (row["id"], row["title"], row["blocks"], row["target_s"], row["lang"]))
             db.execute("DELETE FROM steps WHERE script=? AND id NOT IN (SELECT id FROM steps WHERE script=? ORDER BY id DESC LIMIT ?)",
                        (row["id"], row["id"], UNDO_STEPS))
             kept = row["blocks"] if blocks is None else json.dumps(
@@ -330,15 +332,18 @@ class ScriptLibrary:
                 return index
         raise DomainError("script_block_missing", 404)
 
-    def undo(self, script_id: str) -> dict:
+    def undo(self, script_id: str, *, revision: int | None = None) -> dict:
+        """The last step, back. With ``revision``, only when nobody has changed the script since that one."""
         with self.tx() as db:
             row = self._row(script_id)
+            if revision is not None and revision != row["revision"]:
+                raise DomainError("script_changed", 409)
             step = db.execute("SELECT * FROM steps WHERE script=? ORDER BY id DESC LIMIT 1", (row["id"],)).fetchone()
             if step is None:
                 raise DomainError("nothing_to_undo", 409)
             db.execute("DELETE FROM steps WHERE id=?", (step["id"],))
-            db.execute("UPDATE scripts SET title=?, blocks=?, target_s=?, revision=revision+1, updated=? WHERE id=?",
-                       (step["title"], step["blocks"], step["target_s"], now(), row["id"]))
+            db.execute("UPDATE scripts SET title=?, blocks=?, target_s=?, lang=?, revision=revision+1, updated=? WHERE id=?",
+                       (step["title"], step["blocks"], step["target_s"], step["lang"] or row["lang"], now(), row["id"]))
             return self.view(script_id)
 
     def delete(self, script_id: str) -> dict:
