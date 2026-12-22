@@ -178,7 +178,7 @@ def create_app(data_dir: Path, *, port: int = DEFAULT_PORT, dorian=None, model=N
 
     @app.get("/hoard-theme.css")
     def theme():
-        return FileResponse(PACKAGE / "hoard_link" / "ui" / "hoard-theme.css", media_type="text/css")
+        return FileResponse(PACKAGE / "static" / "hoard-theme.css", media_type="text/css")
 
     app.mount("/static", StaticFiles(directory=PACKAGE / "static"), name="static")
 
