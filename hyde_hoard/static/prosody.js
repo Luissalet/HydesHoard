@@ -104,7 +104,7 @@ export function prosodyPanel($,t,lang,api,operation,refresh,renderLibrary,inform
           <div id="st-drills"></div>
           <textarea id="st-phrase" rows="2" maxlength="180" aria-label="${t("Nueva frase","New sentence")}" placeholder="${t("Escribe entre 2 y 40 palabras","Enter 2 to 40 words")}"></textarea>
           <div class="st-buttons"><button id="st-generate">${t("Generar con Boltagon","Generate with Boltagon")}</button>
-            <button id="st-removeExample">${t("Borrar la frase seleccionada","Delete selected phrase")}</button></div>
+            <button id="st-removeExample">${t("Eliminar la frase seleccionada","Delete selected phrase")}</button></div>
         </div>
       </details>
     </div>
@@ -279,7 +279,7 @@ export function prosodyPanel($,t,lang,api,operation,refresh,renderLibrary,inform
     if (!closed) pick(entry,index>=0?index:0);
   });
   $("removeExample").onclick=()=>{
-    if (choice && confirm(t("¿Borrar la frase y el audio generado?","Delete the sentence and generated audio?"))) {
+    if (choice && confirm(t("¿Eliminar la frase y el audio generado?","Delete the sentence and generated audio?"))) {
       operation(async()=>{
         const data=await api(url+"/prosody/"+choice,"DELETE");
         if (!closed) { renderLibrary(data,selected?.id); pick(null); }

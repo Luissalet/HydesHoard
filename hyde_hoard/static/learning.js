@@ -27,13 +27,13 @@ export function learningPanel($, t, api, selected, renderLibrary, inform, messag
     <p class="muted" id="st-motionHelp">${t("Para los gestos cuenta el vídeo con voz desde que lo guardas. Habla con naturalidad y mantén la cara a la vista. Los gestos en silencio aportan expresiones y se cuentan aparte.",
       "Video with speech counts as soon as you save it. Speak naturally and keep your face visible. Silent gestures contribute expressions and are counted separately.")}</p>
     <label id="st-motionSwitch" hidden><input type="checkbox" id="st-useMotion">
-      ${t("Usar mis gestos al hablar · Puedes compararlos en una toma con voz","Use my gestures when speaking · Compare them on a voiced take")}</label>
+      ${t("Usar mis gestos al hablar. Puedes compararlos en una toma con voz","Use my gestures when speaking. Compare them on a voiced take")}</label>
     <details><summary>${t("Cómo se comprueban las mejoras","How improvements are checked")}</summary>
       <p id="st-motionMetric">${t("Hyde compara el movimiento previsto con el observado en vídeos reservados. Aplica el ajuste al hablar si reduce el error de postura y expresión al menos un 1 % frente a la posición neutra y al ajuste anterior. Ditto mantiene la sincronización de labios.",
         "Hyde checks predicted motion against held-out videos. It applies the new model when pose and expression error drops by at least 1% against neutral and the previous fit. Ditto handles lip sync.")}</p>
       <p>${t("El ajuste espera a que una Aorus lleve 90 s libre. Reserva frases para evaluar el resultado. Solo se activa si bajan los errores de palabras o la distancia entre perfiles de voz, según el caso. Escucha el resultado para valorar el parecido.",
         "Training waits for an Aorus to stay free for 90 s. It holds out phrases and only activates a model if word errors or voice embedding distance decrease. Listen to judge the result.")}</p>
-      <p>${t("Excluir, borrar o volver a corregir una muestra utilizada retira el ajuste correspondiente. Volver a los modelos base pausa la cola y conserva tus tomas.",
+      <p>${t("Excluir, eliminar o volver a corregir una muestra utilizada retira el ajuste correspondiente. Volver a los modelos base pausa la cola y conserva tus tomas.",
         "Excluding, deleting or editing a sample in use retires its model. Returning to the base models pauses training and keeps your takes.")}</p>
       <button type="button" id="st-rollback">${t("Volver a los modelos base","Restore base models")}</button>
     </details>`;
@@ -62,7 +62,7 @@ export function learningPanel($, t, api, selected, renderLibrary, inform, messag
     $("trial").hidden = !data.motion?.active || !selected() || selected().mode === "face";
     if (!data.motion?.active) forgetPair();
     $("rollback").hidden = !data.asr.active && !data.voice.active && !data.motion?.active;
-    $("trainState").textContent = states[data.state] + (data.running ? " · " + labels[data.running] : "");
+    $("trainState").textContent = states[data.state] + (data.running ? ", " + labels[data.running] : "");
     for (const key of Object.keys(labels)) {
       const row = data[key], meter = $("meter-"+key);
       meter.parentElement.hidden = !row;
@@ -72,17 +72,17 @@ export function learningPanel($, t, api, selected, renderLibrary, inform, messag
       meter.value = row.seconds;
       $("time-"+key).textContent = duration(row.seconds) + " / " + Math.ceil(row.goal/60) + " min";
       const count = key === "motion" ? row.count + t(" con voz · "," with speech · ") + row.gestures +
-        t(" gestos"," gestures") + (row.rejected ? " · " + row.rejected + t(" descartados"," rejected") : "") :
+        t(" gestos"," gestures") + (row.rejected ? ", " + row.rejected + t(" descartados"," rejected") : "") :
         row.count + t(" tomas"," takes");
       $("count-"+key).textContent = count +
-        (row.active && row.enabled !== false ? t(" · Personalizado"," · Personalized") : t(" · Modelo base"," · Base model")) +
-        (!row.diverse && row.seconds >= row.goal ? t(" · Graba frases distintas"," · Record more distinct phrases") : "");
+        (row.active && row.enabled !== false ? t(", personalizado",", personalized") : t(" · Modelo base"," · Base model")) +
+        (!row.diverse && row.seconds >= row.goal ? t(", graba frases distintas",", record more distinct phrases") : "");
       const metric = x => key === "asr" ? (x*100).toFixed(1)+"%" : x.toFixed(4);
       const measure = key === "motion" ? t("Error de movimiento","Motion error") :
         key === "asr" ? t("Error de palabras","Word error") : t("Distancia vocal","Voice distance");
       $("eval-"+key).textContent = check ? measure +
-        " · " + metric(check.before) + " → " + metric(check.after) + " · " + check.tested +
-        t(" pruebas"," tests") + (check.improved ? t(" · Aplicado"," · Applied") : t(" · Sin cambio"," · Unchanged")) : "";
+        " · " + metric(check.before) + " → " + metric(check.after) + ", " + check.tested +
+        t(" pruebas"," tests") + (check.improved ? t(", aplicado",", applied") : t(", sin cambio",", unchanged")) : "";
     }
     if (lent || returning || (!data.paused && (data.asr.ready || data.voice.ready || data.motion?.ready || data.running))) {
       timer = setTimeout(poll, 12000);

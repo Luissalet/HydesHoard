@@ -17,7 +17,7 @@ export function mountStudio(root, lang, api, sync) {
     person:t("Persona","Person"), word:t("Palabra","Word"), chapter:t("Etapa","Chapter"), wish:t("Deseo","Wish")};
   const role = { call: t("Responde a la pregunta","Answer the question"), profile:t("Habla con naturalidad","Speak naturally"), read: t("Lee en voz alta","Read aloud"),
     dialogue: t("Te dicen esto. ¿Qué contestas?","Your partner says this. How do you respond?"),
-    face: t("Gesto sin voz · 6 s","Silent expression · 6 s") };
+    face: t("Gesto sin voz: 6 s","Silent expression: 6 s") };
   const errors = {
     studio_test_first:t("Prueba la referencia y comprueba que «Mi voz» esté activa.","Test the reference and make sure My voice is enabled."),
     studio_already_tested:t("Ya hay un perfil con otro texto. Repite la toma para crear una referencia nueva.","A profile with different text already exists. Retake to create a new reference."),
@@ -37,7 +37,7 @@ export function mountStudio(root, lang, api, sync) {
     studio_ffmpeg: t("Falta FFmpeg en el servidor de Hyde.","FFmpeg is missing on the Hyde server."),
     studio_short: t("La toma dura menos de un segundo. Repítela.","The take is under a second. Try again."),
     studio_media: t("No se pudo leer el vídeo WebM.","Could not read the WebM video."),
-    studio_in_use: t("Restaura la referencia anterior antes de borrar.","Restore the previous reference before deleting."),
+    studio_in_use: t("Restaura la referencia anterior antes de eliminar.","Restore the previous reference before deleting."),
     studio_engine: t("Enciende el avatar en Conversación y espera a que el motor esté listo.","Start the avatar in Conversation and wait for it to be ready."),
     studio_motion: t("Hace falta un ajuste de gestos válido. Actualiza la lista de tomas.","A valid motion model is required. Refresh your takes."),
     studio_compare: t("No se pudieron generar las dos vistas. Espera a que termine el avatar y vuelve a probar.","Could not render both views. Wait until the avatar is free and try again."),
@@ -143,7 +143,7 @@ export function mountStudio(root, lang, api, sync) {
             <div id="st-trial" hidden>
               <div class="st-field-head">
                 <button type="button" id="st-compare">${t("Comparar gestos","Compare gestures")}</button>
-                <span class="muted">${t("Mismo audio · Hasta 3 segundos","Same audio · Up to 3 seconds")}</span>
+                <span class="muted">${t("Mismo audio: Hasta 3 segundos","Same audio: Up to 3 seconds")}</span>
               </div>
               <p role="status" id="st-trialStatus"></p>
               <div id="st-pair" hidden>
@@ -233,7 +233,7 @@ export function mountStudio(root, lang, api, sync) {
               <div id="st-gestures"><button id="st-idle"></button>
                 <p class="muted">${t("Mientras escucha, el avatar alterna los gestos que elijas. De cada emoción usa la toma con mejor luz y contraste.","While listening, the avatar cycles through your picks. It uses the best lighting and contrast per emotion.")}</p></div>
             </details>
-            <button id="st-delete">${t("Borrar toma y perfil","Delete take and profile")}</button>
+            <button id="st-delete">${t("Eliminar toma y perfil","Delete take and profile")}</button>
             <p id="st-feedback" role="status"></p>
           </div>
         </div>
@@ -242,7 +242,7 @@ export function mountStudio(root, lang, api, sync) {
   let current, scene, source, library, selected, recorder, stream, context, speech, meter, timer, audioURL;
   let closed = false, epoch = 0, skip = 0, turn = 0, phase = "off", busy = false;
   const active = token => !closed && token === epoch;
-  const message = err => errors[err.message] || t("No se pudo completar la operación. Vuelve a intentarlo.","Could not complete the operation. Please try again.");
+  const message = err => errors[err.message] || t("No se pudo completar la operación. Vuelve a intentarlo.","Could not complete the operation. Try again.");
   const inform = (text="", error=false) => {
     $("alert").textContent = text;
     $("alert").dataset.error = String(error);
@@ -379,18 +379,18 @@ export function mountStudio(root, lang, api, sync) {
     current = prompt;
     $("role").textContent = mode === "profile"
       ? (current.follow_up ? t("Tu turno","Your turn") : t("¿Qué harías tú?","What would you do?"))
-      : moods[current.mood] + " · " + role[mode];
+      : moods[current.mood] + ", " + role[mode];
     if (source) {
       $("role").textContent=interests[source.source];
       if (source.link) {
-        $("role").textContent+=" · El País · "+source.date;
+        $("role").textContent+=", el País · "+source.date;
         const link=$("source").querySelector("a");
         link.textContent=t("Leer en El País","Read in El País");
         link.href=source.link;
       }
     }
-    if (prompt.unavailable) $("role").textContent=interests[prompt.unavailable]+t(" sin datos · Situación alternativa"," unavailable · Alternative situation");
-    if (mode === "profile" && current.connected === false) $("role").textContent += t(" · Dorian sin conexión"," · Dorian offline");
+    if (prompt.unavailable) $("role").textContent=interests[prompt.unavailable]+t(" sin datos: Situación alternativa"," unavailable: Alternative situation");
+    if (mode === "profile" && current.connected === false) $("role").textContent += t(", dorian sin conexión",", dorian offline");
     $("text").textContent = current.text;
     if (phase === "off" || phase === "ready") renderPhase(phase);
   }
@@ -505,7 +505,7 @@ export function mountStudio(root, lang, api, sync) {
         await guide(token);
       }
       while (active(token)) {
-        renderPhase("guide",t("Guía · escucha antes de responder","Guide · listen before replying"));
+        renderPhase("guide",t("Guía: escucha antes de responder","Guide: listen before replying"));
         await ask(token);
         if (!active(token)) return;
         for (let n=2; n>0; n--) {
@@ -608,7 +608,7 @@ export function mountStudio(root, lang, api, sync) {
   }
   const score = data => data.errors + (data.errors === 1 ? t(" error en "," error in ") : t(" errores en "," errors in ")) +
     data.words + (data.words === 1 ? t(" palabra"," word") : t(" palabras"," words")) +
-    t(" · Tasa de error "," · Word error rate ") + data.wer.toLocaleString(lang) + "%";
+    t(", tasa de error ",", word error rate ") + data.wer.toLocaleString(lang) + "%";
   const diff = data => data.changes.map(c => (c.heard || "∅")+" → "+(c.expected || "∅")).join("  ·  ");
   const drafts = new Map();
   function pending(data, except) {
@@ -633,7 +633,7 @@ export function mountStudio(root, lang, api, sync) {
     $("check").disabled = !value.trim() || (!!check && !dirty && !needsConfirmation);
     const count = pending(library).length;
     $("nextReview").hidden = !count;
-    $("nextReview").textContent = t("Revisar pendientes","Review pending") + " · " + count;
+    $("nextReview").textContent = t("Revisar pendientes","Review pending") + ", " + count;
     $("advance").hidden = !pending(library,row.id).length;
     $("advance").disabled = $("check").disabled;
     $("check").textContent = needsConfirmation ? t("Confirmar texto literal","Confirm verbatim text") :
@@ -664,9 +664,9 @@ export function mountStudio(root, lang, api, sync) {
     $("scriptReview").hidden = !row.script;
     $("scriptReview").open = false;
     $("scriptText").textContent = row.script || "";
-    $("scriptScore").textContent = row.preview ? score(row.preview)+" · "+diff(row.preview) : "";
+    $("scriptScore").textContent = row.preview ? score(row.preview)+", "+diff(row.preview) : "";
     $("repeat").textContent = last ? (last.hints ? t("Con vocabulario","With vocabulary") : t("Sin vocabulario","Without vocabulary"))+
-      " · "+score(last)+" · "+(last.text || t("Sin voz reconocida","No speech detected"))+" "+diff(last) : "";
+      " · "+score(last)+", "+(last.text || t("Sin voz reconocida","No speech detected"))+" "+diff(last) : "";
     const terms = [...new Set((check?.original.changes || []).map(c=>c.expected).filter(s=>s && s.length<=128))];
     $("add").disabled = true;
     $("terms").replaceChildren(...terms.map(term=>{
@@ -694,7 +694,7 @@ export function mountStudio(root, lang, api, sync) {
     $("replay").dataset.seconds=row.seconds;
     $("replay").src = url+"/takes/"+row.id;
     showDictation(row);
-    $("testline").textContent = t("Frase de prueba · ","Test phrase · ") + library.test_text[row.lang];
+    $("testline").textContent = t("Frase de prueba: ","Test phrase: ") + library.test_text[row.lang];
     $("consent").hidden = !!row.prepared;
     $("own").checked = false;
     $("voice").hidden = row.mode === "face";
@@ -718,10 +718,10 @@ export function mountStudio(root, lang, api, sync) {
     $("useVoice").disabled = !row.tested || library.active.voice === row.id;
     $("useVoice").textContent=row.prosody?t("Cambiar mi voz principal","Change my main voice"):t("Usar esta voz","Use this voice");
     $("audition").disabled = !row.prepared;
-    $("detail").textContent = moods[row.mood] + " · " + row.seconds.toFixed(1) + " s · " +
+    $("detail").textContent = moods[row.mood] + ", " + row.seconds.toFixed(1) + " s · " +
       t("Luz y contraste ","Light and contrast ") + row.image_score + "/100" +
-      (row.voice_score !== null ? t(" · Voz sobre fondo "," · Voice over background ") + row.voice_score + " dB" :
-        row.mode !== "face" ? t(" · Revisa el audio y el texto"," · Check audio and transcript") : "");
+      (row.voice_score !== null ? t(", voz sobre fondo ",", voice over background ") + row.voice_score + " dB" :
+        row.mode !== "face" ? t(", revisa el audio y el texto",", check audio and transcript") : "");
   }
   function renderLibrary(data, focus) {
     library = data;
@@ -729,8 +729,8 @@ export function mountStudio(root, lang, api, sync) {
     learning.render(data.learning);
     $("vocab").checked = data.vocabulary;
     const summary = Object.entries(data.dictation).filter(([,v])=>v.reviewed).map(([key,v])=>
-      key.toUpperCase()+" · "+v.reviewed+t(" tomas revisadas · "," reviewed takes · ")+score(v)+
-      (v.paired ? " · "+v.paired+t(" repetidas, error "," retested, error ")+v.before+"% → "+v.after+"%" : ""));
+      key.toUpperCase()+", "+v.reviewed+t(" tomas revisadas · "," reviewed takes · ")+score(v)+
+      (v.paired ? ", "+v.paired+t(" repetidas, error "," retested, error ")+v.before+"% → "+v.after+"%" : ""));
     $("accuracy").textContent = summary.join("  /  ") || t("Confirma una transcripción para medir el dictado.","Confirm a transcript to measure dictation.");
     $("pace").checked = data.adapt;
     $("rates").textContent = (data.rates[lang] ? data.rates[lang] + t(" palabras por minuto."," words per minute.") :
@@ -740,7 +740,7 @@ export function mountStudio(root, lang, api, sync) {
     $("total").textContent = data.total + (data.total===1 ? t(" toma · "," take · ") : t(" tomas · "," takes · ")) + Math.round(data.seconds) + " s";
     $("progress").replaceChildren(...Object.entries(moods).map(([m,name])=>{
       const cell=document.createElement("span");
-      cell.textContent=name+" · "+data.counts[m];
+      cell.textContent=name+", "+data.counts[m];
       cell.classList.toggle("st-covered",data.counts[m]>0);
       return cell;
     }));
@@ -758,18 +758,18 @@ export function mountStudio(root, lang, api, sync) {
     $("list").replaceChildren(...items.map(row => {
       const b = document.createElement("button"), note = document.createElement("small");
       b.dataset.id = row.id;
-      b.textContent = (row.prosody ? modes.prosody : modes[row.mode])+" · "+(row.topic ? topics[row.topic] : moods[row.mood]);
+      b.textContent = (row.prosody ? modes.prosody : modes[row.mode])+", "+(row.topic ? topics[row.topic] : moods[row.mood]);
       const tags = [new Date(row.created).toLocaleString(lang === "es" ? "es-ES":"en-GB",{dateStyle:"short",timeStyle:"short"})];
       if (data.active.voice === row.id) tags.push(t("Voz activa","Active voice"));
       if (data.active.image?.id === row.id) tags.push(t("Imagen activa","Active image"));
       if (row.idle) tags.push(t("Reposo","Idle"));
       if (row.prosody) tags.push((row.prosody.preferred ? t("Referencia · ","Reference · ") :
-        t("Entonación · ","Intonation · "))+row.prosody.label);
+        t("Entonación: ","Intonation: "))+row.prosody.label);
       if (row.proposal) tags.push(t("Propuesta enviada","Proposal sent"));
       if (row.dictation) tags.push(t("Dictado revisado","Dictation checked"));
       if (best.get(row.mood+"voice_score") === row) tags.push(t("Mayor claridad","Clearest voice"));
       if (best.get(row.mood+"image_score") === row) tags.push(t("Mejor luz y contraste","Best light and contrast"));
-      note.textContent = tags.join(" · ");
+      note.textContent = tags.join(", ");
       b.append(note);
       b.onclick = () => {
         show(row);
@@ -861,7 +861,7 @@ export function mountStudio(root, lang, api, sync) {
   $("boost").onclick = () => operation(async()=>{
     const result = await api(url+"/dictation/quiet","POST",{id:selected.id});
     if (closed) return;
-    $("candidate").textContent = t("Propuesta sin verificar · ","Unverified suggestion · ")+result.text;
+    $("candidate").textContent = t("Propuesta sin verificar: ","Unverified suggestion: ")+result.text;
     $("copyCandidate").hidden = false;
     $("copyCandidate").onclick = () => replaceCorrection(result.text);
   });
@@ -929,7 +929,7 @@ export function mountStudio(root, lang, api, sync) {
     if (!closed) renderLibrary(data,selected.id);
   });
   $("delete").onclick = () => {
-    if (confirm(t("¿Borrar la toma y su perfil de voz? Las fichas de Dorian se conservan.","Delete this take and its voice profile? Dorian cards are kept."))) {
+    if (confirm(t("¿Eliminar la toma y su perfil de voz? Las fichas de Dorian se conservan.","Delete this take and its voice profile? Dorian cards are kept."))) {
       operation(async()=>{
         const data = await api(url+"/takes/"+selected.id,"DELETE");
         drafts.delete(selected.id);

@@ -23,7 +23,7 @@ const COPY = {
     activityStart: "Pregúntame por una peli, un libro o una noticia de hoy.",
     activityRefreshed: "La próxima consulta traerá los datos actualizados.",
     activity_unavailable: "La conexión a tus fuentes ha cambiado. Recarga la página para continuar.",
-    activity_movie: "WatchHoard · Películas", activity_show: "WatchHoard · Series", activity_book: "BookHoard", activity_news: "El País",
+    activity_movie: "WatchHoard: Películas", activity_show: "WatchHoard: Series", activity_book: "BookHoard", activity_news: "El País",
     enable: "Activar", disable: "Apagar", audience: "Audiencia", owner: "Solo para mí", thirdParty: "Terceros",
     audienceChanged: "Solo ves la conversación de esta audiencia. Vuelve a la anterior para recuperarla.",
     intent: "Tipo de respuesta", auto: "Automático", answer: "Respuesta", memory: "Recuerdo",
@@ -52,7 +52,7 @@ const COPY = {
     demo_archive_stopped: "El archivo de demostración (Dorian Demo) no está en marcha. Arráncalo desde el Hub y vuelve a intentarlo.",
     demo_archive_not_demo: "Hyde solo puede preparar un archivo de demostración vacío o con los ejemplos sintéticos de Dorian Demo.",
     demo_external_credential: "Hyde está configurado para usar una credencial externa de demostración.",
-    demoCredentialOverrideMissing: "No se encuentra el fichero indicado en HYDE_DORIAN_CREDENTIAL_FILE. Hyde usará la credencial guardada al preparar la demostración.",
+    demoCredentialOverrideMissing: "No se encuentra el archivo indicado en HYDE_DORIAN_CREDENTIAL_FILE. Hyde usará la credencial guardada al preparar la demostración.",
     demo_setup_undo_pending: "Termina de deshacer la preparación antes de volver a prepararla.",
     demo_setup_conflict: "No se pudo identificar la concesión de Hyde. Revisa las concesiones en Dorian Demo.",
     demo_setup_denied: "Dorian Demo ha denegado el permiso para preparar la ficha.",
@@ -126,7 +126,7 @@ const COPY = {
     activityStart: "Ask me about a film, a book or today's news.",
     activityRefreshed: "The next query will fetch fresh data.",
     activity_unavailable: "Your sources have changed. Reload the page to continue.",
-    activity_movie: "WatchHoard · Movies", activity_show: "WatchHoard · Series", activity_book: "BookHoard", activity_news: "El País",
+    activity_movie: "WatchHoard: Movies", activity_show: "WatchHoard: Series", activity_book: "BookHoard", activity_news: "El País",
     enable: "Turn on", disable: "Turn off", audience: "Audience", owner: "Just me", thirdParty: "Third parties",
     audienceChanged: "You are viewing this audience’s conversation. Switch back to return to the previous conversation.",
     intent: "Reply type", auto: "Automatic", answer: "Answer", memory: "Memory",
@@ -324,7 +324,7 @@ function replyNode(reply, prompt) {
   }
   for (const ref of reply.activity || []) {
     const time = new Date(ref.checked_at).toLocaleString(state.lang, { dateStyle: "short", timeStyle: "short" });
-    const line = node("p", tr("activity_" + ref.source) + " · " + time, "muted activity-source");
+    const line = node("p", tr("activity_" + ref.source) + ", " + time, "muted activity-source");
     for (const article of ref.links) {
       if (!article.link.startsWith("https://elpais.com/")) continue;
       const link = node("a", article.title);
@@ -505,7 +505,7 @@ function renderVoiceSettings() {
   $("remove-cadence").hidden = !cadence;
   $("cadence-summary").textContent = cadence && playback
     ? [`${cadence.words_per_minute.toLocaleString(state.lang)} ${tr("cadenceRate")}`,
-       `${playback.speed.toLocaleString(state.lang)}×`, `${tr("cadencePause")} ${playback.pause_ms} ms`].join(" · ")
+       `${playback.speed.toLocaleString(state.lang)}×`, `${tr("cadencePause")} ${playback.pause_ms} ms`].join(", ")
     : tr("noCadence");
   $("voice-profile").value = state.voice.voice_profile === "default" ? "default" : "own_voice";
 }
