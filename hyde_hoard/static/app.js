@@ -4,6 +4,7 @@ import { finishOnPause, playSpeech, readEvents } from "./voice.js";
 const $ = (id) => document.getElementById(id);
 const COPY = {
   es: {
+    scripts: "Guiones", scriptsError: "No se han podido abrir los guiones.",
     studio: "Estudio", studioError: "No se ha podido abrir el estudio.",
     avatarTitle: "Avatar", avatarWaiting: "Esperando vídeo",
     avatarStart: "Encender avatar", avatarStop: "Apagar avatar", avatar_stopped: "Motor apagado",
@@ -107,6 +108,7 @@ const COPY = {
     voice_disabled: "La lectura en voz alta está apagada.",
   },
   en: {
+    scripts: "Scripts", scriptsError: "Could not open the scripts.",
     studio: "Studio", studioError: "Could not open the studio.",
     avatarTitle: "Avatar", avatarWaiting: "Waiting for video",
     avatarStart: "Start avatar", avatarStop: "Stop avatar", avatar_stopped: "Engine off",
@@ -1031,27 +1033,60 @@ async function showStudio() {
   }
 }
 
+let scripts;
+let scriptsRequest = 0;
+async function showScripts() {
+  const request = ++scriptsRequest;
+  scripts?.close();
+  scripts = null;
+  stopVoice();
+  try {
+    const { mountScripts } = await import("./scripts.js");
+    if (request !== scriptsRequest || state.panel !== "scripts") return;
+    scripts = mountScripts($("scripts"), state.lang, api);
+  } catch {
+    $("scripts").textContent = tr("scriptsError");
+  }
+}
+
+// The address #scripts, or #scripts/{id}, leads to the scripts from anywhere in the page.
+window.addEventListener("hashchange", () => {
+  if (location.hash.startsWith("#scripts") && state.panel !== "scripts" && !$("nav-scripts").disabled) $("nav-scripts").click();
+});
+
 $("lang").value = state.lang;
 $("lang").addEventListener("change", () => {
   state.lang = $("lang").value;
   localize();
   if (state.panel === "studio") void showStudio();
+  if (state.panel === "scripts") void showScripts();
 });
 document.querySelectorAll("[data-panel]").forEach((item) => {
   item.addEventListener("click", () => {
     if (item.dataset.panel === "studio" && (state.dictating || state.sending || state.panel === "studio")) return;
+    if (item.dataset.panel === "scripts") {
+      if (state.dictating || state.sending) return;
+      if (!location.hash.startsWith("#scripts")) history.replaceState(null, "", "#scripts");
+      else if (state.panel === "scripts") { location.hash = "#scripts"; return; }
+    } else if (location.hash.startsWith("#scripts")) history.replaceState(null, "", location.pathname + location.search);
+    if (state.panel === "scripts") {
+      scriptsRequest++;
+      scripts?.close();
+      scripts = null;
+    }
     if (state.panel === "studio") {
       studioRequest++;
       studio?.close();
       studio = null;
     }
     state.panel = item.dataset.panel;
-    for (const panel of ["chat", "trial", "audit", "studio"]) {
+    for (const panel of ["chat", "trial", "audit", "studio", "scripts"]) {
       $(panel).hidden = panel !== state.panel;
       $("nav-" + panel).setAttribute("aria-pressed", String(panel === state.panel));
     }
     if (state.panel === "audit") readAudit();
     if (state.panel === "studio") void showStudio();
+    if (state.panel === "scripts") void showScripts();
   });
 });
 $("nav-chat").setAttribute("aria-pressed", "true");
@@ -1299,6 +1334,8 @@ try {
     refreshSwitch();
     $("nav-studio").click();
   }
+  $("nav-scripts").disabled = false;
+  if (location.hash.startsWith("#scripts")) $("nav-scripts").click();
   renderVoiceSettings();
   renderChat();
 } catch (error) { notice("chat-status", error.message, true); }

@@ -1,0 +1,99 @@
+/* Scripts: the text with its times, how a rehearsal went, and the teleprompter. */
+.script-actions { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
+.script-field { background: var(--hoard-sunken); border: 1px solid var(--hoard-border); border-radius: var(--hoard-radius); padding: .5rem .75rem; min-inline-size: 0; max-inline-size: 100%; }
+#script-search { inline-size: 100%; }
+.script-list, .script-tries { list-style: none; padding: 0; margin: .75rem 0 0; }
+.script-list li { border-block-end: var(--line); }
+.script-list a, .script-list li.muted { display: flex; gap: .75rem; justify-content: space-between; align-items: baseline; padding: .7rem .2rem; text-decoration: none; color: var(--hoard-text); overflow-wrap: anywhere; }
+.script-list a:hover { color: var(--hoard-accent-strong); }
+.script-list small { color: var(--hoard-text-muted); }
+.script-back { display: inline-block; margin-block-end: .75rem; }
+.script-bar { display: flex; flex-wrap: wrap; gap: .55rem; margin-block-end: 1rem; }
+.script-title { flex: 1 1 14rem; font: 450 1.4rem/1.3 var(--hoard-font-serif); }
+.script-new { display: block; line-height: 1.6; }
+.script-page { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 19rem); gap: 1.4rem; align-items: start; }
+.script-doc { padding: clamp(.6rem, 2vw, 1.2rem); min-inline-size: 0; }
+.script-info { min-inline-size: 0; }
+.script-info h2 { margin-block-start: 1.4rem; }
+.block { display: grid; grid-template-columns: 2.8rem minmax(0, 1fr) auto; align-items: start; column-gap: .4rem; }
+.block > time { padding-block-start: .45rem; font-size: .82rem; color: var(--hoard-text-dim); font-variant-numeric: tabular-nums; }
+.block .said { margin: 0; padding: .3rem .45rem; border-radius: var(--hoard-radius); cursor: text; overflow-wrap: anywhere; line-height: 1.65; }
+.block .said:hover { background: #b5cbe00d; }
+.block textarea.said { resize: none; overflow: hidden; display: block; }
+.block.heading { margin-block-start: .9rem; }
+.block.heading .said { font: 480 1.3rem/1.35 var(--hoard-font-serif); color: var(--hoard-accent); }
+.block.cue .said { color: var(--hoard-text-muted); font-size: .92rem; }
+.block.cue p.said::before { content: "["; }
+.block.cue p.said::after { content: "]"; }
+.block .more { border-color: transparent; background: none; color: var(--hoard-text-dim); padding-inline: .55rem; min-block-size: 2.2rem; }
+.block-actions { grid-column: 2 / -1; display: flex; flex-wrap: wrap; gap: .4rem; padding-block: .3rem .7rem; }
+.block.leaving .said, .proposed-swap del { color: var(--hoard-text-dim); text-decoration: line-through; }
+.arriving ins, .proposed-swap ins { text-decoration: none; background: var(--hoard-accent-soft); }
+.sentence[data-state="skipped"] { color: var(--hoard-text-dim); text-decoration: line-through; }
+.sentence[data-state="changed"] { box-shadow: inset 0 -2px 0 var(--hoard-accent); }
+.sentence[data-state="said"][data-heard] { text-decoration: underline dotted var(--hoard-text-dim); text-underline-offset: .35em; }
+.sentence[data-state="unread"] { color: var(--hoard-text-muted); }
+.sentence[data-times]::after { content: "×" attr(data-times); margin-inline-end: .35rem; font-size: .75rem; color: var(--hoard-accent); vertical-align: .35em; }
+.went-said { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-block: .2rem .5rem; padding: .25rem 0 .25rem .75rem; border-inline-start: 2px solid var(--hoard-accent); color: var(--hoard-text-muted); font-size: .92rem; line-height: 1.4; }
+.went-said q { flex: 1 1 12rem; quotes: "«" "»"; }
+.proposal-strip { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; margin-block-end: 1rem; padding: .7rem .9rem; border: 1px solid var(--hoard-accent); border-radius: var(--hoard-radius); background: var(--hoard-surface); }
+.proposal-who { flex: 1 1 15rem; margin: 0; }
+.proposal-error { flex-basis: 100%; margin: 0; color: #ffb6a4; }
+.proposed-swap, .proposed-acts { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .4rem; }
+.script-time { display: flex; align-items: baseline; gap: .6rem; margin: 0 0 .6rem; }
+.script-time b { font: 450 2rem/1 var(--hoard-font-serif); }
+.script-minutes { display: flex; align-items: center; gap: .6rem; color: var(--hoard-text-muted); }
+.script-minutes input { inline-size: 6rem; }
+.script-facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .15rem .8rem; font-size: .92rem; }
+.script-facts dt { color: var(--hoard-text-muted); }
+.script-facts dd { margin: 0; overflow-wrap: anywhere; }
+.script-tries button { display: flex; gap: .75rem; inline-size: 100%; align-items: baseline; margin-block-end: .3rem; }
+.script-tries button span { flex: 1; text-align: start; }
+.script-tries button[aria-pressed=true], .prompter button[aria-pressed=true] { color: var(--hoard-accent-strong); border-color: var(--hoard-accent); }
+.script-sections { font-size: .9rem; }
+.script-added { margin-block-end: .35rem; font-size: .92rem; }
+.script-added time { color: var(--hoard-text-dim); }
+.script-info .script-actions { margin-block-start: .6rem; }
+
+/* The teleprompter covers the page: it is read from a distance, beside the lens. */
+.prompter { position: fixed; inset: 0; z-index: 90; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; background: var(--hoard-sunken); color: var(--hoard-text); }
+.prompter-top { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 1rem; min-block-size: 4rem; padding: .6rem 1.2rem; }
+.prompter-time { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .75rem; color: var(--hoard-text-muted); }
+.prompter-time b { font: 450 1.7rem/1.1 var(--hoard-font-serif); color: var(--hoard-text); }
+.prompter-time [data-over="true"] { color: #ffb6a4; }
+.prompter progress { accent-color: var(--hoard-accent); block-size: .4rem; }
+.prompter-time progress { flex-basis: 100%; inline-size: min(20rem, 100%); }
+.prompter-lens { inline-size: 0; }
+.prompter.seen .prompter-lens { inline-size: 11rem; aspect-ratio: 4 / 3; border-radius: var(--hoard-radius); overflow: hidden; background: var(--hoard-surface); }
+.prompter-lens video { inline-size: 100%; block-size: 100%; object-fit: cover; transform: scaleX(-1); }
+.prompter-status { margin: 0; text-align: end; color: var(--hoard-text-muted); }
+.counting .prompter-status { position: absolute; inset-inline: 0; inset-block-start: 34vh; z-index: 2; text-align: center; font: 500 7.5rem/1 var(--hoard-font-serif); color: var(--hoard-accent); }
+.counting .prompter-text { opacity: .25; }
+.prompter-text { position: relative; overflow: auto; outline: none; min-block-size: 0; padding-inline: max(6vw, calc(50% - 11em)); font: 400 var(--size)/1.42 var(--hoard-font-serif); scrollbar-width: none; }
+.prompter-text::before { content: ""; display: block; block-size: 20vh; }
+.prompter-text::after { content: ""; display: block; block-size: 60vh; }
+.mirror .prompter-text { transform: scaleX(-1); }
+.prompter-text p { margin: 0 0 .7em; }
+.prompter-text .section { margin-block-start: 1.1em; font-size: .5em; color: var(--hoard-accent); }
+.prompter-text .direction { font-size: .56em; color: var(--hoard-text-muted); }
+.line { color: var(--hoard-text-dim); cursor: pointer; }
+.line.past { color: #5f6d7b; }
+.line.now { color: #fff; }
+.line.now .heard { color: var(--hoard-text-muted); }
+.prompter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; padding: .65rem 1rem; border-block-start: var(--line); background: var(--hoard-deep); }
+.prompter-level { inline-size: 6rem; margin-inline-end: auto; }
+.prompter-pace { display: flex; gap: .3rem; }
+
+@media (max-width: 760px) {
+  .script-page { grid-template-columns: minmax(0, 1fr); }
+  .block { grid-template-columns: 2.3rem minmax(0, 1fr) auto; }
+  .prompter-top { grid-template-columns: minmax(0, 1fr) auto; padding: .5rem .85rem; }
+  .prompter-status { grid-column: 1 / -1; text-align: start; }
+  .prompter-status:empty { display: none; }
+  .prompter.seen .prompter-lens { inline-size: 6rem; }
+  .prompter-text { padding-inline: 1.1rem; font-size: calc(var(--size) * .68); }
+  .prompter-pace { order: 3; flex: 1 1 100%; }
+  .prompter-pace button { flex: 1; }
+  .prompter-level { display: none; }
+  .prompter-bar button { font-size: .86rem; padding-inline: .65rem; }
+}
