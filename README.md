@@ -24,6 +24,8 @@ Hyde is a local browser app for trying a digital double in writing and by voice.
 
 **Rehearse** opens a teleprompter beside the lens. With **Follow my voice** the text moves with what you say: skip a paragraph, go back or improvise, and it finds the place. With **Steady pace** it moves by itself. Space starts and pauses, the arrows change sentence, and the text can be made bigger or mirrored for a glass. The camera is only shown. Neither picture nor sound is recorded; Boltagon recognises each phrase, and Hyde keeps the words and the measurements on this computer.
 
+A file dropped on the Scripts page is read in as a script, and E starts rehearsing the one on show.
+
 When you finish, the script shows which sentences you said as written, which in other words, which you skipped and which you repeated, with the pace, the pauses, the fillers and how long each section lasted against what was expected. **Use what I said** changes a sentence of the script for the one that came out. Changes can be undone.
 
 An agent can read a script and the measurements of its rehearsals, but not the words that were heard, and propose a shorter version: each change appears in its paragraph, to be kept or discarded.

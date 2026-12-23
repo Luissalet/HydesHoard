@@ -97,3 +97,4 @@
   .prompter-level { display: none; }
   .prompter-bar button { font-size: .86rem; padding-inline: .65rem; }
 }
+#scripts.drop-files { outline: 1px dashed var(--hoard-accent); outline-offset: -6px; }

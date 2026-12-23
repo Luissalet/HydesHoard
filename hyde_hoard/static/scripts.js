@@ -310,10 +310,23 @@ export function mountScripts(root, lang, api) {
     else toList();
   }
 
+  // A script let go on the page as a file is read in, like one chosen with «File».
+  const files = event => event.dataTransfer?.types.includes("Files") && !prompter;
+  const over = event => { if (files(event)) { event.preventDefault(); root.classList.add("drop-files"); } };
+  const out = event => { if (!root.contains(event.relatedTarget)) root.classList.remove("drop-files"); };
+  const drop = event => { root.classList.remove("drop-files"); if (files(event)) { event.preventDefault(); upload([...event.dataTransfer.files]); } };
+  root.addEventListener("dragover", over);
+  root.addEventListener("dragleave", out);
+  root.addEventListener("drop", drop);
   addEventListener("hashchange", route);
   route();
   return {
+    rehearse, current: () => script,
     close() {
+      root.removeEventListener("dragover", over);
+      root.removeEventListener("dragleave", out);
+      root.removeEventListener("drop", drop);
+      root.classList.remove("drop-files");
       closed = true;
       prompter?.close();
       proposed.close();

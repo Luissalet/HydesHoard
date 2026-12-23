@@ -24,6 +24,8 @@ Hyde es una aplicación local de navegador para probar un doble digital por escr
 
 **Ensayar** abre un teleprompter junto al objetivo. Con **Sigue mi voz**, el texto avanza con lo que dices: puedes saltarte un párrafo, volver atrás o improvisar, y encuentra el sitio. Con **A ritmo fijo** avanza solo. Espacio empieza y pausa, las flechas cambian de frase, y se puede ampliar la letra o reflejar el texto para un cristal. La cámara solo se enseña. No se graba ni la imagen ni el sonido; Boltagon reconoce cada frase y Hyde guarda las palabras y las medidas en este equipo.
 
+Un fichero soltado en la página de Guiones se abre como guion, y E empieza a ensayar el que está a la vista.
+
 Al terminar, el guion enseña qué frases dijiste igual, cuáles con otras palabras, cuáles saltaste y cuáles repetiste, con el ritmo, las pausas, las muletillas y lo que duró cada apartado frente a lo previsto. **Usar lo que dije** cambia una frase del guion por la que te salió. Los cambios se deshacen.
 
 Un agente puede leer un guion y las medidas de sus ensayos, pero no las palabras que se oyeron, y proponer una versión más corta: cada cambio aparece en su párrafo para conservarlo o descartarlo.

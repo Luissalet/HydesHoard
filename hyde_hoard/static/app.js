@@ -1143,6 +1143,12 @@ $("voice-grant-file").addEventListener("change", async (event) => {
   if (choice !== grantChoice) return;
   await saveVoiceGrant(text);
 });
+// E starts rehearsing the script on show.
+document.addEventListener("keydown", (event) => {
+  if (event.key.toLowerCase() !== "e" || event.ctrlKey || event.metaKey || event.altKey || state.panel !== "scripts") return;
+  if (event.target.closest?.("input, textarea, select, [contenteditable], dialog, .prompter")) return;
+  if (scripts?.current()) { event.preventDefault(); scripts.rehearse(); }
+});
 $("voice-grant").addEventListener("keydown", (event) => {
   if (event.key === "Enter") {
     event.preventDefault();
