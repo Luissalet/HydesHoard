@@ -141,3 +141,10 @@ def test_a_word_put_in_a_sentence_can_be_kept(library):
     first, second = report["sentences"]
     assert first["state"] == "said" and first["heard"] == "traed ropa vieja que se pueda manchar"  # a word was put in
     assert "heard" not in second
+
+
+def test_a_percent_or_underscore_in_a_search_is_looked_for_as_written(library):
+    library.create("Sube un 5% este año.", title="Con signo")
+    library.create("Sube bastante este año.", title="Sin signo")
+    assert [item["title"] for item in library.listing("%")["items"]] == ["Con signo"]
+    assert library.listing("_")["total"] == 0

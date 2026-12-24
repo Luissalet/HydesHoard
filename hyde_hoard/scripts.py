@@ -199,8 +199,10 @@ class ScriptLibrary:
     def listing(self, query: str = "", limit: int = 60, offset: int = 0) -> dict:
         if not self.path.exists():
             return {"items": [], "total": 0}
-        where = "deleted IS NULL" + "".join(" AND (title LIKE ? OR blocks LIKE ?)" for _ in query.split())
-        values = [f"%{word}%" for word in query.split() for _ in range(2)]
+        where = "deleted IS NULL" + "".join(" AND (title LIKE ? ESCAPE '!' OR blocks LIKE ? ESCAPE '!')" for _ in query.split())
+        # What is typed is text to find, not a pattern.
+        words = [word.replace("!", "!!").replace("%", "!%").replace("_", "!_") for word in query.split()]
+        values = [f"%{word}%" for word in words for _ in range(2)]
         with self.tx() as db:
             total = db.execute(f"SELECT count(*) FROM scripts WHERE {where}", values).fetchone()[0]
             rows = [dict(row) for row in db.execute(
